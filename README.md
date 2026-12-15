@@ -1,5 +1,5 @@
 # molecule-illustrator
-I rewrote ChemDraw in Rust because why not
+I rewrote [Redacted] in Rust because why not
 
 Thank you, Codex.
 
