@@ -14,6 +14,8 @@ pub struct Picker {
     pub isotope: u16,
     pub query: String,
     focus: bool,
+    /// Element whose Color by Element colour is being edited (double-click).
+    pub edit_color: Option<usize>,
 }
 
 // One-based column and row. The two detached rows are offset below group 3.
@@ -138,6 +140,9 @@ impl Picker {
                 self.choose(i);
                 self.query.clear()
             }
+            if resp.double_clicked() {
+                self.edit_color = Some(i)
+            }
             let active = self.chosen == i;
             let matched = matches_query(i, &self.query);
             let color = if active {
@@ -173,12 +178,37 @@ impl Picker {
                 FontId::proportional(16.),
                 ink,
             );
+            if let Some([cr, cg, cb]) = crate::colors::element_rgb(s) {
+                painter.circle_filled(
+                    r.right_top() + vec2(-6., 6.),
+                    3.5,
+                    Color32::from_rgb(cr, cg, cb),
+                );
+            }
             let mass = if weight > 0. {
                 format!("{weight} g/mol")
             } else {
                 "Choose an isotope for mass".into()
             };
             resp.on_hover_text(format!("{} · {z}\n{mass}", NAMES[z]));
+        }
+        if let Some(i) = self.edit_color {
+            let s = ELEMENTS[i].0;
+            ui.horizontal(|ui| {
+                ui.label(format!("Color by Element for {s}:"));
+                let mut rgb = crate::colors::element_rgb(s).unwrap_or([0, 0, 0]);
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    crate::colors::set_element_rgb(s, rgb)
+                }
+                if ui.button("Default").clicked() {
+                    crate::colors::reset_element_rgb(s)
+                }
+                if ui.button("Done").clicked() {
+                    self.edit_color = None
+                }
+            });
+        } else {
+            ui.small("Double-click an element to set its Color by Element colour.");
         }
         let (_, z, v, weight) = ELEMENTS[self.chosen];
         let at = corner(4, 1) + vec2(5., 4.);
@@ -258,7 +288,7 @@ impl Editor {
     pub fn open_table(&mut self) {
         let (chosen, isotope) = if let Some(&i) = self.selection.atoms.first() {
             let a = &self.doc.atoms[i];
-            (element(&a.e).unwrap(), a.isotope)
+            (element(&a.e).unwrap_or(2), a.isotope)
         } else {
             match self.tool {
                 Tool::Atom(i) => (i, 0),

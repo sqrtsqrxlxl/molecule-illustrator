@@ -28,6 +28,19 @@ pub enum Justify {
     Left,
     Center,
     Right,
+    /// Text ▸ Justified (Ctrl+Shift+J): lines except the last fill the
+    /// caption's widest line.
+    Justified,
+}
+/// Text ▸ Line Spacing: Automatic uses the tallest character of the whole
+/// caption for every line, Variable the tallest of each line, Fixed a
+/// distance in drawing units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum LineSpacing {
+    #[default]
+    Auto,
+    Variable,
+    Fixed(f32),
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +48,20 @@ pub struct Format {
     pub align: Justify,
     // Consecutive (exclusive end, format) pairs. Missing suffix inherits the document.
     pub runs: Vec<(usize, Face)>,
+    /// Text ▸ Font family; `None` is the document face (Arial).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "crate::captions::is_auto")]
+    pub spacing: LineSpacing,
+    /// Interpret Chemically: the text is read as a formula.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interpret: bool,
+    /// Linked analysis caption (crate::linked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::linked::Link>,
+}
+pub fn is_auto(s: &LineSpacing) -> bool {
+    *s == LineSpacing::Auto
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Caption(pub Vec2, pub String, #[serde(default)] pub Format);
@@ -98,6 +125,7 @@ pub fn install(ctx: &Context) {
         }
         defs.families.insert(family(i), names);
     }
+    crate::fonts::remember(&defs);
     ctx.set_fonts(defs)
 }
 #[derive(Clone)]
@@ -108,11 +136,39 @@ pub struct Span {
     pub size: f32,
     pub rgb: [u8; 3],
     width: f32,
+    /// Font family other than the document face (Text ▸ Font).
+    pub font: Option<String>,
 }
 impl Span {
+    /// A span whose left end is at `p.x` and vertical centre at `p.y`.
+    pub fn new(p: Vec2, text: String, flags: u8, size: f32, rgb: [u8; 3], font: Option<String>) -> Self {
+        let mut s = Self {
+            p,
+            text,
+            flags,
+            size,
+            rgb,
+            width: 0.,
+            font,
+        };
+        s.width = s.measure();
+        s
+    }
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+    fn custom_font(&self) -> Option<&str> {
+        self.font
+            .as_deref()
+            .filter(|f| !crate::fonts::is_default(f))
+    }
     fn measure(&self) -> f32 {
         let idx = (self.flags & 3) as usize;
-        let font = metrics(idx);
+        let font = match self.custom_font() {
+            Some(name) => crate::fonts::metrics(name, self.flags & BOLD != 0, self.flags & ITALIC != 0)
+                .or_else(|| metrics(idx)),
+            None => metrics(idx),
+        };
         self.text
             .chars()
             .map(|c| {
@@ -133,9 +189,21 @@ impl Span {
         let [r, g, b] = self.rgb;
         let color = Color32::from_rgb(r, g, b);
         let idx = (self.flags & 3) as usize;
-        let face = family(idx);
-        let available = p.fonts(|f| f.families().contains(&face));
-        let fallback = !available || typefaces()[idx].is_none();
+        let (bold, italic) = (self.flags & BOLD != 0, self.flags & ITALIC != 0);
+        let custom = self
+            .custom_font()
+            .and_then(|name| Some((crate::fonts::family(p.ctx(), name, bold, italic)?, name)));
+        let (face, available, fallback) = match custom {
+            Some((face, name)) => {
+                let (b, i) = crate::fonts::has_style(name, bold, italic);
+                (face, true, (bold && !b) || (italic && !i))
+            }
+            None => {
+                let face = family(idx);
+                let available = p.fonts(|f| f.families().contains(&face));
+                (face, available, !available || typefaces()[idx].is_none())
+            }
+        };
         let font_id = FontId::new(
             self.size * z,
             if available {
@@ -184,8 +252,12 @@ impl Span {
         } else {
             "none"
         };
+        let family = self
+            .custom_font()
+            .map(|f| format!(r#" font-family="{}""#, escape(f)))
+            .unwrap_or_default();
         format!(
-            r##"<text x="{}" y="{}" font-size="{}" fill="#{r:02x}{g:02x}{b:02x}" font-weight="{weight}" font-style="{italic}" text-decoration="{decoration}" xml:space="preserve" dominant-baseline="central">{}</text>"##,
+            r##"<text x="{}" y="{}" font-size="{}"{family} fill="#{r:02x}{g:02x}{b:02x}" font-weight="{weight}" font-style="{italic}" text-decoration="{decoration}" xml:space="preserve" dominant-baseline="central">{}</text>"##,
             self.p.x,
             self.p.y,
             self.size,
@@ -201,6 +273,15 @@ impl Caption {
         let len = self.1.chars().count();
         let mut last = 0;
         len <= LIMIT
+            && self
+                .2
+                .font
+                .as_ref()
+                .is_none_or(|f| f.chars().count() <= 64 && !f.chars().any(char::is_control))
+            && match self.2.spacing {
+                LineSpacing::Fixed(v) => (1.0..=500.).contains(&v),
+                _ => true,
+            }
             && self
                 .1
                 .chars()
@@ -257,66 +338,110 @@ impl Caption {
     }
     pub fn layout(&self, style: DrawingStyle) -> (Rect, Vec<Span>) {
         let mut rows = vec![Vec::new()];
+        let interpret = self.2.interpret;
         for (face, text) in self.chunks() {
             for (i, part) in text.split('\n').enumerate() {
                 if i > 0 {
-                    rows.push(vec![])
+                    rows.push(vec![]);
                 }
                 if !part.is_empty() {
-                    rows.last_mut().unwrap().push((face, part))
+                    if interpret && face.flags & SCRIPT == 0 {
+                        // Interpreted captions read as formulas: digits go
+                        // down and trailing signs up, like formula labels.
+                        let mut piece = String::new();
+                        let mut last = None;
+                        for c in part.chars() {
+                            let f = formula_script(c);
+                            if last.is_some_and(|l| l != f) {
+                                let mut x = face;
+                                x.flags |= last.unwrap_or(0);
+                                rows.last_mut().unwrap().push((x, std::mem::take(&mut piece)));
+                            }
+                            last = Some(f);
+                            piece.push(c)
+                        }
+                        let mut x = face;
+                        x.flags |= last.unwrap_or(0);
+                        rows.last_mut().unwrap().push((x, piece));
+                    } else {
+                        rows.last_mut().unwrap().push((face, part.to_string()))
+                    }
                 }
             }
         }
-        let mut bounds = Rect::NOTHING;
-        let mut spans = vec![];
-        let mut y = self.0.y;
-        let mut previous = 0.;
+        let font = self.2.font.clone();
+        let tallest = |row: &[(Face, String)]| {
+            row.iter()
+                .map(|(f, _)| f.size.unwrap_or(style.caption))
+                .fold(0f32, f32::max)
+        };
+        let all_tallest = rows
+            .iter()
+            .map(|r| tallest(r))
+            .fold(0f32, f32::max)
+            .max(if rows.iter().all(|r| r.is_empty()) { style.caption } else { 0. });
+        let mut built: Vec<(Vec<Span>, f32, f32)> = vec![];
         for row in rows {
             let mut x = 0.;
-            let first = spans.len();
-            let mut height = 0f32;
+            let mut spans = vec![];
+            let height = Some(tallest(&row))
+                .filter(|&h| h != 0.)
+                .unwrap_or(style.caption);
             for (face, text) in row {
                 let size = face.size.unwrap_or(style.caption);
-                height = height.max(size);
                 let shift = match face.flags & SCRIPT {
                     SUB => 0.24,
                     SUP => -0.39,
                     _ => 0.,
                 };
-                let mut span = Span {
-                    p: vec2(x, shift * size),
-                    text: text.into(),
-                    flags: face.flags,
-                    size: if shift == 0. { size } else { size * 0.7 },
-                    rgb: face.color.unwrap_or(style.ink),
-                    width: 0.,
-                };
-                span.width = span.measure();
+                let span = Span::new(
+                    vec2(x, shift * size),
+                    text,
+                    face.flags,
+                    if shift == 0. { size } else { size * 0.7 },
+                    face.color.unwrap_or(style.ink),
+                    font.clone(),
+                );
                 x += span.width;
                 spans.push(span)
             }
-            if height == 0. {
-                height = style.caption
-            }
+            built.push((spans, x, height));
+        }
+        let widest = built.iter().map(|r| r.1).fold(0f32, f32::max);
+        let count = built.len();
+        let mut bounds = Rect::NOTHING;
+        let mut out = vec![];
+        let mut y = self.0.y;
+        let mut previous = 0.;
+        for (k, (mut spans, mut x, height)) in built.into_iter().enumerate() {
             if previous != 0. {
-                y += 0.68 * (previous + height)
+                y += match self.2.spacing {
+                    LineSpacing::Variable => 0.68 * (previous + height),
+                    LineSpacing::Auto => 1.36 * all_tallest,
+                    LineSpacing::Fixed(v) => v,
+                }
             }
             previous = height;
+            if self.2.align == Justify::Justified && k + 1 < count && x < widest {
+                spans = justify(spans, widest - x);
+                x = widest
+            }
             let left = self.0.x
                 - x * match self.2.align {
-                    Justify::Left => 0.,
+                    Justify::Left | Justify::Justified => 0.,
                     Justify::Center => 0.5,
                     Justify::Right => 1.,
                 };
-            for span in &mut spans[first..] {
+            for span in &mut spans {
                 span.p += vec2(left, y)
             }
             bounds = bounds.union(Rect::from_min_max(
                 pos2(left, y - height * 0.8),
                 pos2(left + x, y + height * 0.7),
             ));
+            out.extend(spans)
         }
-        (bounds, spans)
+        (bounds, out)
     }
     pub fn xml(
         &self,
@@ -325,9 +450,23 @@ impl Caption {
         style: DrawingStyle,
         palette: &mut Vec<[u8; 3]>,
     ) -> String {
+        let justification = match self.2.align {
+            Justify::Justified => "Full".to_string(),
+            a => format!("{a:?}"),
+        };
+        let font = crate::fonts::cdxml_id(self.2.font.as_deref());
+        let spacing = match self.2.spacing {
+            LineSpacing::Auto => String::new(),
+            LineSpacing::Variable => r#" LineHeight="variable""#.into(),
+            LineSpacing::Fixed(v) => format!(r#" LineHeight="{}""#, v * 0.625),
+        };
+        let interpret = if self.2.interpret {
+            r#" InterpretChemically="yes""#
+        } else {
+            ""
+        };
         let mut xml = format!(
-            r#"<t id="{id}" p="{at}" Justification="{:?}">"#,
-            self.2.align
+            r#"<t id="{id}" p="{at}" Justification="{justification}"{spacing}{interpret}>"#
         );
         for (face, text) in self.chunks() {
             let rgb = face.color.unwrap_or(style.ink);
@@ -337,7 +476,7 @@ impl Caption {
             }) + 2;
             let size = face.size.unwrap_or(style.caption) * 0.625;
             xml += &format!(
-                r#"<s font="3" size="{size}" face="{}" color="{index}">{}</s>"#,
+                r#"<s font="{font}" size="{size}" face="{}" color="{index}">{}</s>"#,
                 face.flags,
                 escape(text)
             )
@@ -349,8 +488,27 @@ impl Caption {
         label.2.align = match n.attribute("Justification") {
             Some("Center") => Justify::Center,
             Some("Right") => Justify::Right,
+            Some("Full" | "Justified") => Justify::Justified,
             _ => Justify::Left,
         };
+        label.2.spacing = match n.attribute("LineHeight") {
+            Some("variable") => LineSpacing::Variable,
+            Some(v) => v
+                .parse::<f32>()
+                .ok()
+                .filter(|v| (1.0..=500.).contains(v))
+                .map_or(LineSpacing::Auto, |v| LineSpacing::Fixed(v * scale)),
+            None => LineSpacing::Auto,
+        };
+        label.2.interpret = n.attribute("InterpretChemically") == Some("yes");
+        let fonts = crate::fonts::read_table(n.document());
+        label.2.font = n
+            .children()
+            .find(|s| s.has_tag_name("s"))
+            .and_then(|s| s.attribute("font"))
+            .and_then(|id| fonts.get(id))
+            .filter(|name| !crate::fonts::is_default(name))
+            .cloned();
         let mut faces = vec![];
         let styled = n.children().any(|s| s.has_tag_name("s"));
         for s in n.children().filter(|s| {
@@ -401,7 +559,40 @@ impl Caption {
         Ok(label)
     }
 }
-fn formula_script(c: char) -> u8 {
+/// Spreads `extra` width over the word gaps of one line.
+fn justify(spans: Vec<Span>, extra: f32) -> Vec<Span> {
+    let gaps: usize = spans
+        .iter()
+        .map(|s| s.text.matches(' ').count())
+        .sum();
+    if gaps == 0 {
+        return spans;
+    }
+    let step = extra / gaps as f32;
+    let mut out = vec![];
+    let mut shift = 0.;
+    for s in spans {
+        let words: Vec<&str> = s.text.split_inclusive(' ').collect();
+        let mut x = s.p.x;
+        for w in words {
+            let piece = Span::new(
+                vec2(x + shift, s.p.y),
+                w.to_string(),
+                s.flags,
+                s.size,
+                s.rgb,
+                s.font.clone(),
+            );
+            x += piece.width;
+            if w.ends_with(' ') {
+                shift += step
+            }
+            out.push(piece)
+        }
+    }
+    out
+}
+pub fn formula_script(c: char) -> u8 {
     if c.is_ascii_digit() {
         SUB
     } else if matches!(c, '+' | '-' | '−') {
@@ -444,6 +635,8 @@ pub struct Draft {
     pub caption: Caption,
     range: Range<usize>,
     fresh: bool,
+    /// First caption of the current Tab table row (WP-B text tables).
+    pub row: Option<usize>,
 }
 
 impl Caption {
@@ -541,8 +734,18 @@ impl Draft {
                 selected.fill(Face::default())
             }
             ui.separator();
-            for align in [Justify::Left, Justify::Center, Justify::Right] {
+            for align in [Justify::Left, Justify::Center, Justify::Right, Justify::Justified] {
                 ui.selectable_value(&mut self.caption.2.align, align, format!("{align:?}"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            crate::textfmt::font_combo(ui, "caption_font", &mut self.caption.2.font);
+            crate::textfmt::spacing_ui(ui, &mut self.caption.2.spacing, style.caption);
+            ui.checkbox(&mut self.caption.2.interpret, "Interpret chemically")
+                .on_hover_text("Read the caption as a chemical formula");
+            if let Some(link) = self.caption.2.link.as_mut() {
+                ui.checkbox(&mut link.auto, "Auto-update")
+                    .on_hover_text("Keep this analysis caption in step with its structure");
             }
         });
         self.caption.set_faces(&faces);
@@ -563,12 +766,73 @@ impl crate::editor::Editor {
         let caption = index
             .map(|i| self.doc.notes[i].clone())
             .unwrap_or_else(|| Caption::plain(at, String::new()));
+        let end = caption.1.chars().count();
         self.caption = Some(Draft {
             index,
             caption,
-            range: 0..0,
+            range: end..end,
             fresh: true,
+            row: None,
         })
+    }
+    /// Tab in the caption editor (text tables): commits the caption and
+    /// starts the next cell 20 pt to its right; Tab in an empty cell starts
+    /// a new row 20 pt below the first caption of the row.
+    pub fn caption_tab(&mut self) {
+        let Some(draft) = self.caption.take() else {
+            return;
+        };
+        let style = self.doc.style;
+        let gap = 20. / style.scale.max(0.01);
+        let mut format = draft.caption.2.clone();
+        format.runs.clear();
+        format.link = None;
+        if draft.caption.1.trim().is_empty() {
+            let first = draft.row.filter(|&i| i < self.doc.notes.len());
+            let Some(first) = first else {
+                self.caption = Some(draft);
+                return;
+            };
+            let note = &self.doc.notes[first];
+            let bounds = note.layout(style).0;
+            let at = vec2(note.0.x, bounds.max.y + gap + 0.8 * style.caption);
+            self.begin_caption(at, None);
+            if let Some(d) = self.caption.as_mut() {
+                d.caption.2 = format
+            }
+            return;
+        }
+        let row = draft.row;
+        self.caption = Some(draft);
+        self.apply_caption(false);
+        let Some(&i) = self.selection.notes.last() else {
+            return;
+        };
+        let Some(note) = self.doc.notes.get(i) else {
+            return;
+        };
+        let bounds = note.layout(style).0;
+        let at = vec2(bounds.max.x + gap, note.0.y);
+        self.begin_caption(at, None);
+        if let Some(d) = self.caption.as_mut() {
+            d.caption.2 = format;
+            d.row = Some(row.unwrap_or(i));
+        }
+    }
+    /// Inserts `c` at the caption editor's cursor (Character Map).
+    pub fn caption_insert(&mut self, c: char) -> bool {
+        let Some(d) = self.caption.as_mut() else {
+            return false;
+        };
+        let mut chars: Vec<char> = d.caption.1.chars().collect();
+        let at = d.range.end.min(chars.len());
+        let end = if d.range.is_empty() { at } else { d.range.end.min(chars.len()) };
+        let start = if d.range.is_empty() { at } else { d.range.start.min(end) };
+        chars.splice(start..end, [c]);
+        d.caption.replace_text(chars.into_iter().collect());
+        d.range = start + 1..start + 1;
+        d.fresh = true;
+        true
     }
     pub fn apply_caption(&mut self, remove: bool) {
         let Some(draft) = self.caption.take() else {
@@ -596,9 +860,18 @@ impl crate::editor::Editor {
             return;
         };
         let style = self.doc.style;
-        let shortcut = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        // Preferences ▸ new-line key: with "Alt+Enter inserts a new line" on,
+        // Enter applies the caption like the label editor; otherwise Enter is
+        // a line break and Ctrl+Enter applies.
+        let enter_commits = crate::prefs::get().alt_enter_newline;
+        let shortcut = crate::textfmt::take_key(ctx, Key::Enter, Modifiers::COMMAND)
+            || enter_commits && crate::textfmt::take_key(ctx, Key::Enter, Modifiers::NONE);
+        let tab = crate::textfmt::take_key(ctx, Key::Tab, Modifiers::NONE);
         let mut commit = None;
         let mut cancel = false;
+        let mut picked = None;
+        let font = draft.caption.2.font.clone();
+        let charmap = &mut self.text_tools.charmap;
         Modal::new(Id::new("caption")).show(ctx, |ui| {
             ui.set_width(540.);
             ui.heading(if draft.index.is_some() {
@@ -610,7 +883,12 @@ impl crate::editor::Editor {
             let id = ui.make_persistent_id("caption_text");
             if draft.fresh {
                 ui.memory_mut(|m| m.request_focus(id));
-                text_edit::TextEditState::default().store(ctx, id);
+                let mut state = text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+                let at = text::CCursor::new(draft.range.end);
+                state
+                    .cursor
+                    .set_char_range(Some(text::CCursorRange::one(at)));
+                state.store(ctx, id);
                 draft.fresh = ui.is_sizing_pass()
             }
             let output = ScrollArea::vertical()
@@ -622,6 +900,11 @@ impl crate::editor::Editor {
                         .desired_width(510.)
                         .desired_rows(3)
                         .char_limit(LIMIT)
+                        .return_key(if enter_commits {
+                            Some(KeyboardShortcut::new(Modifiers::ALT, Key::Enter))
+                        } else {
+                            Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter))
+                        })
                         .hint_text("Enter a caption or formula")
                         .show(ui)
                 })
@@ -639,6 +922,10 @@ impl crate::editor::Editor {
                 draft.range = 0..0
             }
             ui.add_enabled_ui(len > 0, |ui| draft.toolbar(ui, style));
+            CollapsingHeader::new("Character map")
+                .id_salt("caption_charmap")
+                .default_open(charmap.open)
+                .show(ui, |ui| picked = crate::charmap::grid(ui, charmap, font.as_deref()));
             ui.separator();
             ui.strong("Preview");
             let (bounds, spans) = draft.caption.layout(style);
@@ -663,13 +950,22 @@ impl crate::editor::Editor {
                 if draft.index.is_some() && ui.button("Delete caption").clicked() {
                     commit = Some(true)
                 }
-                ui.small("Ctrl+Enter applies changes");
+                ui.small(if enter_commits {
+                    "Enter applies · Alt+Enter new line · Tab next cell"
+                } else {
+                    "Ctrl+Enter applies · Tab next cell"
+                });
             });
         });
+        if let Some(c) = picked {
+            self.caption_insert(c);
+        }
         if cancel {
             self.caption = None
         } else if let Some(remove) = commit {
             self.apply_caption(remove)
+        } else if tab {
+            self.caption_tab()
         }
     }
 }

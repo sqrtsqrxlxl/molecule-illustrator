@@ -42,16 +42,26 @@ impl Mark {
                 );
                 let points: Vec<_> = path.iter().copied().map(at).collect();
                 if pen.filled {
-                    let [r, g, b] = pen.fill;
-                    let color = Color32::from_rgba_unmultiplied(
-                        r,
-                        g,
-                        b,
-                        (pen.opacity as f32 * 2.55).round() as u8,
-                    );
+                    let [r, g, b] = pen.fill_rgb();
+                    let alpha = (pen.opacity as f32 * 2.55).round() as u8;
+                    let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
                     let mut closed = points.clone();
                     *closed.last_mut().unwrap() = points[0];
-                    p.add(Shape::mesh(crate::figures::fill_mesh(&closed, color)));
+                    let mut mesh = crate::figures::fill_mesh(&closed, color);
+                    if pen.shade == crate::figures::Shade::Shaded {
+                        // Linear gradient: white at the top left to the fill colour.
+                        let mut bounds = Rect::NOTHING;
+                        for q in &closed {
+                            bounds.extend_with(*q)
+                        }
+                        let span = (bounds.width() + bounds.height()).max(1e-3);
+                        for v in &mut mesh.vertices {
+                            let t = ((v.pos.x - bounds.left()) + (v.pos.y - bounds.top())) / span;
+                            let c = crate::figures::blend([255, 255, 255], [r, g, b], t);
+                            v.color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], alpha);
+                        }
+                    }
+                    p.add(Shape::mesh(mesh));
                 }
                 if !pen.outline {
                     return;
@@ -90,94 +100,32 @@ impl Mark {
 impl Doc {
     pub fn base_marks(&self, colored: bool) -> Vec<Mark> {
         use Mark::*;
-        let mut items: Vec<_> = self.figures.iter().flat_map(|f| f.marks()).collect();
+        // Ring fills and highlight halos go under everything (WP-C).
+        let mut items: Vec<_> = crate::colors::underlay(self);
+        items.extend(self.plates.iter().flat_map(|p| p.marks()));
+        items.extend(self.figures.iter().flat_map(|f| f.marks()));
         let vals = self.valences();
         let style = self.style;
         let visible = |i: usize| {
-            style.show_c
+            !crate::attach::hidden(self, i) && (self.atoms[i].show_c.unwrap_or(style.show_c)
                 || self.atoms[i].isotope != 0
-                || !self.atoms[i].radical.absent()
+                || !self.atoms[i].radical.absent() && !crate::symbols::radical_shown(self, i)
+                || self.atoms[i].lone_pairs > 0
                 || self.atoms[i].fixed_h.is_some()
                     && self.hydrogens(i, vals[i]) != self.atoms[i].inferred(vals[i])
                 || self.atoms[i].e != "C"
-                || self.atoms[i].q != 0
-                || vals[i] == 0
+                || crate::query::relabeled(&self.atoms[i])
+                || self.atoms[i].q != 0 && !crate::symbols::charge_shown(self, i)
+                || vals[i] == 0 && !self.bonds.iter().any(|b| b.0 == i || b.1 == i))
         };
-        for &Bond(i, j, k) in &self.bonds {
-            let (mut a, mut b) = (self.atoms[i].p, self.atoms[j].p);
-            let d = (b - a).normalized();
-            let n = d.rot90();
-            if visible(i) {
-                a += d
-                    * (style.label
-                        * if self.atoms[i].e.len() > 1 {
-                            0.78
-                        } else {
-                            0.55
-                        })
-            }
-            if visible(j) {
-                b -= d
-                    * (style.label
-                        * if self.atoms[j].e.len() > 1 {
-                            0.78
-                        } else {
-                            0.55
-                        })
-            }
-            match k {
-                6 => {
-                    for i in 0..6 {
-                        let x = a + (b - a) * (i as f32 / 6.);
-                        items.push(Line(x, x + (b - a) / 10.))
-                    }
-                }
-                7 => {
-                    let mut prev = a;
-                    for i in 1..=48 {
-                        let t = i as f32 / 48.;
-                        let pt = a + (b - a) * t + n * 3. * (t * std::f32::consts::TAU * 4.).sin();
-                        items.push(Line(prev, pt));
-                        prev = pt
-                    }
-                }
-                8 => {
-                    items.push(Head(a + n * 2.5, b + n * 2.5, b - n * 2.5));
-                    items.push(Head(a + n * 2.5, a - n * 2.5, b - n * 2.5))
-                }
-                9 => {
-                    for i in 0..=6 {
-                        let x = a + (b - a) * (i as f32 / 6.);
-                        items.push(Line(x + n * 4., x - n * 4.))
-                    }
-                }
-                4 => items.push(Head(a, b + n * 5., b - n * 5.)),
-                5 => {
-                    for x in 1..=7 {
-                        let t = x as f32 / 7.;
-                        let p = a + (b - a) * t;
-                        items.push(Line(p + n * t * 5., p - n * t * 5.))
-                    }
-                }
-                2 if !visible(i) && !visible(j) && vals[i] >= 3 && vals[j] >= 3 => {
-                    let mut side = 0.;
-                    for e in &self.bonds {
-                        if e.0 == i || e.1 == i {
-                            side += (self.atoms[e.0 + e.1 - i].p - a).dot(n)
-                        }
-                    }
-                    let offset = n * style.spacing * if side < 0. { -1.2 } else { 1.2 };
-                    items.push(Line(a, b));
-                    items.push(Line(a + d * 4. + offset, b - d * 4. + offset))
-                }
-                _ => {
-                    for m in 0..k {
-                        let offset = n * (m as f32 - (k - 1) as f32 / 2.) * style.spacing;
-                        items.push(Line(a + offset, b + offset))
-                    }
-                }
-            }
-        }
+        // Bond kinds, double-bond placement and crossing gaps: crate::bonds.
+        items.extend(crate::colors::bond_marks(
+            self,
+            crate::bonds::marks_per_bond(self, &visible),
+            &visible,
+        ));
+        items.extend(crate::aromatic::marks(self));
+        let graph = std::cell::OnceCell::new();
         for (i, a) in self.atoms.iter().enumerate() {
             if a.map != 0 {
                 let down = vec2(0., 1.);
@@ -210,13 +158,28 @@ impl Doc {
             if !visible(i) {
                 continue;
             }
-            let c = if colored && color(&a.e) != INK {
+            if (crate::labels::custom(&a.e) || crate::textfmt::plain(a)) && !crate::query::relabeled(a) {
+                let g = graph.get_or_init(|| crate::bonds::Graph::new(self));
+                let marks = crate::labels::label_marks_nb(self, i, colored, &g.adj[i]);
+                match a.color {
+                    Some(rgb) => items.extend(
+                        marks
+                            .into_iter()
+                            .map(|m| crate::colors::tint(m, rgb, style.stroke)),
+                    ),
+                    None => items.extend(marks),
+                }
+                continue;
+            }
+            let c = if let Some([r, g, b]) = a.color {
+                Color32::from_rgb(r, g, b)
+            } else if colored && color(&a.e) != INK {
                 color(&a.e)
             } else {
                 style.color()
             };
             let first = items.len();
-            items.push(Text(a.p, a.e.clone(), 18., c));
+            items.push(Text(a.p, crate::query::label(a), 18., c));
             if a.isotope != 0 {
                 items.push(Text(
                     a.p + vec2(
@@ -229,7 +192,11 @@ impl Doc {
                     c,
                 ))
             }
-            let h = self.hydrogens(i, vals[i]);
+            let h = if crate::query::relabeled(a) {
+                0
+            } else {
+                self.hydrogens(i, vals[i])
+            };
             let mut right = 0.;
             let mut left = 0.;
             for e in &self.bonds {
@@ -239,7 +206,7 @@ impl Doc {
                     left = f32::max(left, -dx)
                 }
             }
-            let sign = if right > left
+            let auto = if right > left
                 || (vals[i] == 0
                     && matches!(a.e.as_str(), "O" | "S" | "Se" | "F" | "Cl" | "Br" | "I"))
             {
@@ -247,6 +214,8 @@ impl Doc {
             } else {
                 1.
             };
+            // Text alignment and the Automatic Label Alignment preference.
+            let sign = crate::textfmt::h_side(a, auto);
             let spacing = if a.e.len() > 1 { 17. } else { 13. };
             if h > 0 {
                 let extra = if h > 1 && sign < 0. { 7. } else { 0. };
@@ -265,7 +234,7 @@ impl Doc {
                     ))
                 }
             }
-            if !a.radical.absent() {
+            if !a.radical.absent() && !crate::symbols::radical_shown(self, i) {
                 // Keep the marker above the element, avoiding vertical bonds.
                 let scale = style.label / 18.;
                 let above = self
@@ -284,7 +253,42 @@ impl Doc {
                     items.push(Dot(a.p + vec2(x, y) * scale, 1.55 * scale, c))
                 }
             }
-            if a.q != 0 {
+            if a.lone_pairs > 0 {
+                // Place each pair in the direction farthest from bonds, labels and other pairs.
+                let scale = style.label / 18.;
+                let mut taken: Vec<V> = self
+                    .bonds
+                    .iter()
+                    .filter(|b| b.0 == i || b.1 == i)
+                    .map(|b| (self.atoms[b.0 + b.1 - i].p - a.p).normalized())
+                    .collect();
+                if h > 0 {
+                    taken.push(vec2(sign, 0.))
+                }
+                if a.q != 0 {
+                    taken.push(vec2(0.8, -0.6))
+                }
+                if !a.radical.absent() {
+                    taken.push(vec2(0., -1.))
+                }
+                for _ in 0..a.lone_pairs.min(4) {
+                    let dir = (0..16)
+                        .map(|k| V::angled(k as f32 * std::f32::consts::TAU / 16. - std::f32::consts::FRAC_PI_2))
+                        .max_by(|x, y| {
+                            let gap = |v: &V| taken.iter().map(|t| t.dot(*v)).fold(-1f32, f32::max);
+                            gap(y).total_cmp(&gap(x))
+                        })
+                        .unwrap();
+                    taken.push(dir);
+                    // Dots sit just outside the label box.
+                    let r = 9.5 + 3.5 * dir.x.abs() + if a.e.len() > 1 { 3. * dir.x.abs() } else { 0. };
+                    let centre = a.p + dir * r * scale;
+                    for s in [-1., 1.] {
+                        items.push(Dot(centre + dir.rot90() * 2.3 * s * scale, 1.45 * scale, c))
+                    }
+                }
+            }
+            if a.q != 0 && !crate::symbols::charge_shown(self, i) {
                 let mut q = if a.q.abs() == 1 {
                     String::new()
                 } else {
@@ -299,10 +303,21 @@ impl Doc {
                     *size *= style.label / 18.
                 }
             }
+            crate::textfmt::style_marks(a, style.label, &mut items[first..]);
         }
+        items.extend(crate::query::marks(self));
         for arrow in &self.arrows {
-            items.extend(arrow.marks())
+            match arrow.5.color {
+                Some(rgb) => items.extend(
+                    arrow
+                        .marks()
+                        .into_iter()
+                        .map(|m| crate::colors::tint(m, rgb, style.stroke)),
+                ),
+                None => items.extend(arrow.marks()),
+            }
         }
+        items.extend(crate::colors::symbol_marks(self));
         for note in &self.notes {
             items.extend(note.layout(style).1.into_iter().map(CaptionSpan))
         }
@@ -348,6 +363,7 @@ impl Doc {
             size.x,
             size.y
         );
+        let mut gradients = 0;
         for mark in self.marks(colored) {
             s += &match mark {
                 Mark::CaptionSpan(span) => span.svg(),
@@ -358,15 +374,25 @@ impl Doc {
                         .map(|v| format!("{:.4},{:.4}", v.x, v.y))
                         .collect::<Vec<_>>()
                         .join(" ");
+                    let mut defs = String::new();
                     let dash = if pen.dashed {
                         r#" stroke-dasharray="7 4""#
                     } else {
                         ""
                     };
                     let fill = if pen.filled {
-                        let [r, g, b] = pen.fill;
+                        let [r, g, b] = pen.fill_rgb();
+                        let paint = if pen.shade == crate::figures::Shade::Shaded {
+                            gradients += 1;
+                            defs = format!(
+                                r##"<defs><linearGradient id="bpshade{gradients}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#{r:02x}{g:02x}{b:02x}"/></linearGradient></defs>"##
+                            );
+                            format!("url(#bpshade{gradients})")
+                        } else {
+                            format!("#{r:02x}{g:02x}{b:02x}")
+                        };
                         format!(
-                            r##"fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{}""##,
+                            r##"fill="{paint}" fill-opacity="{}""##,
                             pen.opacity as f32 / 100.
                         )
                     } else {
@@ -377,10 +403,15 @@ impl Doc {
                     } else {
                         "none".into()
                     };
-                    format!(
-                        r##"<polyline points="{points}" {fill} stroke="{stroke}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
-                        pen.width
-                    )
+                    if pen.filled && !pen.outline {
+                        // A pure fill (arrowheads, ring fills, shadows).
+                        format!(r##"{defs}<polygon points="{points}" {fill} stroke="none"/>"##)
+                    } else {
+                        format!(
+                            r##"{defs}<polyline points="{points}" {fill} stroke="{stroke}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
+                            pen.width
+                        )
+                    }
                 }
                 Mark::Dot(p, r, c) => format!(
                     r##"<circle cx="{}" cy="{}" r="{r}" fill="#{:02x}{:02x}{:02x}"/>"##,

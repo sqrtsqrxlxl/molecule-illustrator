@@ -1,6 +1,5 @@
 use crate::{editor::Editor, model::Doc};
 use eframe::egui::*;
-use rfd::FileDialog;
 use std::path::PathBuf;
 pub struct Workspace {
     tabs: Vec<Editor>,
@@ -19,7 +18,11 @@ impl Workspace {
         let e = &self.tabs[self.current];
         e.source.is_none()
             && e.path.is_none()
-            && e.doc == Doc::default()
+            && e.doc
+                == Doc {
+                    style: e.doc.style,
+                    ..Doc::default()
+                }
             && e.undo.is_empty()
             && e.redo.is_empty()
             && e.error.is_none()
@@ -46,18 +49,42 @@ impl Workspace {
             return;
         }
         let mut e = Editor::default();
-        match e.load(p) {
+        match e.load(p.clone()) {
             Ok(()) => {
+                crate::shell::remember_recent(&p);
                 if self.blank() {
                     self.tabs[self.current] = e
                 } else {
                     self.insert(e)
                 }
             }
-            Err(error) => self.tabs[self.current].error = Some(error),
+            Err(error) => {
+                if !p.exists() {
+                    crate::prefs::set(|prefs| crate::shell::forget_recent(&mut prefs.recent, &p))
+                }
+                self.tabs[self.current].error = Some(error)
+            }
+        }
+    }
+    /// Shows the keyboard cheat sheet once, on the first launch.
+    pub fn first_launch(&mut self) {
+        if crate::prefs::initialized() && !crate::prefs::get().cheat_sheet_seen {
+            self.tabs[self.current].help = true;
+            crate::prefs::set(|p| p.cheat_sheet_seen = true)
+        }
+    }
+    /// Reopens drawings autosaved by a session that ended without saving.
+    pub fn recover(&mut self) {
+        for e in crate::prefs::recover() {
+            if self.blank() {
+                self.tabs[self.current] = e
+            } else {
+                self.insert(e)
+            }
         }
     }
     fn close_tab(&mut self) {
+        crate::prefs::forget(&mut self.tabs[self.current]);
         self.tabs.remove(self.current);
         if self.tabs.is_empty() {
             self.tabs.push(Editor::default())
@@ -77,14 +104,15 @@ impl Workspace {
         match cmd {
             "New" => self.insert(Editor::default()),
             "Open" => {
-                if let Some(paths) = FileDialog::new()
+                if let Some(paths) = crate::docstyle::dialog()
                     .add_filter(
                         "Chemical drawing",
-                        &["bond", "cdx", "cdxml", "mol", "rxn", "sdf", "smi"],
+                        &["bond", "cdx", "cdxml", "cml", "mol", "rxn", "sdf", "smi"],
                     )
                     .pick_files()
                 {
                     for p in paths {
+                        crate::docstyle::remember(&p);
                         self.open(p);
                         if self.tabs[self.current].error.is_some() {
                             break;
@@ -178,15 +206,40 @@ impl eframe::App for Workspace {
         if let Some(i) = switch {
             self.activate(i)
         }
+        for t in &mut self.tabs {
+            crate::prefs::autosave(t, ctx)
+        }
+        let names: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| format!("{}{}", t.filename(), if t.doc != t.saved { " *" } else { "" }))
+            .collect();
         let editor = &mut self.tabs[self.current];
+        editor.cmds.tabs = names;
+        editor.cmds.current_tab = self.current;
         editor.clip = std::mem::take(&mut self.clip);
         if close {
             editor.request("Close", ctx)
         }
         editor.draw_ui(ctx);
         self.clip = std::mem::take(&mut editor.clip);
+        let switch = editor.cmds.switch_tab.take();
+        let open = editor.cmds.open_path.take();
         if let Some(cmd) = editor.command.take() {
             self.handle(cmd, ctx)
+        }
+        if let Some(p) = open {
+            self.open(p);
+            ctx.request_repaint()
+        }
+        if let Some(i) = switch.filter(|&i| i < self.tabs.len()) {
+            self.activate(i)
+        }
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // A normal exit leaves no recovery files behind.
+        for t in &mut self.tabs {
+            crate::prefs::forget(t)
         }
     }
 }

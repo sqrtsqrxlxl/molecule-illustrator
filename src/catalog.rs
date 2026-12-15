@@ -47,6 +47,7 @@ impl Catalog {
                 || !d.arrows.is_empty()
                 || !d.figures.is_empty()
                 || !d.notes.is_empty()
+                || !d.plates.is_empty()
             {
                 return Err("Templates must contain only atoms and bonds".into());
             }

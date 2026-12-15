@@ -22,10 +22,55 @@ pub enum FigureKind {
     DOrbital,
     Hybrid,
     Polygon,
+    // WP8 additions (add-only).
+    WavyLine,
+    BoldLine,
+    Arc90,
+    Arc120,
+    Arc180,
+    Arc270,
+    /// Single bracket, parenthesis and brace, drawn end to end at any angle.
+    Bracket,
+    Paren,
+    Brace,
+    Dagger,
+    DoubleDagger,
+    SOrbital,
+    Sigma,
+    SpLobe,
+    Dz2,
+    // WP-C addition (add-only): a Bézier curve drawn with the Pen tool. Its
+    // control points are `vertices` (see `crate::curves`). Not in `ALL`.
+    Curve,
 }
 use FigureKind::*;
+/// Fill style of a filled shape (Curves > Filled / Shaded / Faded).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Shade {
+    #[default]
+    Flat,
+    /// Linear gradient from white to the fill colour.
+    Shaded,
+    /// The fill colour as a lighter tint.
+    Faded,
+}
+/// Arrowhead at one end of a line or curve (Curves menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tip {
+    #[default]
+    None,
+    Full,
+    /// Half arrowhead on the left of the direction of travel.
+    Left,
+    Right,
+}
+/// `a` blended toward `b` by `t` (0 gives `a`).
+pub fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0., 1.);
+    [0, 1, 2].map(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t).round() as u8)
+}
 impl FigureKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 26] = [
         Line,
         Rectangle,
         Rounded,
@@ -37,12 +82,51 @@ impl FigureKind {
         DOrbital,
         Hybrid,
         Polygon,
+        WavyLine,
+        BoldLine,
+        Arc90,
+        Arc120,
+        Arc180,
+        Arc270,
+        Bracket,
+        Paren,
+        Brace,
+        Dagger,
+        DoubleDagger,
+        SOrbital,
+        Sigma,
+        SpLobe,
+        Dz2,
     ];
     pub fn closed(self) -> bool {
         matches!(self, Rectangle | Rounded | Ellipse | Polygon) || self.orbital()
     }
     pub fn orbital(self) -> bool {
-        matches!(self, POrbital | DOrbital | Hybrid)
+        matches!(
+            self,
+            POrbital | DOrbital | Hybrid | SOrbital | Sigma | SpLobe | Dz2
+        )
+    }
+    /// Defined by two end points (no height).
+    pub fn linear(self) -> bool {
+        matches!(self, Line | WavyLine | BoldLine)
+    }
+    /// Single bracket kinds: drawn from one end to the other at any angle.
+    pub fn single(self) -> bool {
+        matches!(self, Bracket | Paren | Brace)
+    }
+    /// Paired brackets carry a repeat-count or label.
+    pub fn paired(self) -> bool {
+        matches!(self, Brackets | Parentheses | Braces)
+    }
+    fn sweep(self) -> Option<f32> {
+        match self {
+            Arc90 => Some(90.),
+            Arc120 => Some(120.),
+            Arc180 => Some(180.),
+            Arc270 => Some(270.),
+            _ => None,
+        }
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -57,6 +141,22 @@ impl FigureKind {
             DOrbital => "d orbital",
             Hybrid => "Hybrid",
             Polygon => "Polygon",
+            WavyLine => "Wavy line",
+            BoldLine => "Bold line",
+            Arc90 => "Arc 90°",
+            Arc120 => "Arc 120°",
+            Arc180 => "Arc 180°",
+            Arc270 => "Arc 270°",
+            Bracket => "Single bracket",
+            Paren => "Single parenthesis",
+            Brace => "Single brace",
+            Dagger => "Dagger",
+            DoubleDagger => "Double dagger",
+            SOrbital => "s orbital",
+            Sigma => "σ orbital",
+            SpLobe => "sp lobe",
+            Dz2 => "dz² orbital",
+            Curve => "Curve",
         }
     }
 }
@@ -72,6 +172,25 @@ pub struct Pen {
     pub alternate: [u8; 3],
     pub outline: bool,
     pub rgb: [u8; 3],
+    /// Curves > Shaded / Faded (WP-C).
+    pub shade: Shade,
+    /// Curves > Doubled: two parallel strokes.
+    pub doubled: bool,
+    /// Curves > Closed: the ends of an open line or curve are joined.
+    pub closed: bool,
+    /// Arrowheads at the start and end of an open line or curve.
+    pub start: Tip,
+    pub end: Tip,
+}
+impl Pen {
+    /// Fill colour as drawn (Faded lightens it).
+    pub fn fill_rgb(&self) -> [u8; 3] {
+        if self.shade == Shade::Faded {
+            blend(self.fill, [255, 255, 255], 0.55)
+        } else {
+            self.fill
+        }
+    }
 }
 impl Default for Pen {
     fn default() -> Self {
@@ -85,6 +204,11 @@ impl Default for Pen {
             alternate: [247, 146, 104],
             outline: true,
             rgb: [24, 36, 54],
+            shade: Shade::Flat,
+            doubled: false,
+            closed: false,
+            start: Tip::None,
+            end: Tip::None,
         }
     }
 }
@@ -98,6 +222,12 @@ pub struct Figure {
     pub pen: Pen,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vertices: Vec<Vec2>,
+    /// Drop shadow (closed shapes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadow: bool,
+    /// Repeat count or label of a paired bracket.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
 pub fn regular(n: usize) -> Vec<Vec2> {
@@ -204,6 +334,9 @@ impl Figure {
             .collect()
     }
     pub fn edit_vertex(&mut self, p: Vec2, q: Vec2, shift: bool, zoom: f32) -> bool {
+        if self.kind == Curve {
+            return crate::curves::edit(self, p, q, shift, zoom);
+        }
         let mut points = self.world_vertices();
         if points.is_empty() {
             return false;
@@ -252,9 +385,16 @@ impl Figure {
         let delta = (q - p) * 0.5;
         let mut x = vec2(delta.x, 0.);
         let mut y = vec2(0., delta.y);
-        if kind == Line {
+        if kind.linear() {
             x = delta;
             y = Vec2::ZERO
+        } else if kind.single() {
+            x = if delta.length() < 1. {
+                vec2(0., 24.)
+            } else {
+                delta
+            };
+            y = vec2(x.y, -x.x).normalized() * 10.
         } else {
             if x.x.abs() < 3. {
                 x.x = x.x.signum() * 3.
@@ -265,11 +405,13 @@ impl Figure {
         }
         Self {
             kind,
-            center: p + x + y,
+            center: if kind.single() { p + x } else { p + x + y },
             x,
             y,
             pen,
             vertices: if kind == Polygon { regular(6) } else { vec![] },
+            shadow: false,
+            label: String::new(),
         }
     }
     pub fn valid(&self) -> bool {
@@ -279,12 +421,15 @@ impl Figure {
             && (1..=100).contains(&self.pen.opacity)
             && if self.kind == Polygon {
                 simple(&self.vertices)
+            } else if self.kind == Curve {
+                crate::curves::valid_points(&self.vertices)
             } else {
                 self.vertices.is_empty()
             }
             && (0.25..=16.).contains(&self.pen.width)
+            && self.label.chars().count() <= 64
             && self.x.length() >= 1.
-            && if self.kind == Line {
+            && if self.kind.linear() {
                 self.y == Vec2::ZERO
             } else {
                 self.y.length() >= 1. && self.x.normalized().dot(self.y.normalized()).abs() < 0.01
@@ -303,7 +448,7 @@ impl Figure {
     pub fn resize(&mut self, i: usize, p: Vec2) {
         let anchor = self.corners()[(i + 2) % 4];
         let v = (p - anchor) * 0.5;
-        if self.kind == Line {
+        if self.kind.linear() {
             if v.length() < 2. {
                 return;
             }
@@ -333,7 +478,64 @@ impl Figure {
                 points.push(points[0]);
                 vec![points]
             }
-            Line => vec![vec![self.center - self.x, self.center + self.x]],
+            Curve => vec![crate::curves::sample(&self.world_vertices(), self.pen.closed)],
+            Line | BoldLine => vec![vec![self.center - self.x, self.center + self.x]],
+            WavyLine => {
+                let waves = (self.x.length() / 5.).round().max(1.);
+                let side = vec2(-self.x.y, self.x.x).normalized() * 3.;
+                vec![curve((waves * 12.) as usize, &|t| {
+                    self.center + self.x * (2. * t - 1.) + side * (t * waves * TAU).sin()
+                })]
+            }
+            Arc90 | Arc120 | Arc180 | Arc270 => {
+                let s = self.kind.sweep().unwrap_or(180.).to_radians();
+                vec![curve(64, &|t| {
+                    let a = s * (t - 0.5);
+                    pt(a.sin(), -a.cos())
+                })]
+            }
+            Bracket => vec![vec![pt(-1., 1.), pt(-1., 0.), pt(1., 0.), pt(1., 1.)]],
+            Paren => vec![curve(48, &|t| pt(2. * t - 1., (2. * t - 1.).powi(2)))],
+            Brace => vec![curve(80, &|t| {
+                let s = 2. * t - 1.;
+                let bend =
+                    (1. - s.abs() * 5.).max(0.).powi(2) - ((s.abs() - 0.8) * 5.).max(0.).powi(2);
+                pt(s, 0.5 * (1. - bend))
+            })],
+            Dagger | DoubleDagger => {
+                let mut v = vec![
+                    vec![pt(0., -1.), pt(0., 1.)],
+                    vec![pt(-0.6, -0.45), pt(0.6, -0.45)],
+                ];
+                if self.kind == DoubleDagger {
+                    v.push(vec![pt(-0.6, 0.45), pt(0.6, 0.45)])
+                }
+                v
+            }
+            SOrbital => vec![curve(64, &|t| pt((TAU * t).cos(), (TAU * t).sin()))],
+            Sigma => vec![curve(96, &|t| {
+                let a = TAU * t;
+                pt(a.cos(), 0.6 * a.sin() * (0.7 + 0.3 * (2. * a).cos()))
+            })],
+            SpLobe | Dz2 => {
+                let lobe = |angle: f32| {
+                    curve(64, &|t| {
+                        let axial = (1. - (t * TAU).cos()) * 0.5;
+                        let lateral = (t * TAU).sin() * axial.sqrt() * 1.299038;
+                        let v = emath::Rot2::from_angle(angle) * vec2(axial, lateral);
+                        pt(v.x, v.y)
+                    })
+                };
+                if self.kind == SpLobe {
+                    vec![lobe(0.)]
+                } else {
+                    vec![
+                        lobe(0.),
+                        lobe(PI),
+                        curve(48, &|t| pt(0.22 * (TAU * t).sin(), 0.6 * (TAU * t).cos())),
+                    ]
+                }
+            }
             Rectangle => vec![vec![
                 pt(-1., -1.),
                 pt(1., -1.),
@@ -410,22 +612,103 @@ impl Figure {
                     .any(|w| segment(p, w[0], w[1]) <= 5. + self.pen.width * 0.5)
         })
     }
+    /// Closed shape: closed kinds, and open ones with Curves > Closed.
+    pub fn is_closed(&self) -> bool {
+        self.kind.closed() || self.pen.closed && self.kind != Polygon
+    }
     pub fn marks(&self) -> impl Iterator<Item = Mark> {
         let mut pen = self.pen;
-        pen.filled &= self.kind.closed();
+        let closed = self.is_closed();
+        pen.filled &= closed;
         pen.outline |= !pen.filled;
+        if self.kind == BoldLine {
+            pen.width = (pen.width * 2.5).max(4.)
+        }
         let phases = self.kind.orbital() && pen.phases;
-        self.paths().into_iter().enumerate().map(move |(i, path)| {
+        let mut paths = self.paths();
+        if self.pen.closed && !self.kind.closed() && self.kind != Curve {
+            if let [path] = &mut paths[..] {
+                if path.len() >= 2 {
+                    path.push(path[0])
+                }
+            }
+        }
+        let mut out = vec![];
+        let heads = if closed {
+            vec![]
+        } else {
+            crate::curves::tips(&mut paths, &pen)
+        };
+        if self.shadow && closed {
+            let shade = Pen {
+                filled: true,
+                fill: [140, 146, 156],
+                opacity: 70,
+                outline: false,
+                dashed: false,
+                ..pen
+            };
+            for path in &paths {
+                out.push(Mark::Path(
+                    path.iter().map(|&p| p + vec2(4., 4.)).collect(),
+                    shade,
+                ))
+            }
+        }
+        for (i, path) in paths.into_iter().enumerate() {
             let mut style = pen;
             if phases && i % 2 == 1 {
                 style.fill = style.alternate;
             }
-            Mark::Path(path, style)
-        })
+            if pen.doubled && path.len() >= 2 {
+                // Curves > Doubled: the fill, then two parallel strokes.
+                style.doubled = false;
+                if style.filled {
+                    out.push(Mark::Path(
+                        path.clone(),
+                        Pen {
+                            outline: false,
+                            ..style
+                        },
+                    ))
+                }
+                if style.outline {
+                    for side in crate::curves::doubled(&path, pen.width) {
+                        out.push(Mark::Path(
+                            side,
+                            Pen {
+                                filled: false,
+                                ..style
+                            },
+                        ))
+                    }
+                }
+                continue;
+            }
+            out.push(Mark::Path(path, style))
+        }
+        out.extend(heads);
+        if self.kind.paired() && !self.label.is_empty() {
+            let [r, g, b] = pen.rgb;
+            let corner = self.corners()[2];
+            out.push(Mark::Text(
+                corner + vec2(8., 2.),
+                self.label.clone(),
+                12.,
+                Color32::from_rgb(r, g, b),
+            ))
+        }
+        out.into_iter()
     }
 }
 impl Editor {
+    #[cfg(test)]
     pub fn enclose(&mut self, kind: FigureKind) {
+        self.add_frame(kind, false)
+    }
+    /// Object > Add Frame: encloses the selection in a frame; `shadow` gives
+    /// Rectangle / Rounded Rectangle with Shadow.
+    pub fn add_frame(&mut self, kind: FigureKind, shadow: bool) {
         if self.selection.len() == 0 {
             return;
         }
@@ -437,8 +720,9 @@ impl Editor {
         }
         let center = (lo + hi) * 0.5;
         self.selection.figures.push(d.figures.len());
-        d.figures
-            .push(Figure::new(kind, center - half, center + half, self.pen));
+        let mut frame = Figure::new(kind, center - half, center + half, self.pen);
+        frame.shadow = shadow && kind.closed() && !kind.orbital();
+        d.figures.push(frame);
         self.tool = Tool::Select;
         self.change(d)
     }
@@ -576,6 +860,7 @@ impl Editor {
         if let Some(front) = order {
             self.stack_figures(front)
         }
+        self.figure_extras(ui)
     }
     pub fn stack_figures(&mut self, front: bool) {
         let mut d = self.doc.clone();
@@ -594,7 +879,7 @@ impl Editor {
 }
 pub fn preview_handles(f: &Figure, painter: &Painter, o: Pos2, z: f32) {
     let corners = f.corners();
-    if f.kind != Line {
+    if !f.kind.linear() {
         painter.add(Shape::closed_line(
             corners.iter().map(|&v| o + v * z).collect(),
             Stroke::new(1., BLUE.gamma_multiply(0.4)),
@@ -602,5 +887,187 @@ pub fn preview_handles(f: &Figure, painter: &Painter, o: Pos2, z: f32) {
     }
     for p in corners {
         painter.circle_filled(o + p * z, 4., BLUE);
+    }
+}
+
+/// WP8 placement rules. Orbitals clicked or dragged from an atom sit on it
+/// (node at the atom, size as a share of the fixed bond length); paired
+/// brackets are selected on release so their label field appears; single
+/// brackets run end to end; daggers drop at a click. Returns false for
+/// kinds that use the plain box drag.
+pub fn place(
+    d: &mut crate::model::Doc,
+    k: FigureKind,
+    p: Vec2,
+    q: Vec2,
+    pen: Pen,
+    zoom: f32,
+    ids: &mut crate::selection::Selection,
+) -> bool {
+    let click = (q - p).length() < 5.;
+    if k.orbital() {
+        let Some(i) = crate::bonds::pick_atom(d, p, zoom) else {
+            return false;
+        };
+        let c = d.atoms[i].p;
+        let size = if click {
+            d.bond_length()
+        } else {
+            (q - c).length().max(4.)
+        };
+        let axis = if click {
+            vec2(0., -1.)
+        } else {
+            (q - c).normalized()
+        };
+        let side = vec2(-axis.y, axis.x);
+        let (x, y) = if k == SOrbital {
+            (axis * size * 0.5, side * size * 0.5)
+        } else {
+            (axis * size, side * size * 0.6)
+        };
+        let mut f = Figure::new(k, c - vec2(1., 1.), c + vec2(1., 1.), pen);
+        f.center = c;
+        f.x = x;
+        f.y = y;
+        d.figures.push(f);
+        ids.figures = vec![d.figures.len() - 1];
+        return true;
+    }
+    let f = if k.paired() {
+        Figure::new(k, p, if click { p + vec2(96., 64.) } else { q }, pen)
+    } else if k.single() {
+        Figure::new(k, p, if click { p + vec2(0., 48.) } else { q }, pen)
+    } else if matches!(k, Dagger | DoubleDagger) {
+        if click {
+            Figure::new(k, p - vec2(5., 9.), p + vec2(5., 9.), pen)
+        } else {
+            Figure::new(k, p, q, pen)
+        }
+    } else {
+        return false;
+    };
+    d.figures.push(f);
+    ids.figures = vec![d.figures.len() - 1];
+    true
+}
+impl Editor {
+    /// Shadow, orbital shading and bracket label controls.
+    fn figure_extras(&mut self, ui: &mut Ui) {
+        let ids = self.selection.figures.clone();
+        if ids.is_empty() || ids.iter().any(|&i| i >= self.doc.figures.len()) {
+            return;
+        }
+        let mut d = self.doc.clone();
+        ui.horizontal_wrapped(|ui| {
+            let kinds: Vec<_> = ids.iter().map(|&i| d.figures[i].kind).collect();
+            if kinds.iter().any(|k| k.closed() && !k.orbital()) {
+                let mut on = ids.iter().all(|&i| d.figures[i].shadow);
+                if ui.checkbox(&mut on, "Shadow").changed() {
+                    for &i in &ids {
+                        d.figures[i].shadow = on
+                    }
+                }
+            }
+            if kinds.iter().any(|k| k.orbital()) {
+                for (name, filled, opacity) in [
+                    ("Open", false, 80),
+                    ("Shaded", true, 35),
+                    ("Solid", true, 100),
+                ] {
+                    if ui.button(name).clicked() {
+                        for &i in &ids {
+                            let pen = &mut d.figures[i].pen;
+                            pen.filled = filled;
+                            pen.opacity = opacity
+                        }
+                    }
+                }
+            }
+            if let [i] = ids[..] {
+                if d.figures[i].kind.paired() {
+                    ui.label("Repeat count / label");
+                    ui.add(
+                        TextEdit::singleline(&mut d.figures[i].label)
+                            .desired_width(70.)
+                            .char_limit(64),
+                    );
+                }
+            }
+        });
+        if d != self.doc {
+            self.cmds.action = Some("Shape".into());
+            self.change(d)
+        }
+    }
+}
+
+#[cfg(test)]
+mod wp8_tests {
+    use super::*;
+    use crate::editor::Tool;
+    use crate::model::Doc;
+
+    #[test]
+    fn new_figure_kinds_render_and_round_trip() {
+        let mut d = Doc::default();
+        for (n, k) in FigureKind::ALL.into_iter().enumerate() {
+            let p = vec2(0., 80. * n as f32);
+            let mut f = Figure::new(k, p, p + vec2(60., 40.), Pen::default());
+            if k.paired() {
+                f.label = "n".into()
+            }
+            f.shadow = k.closed();
+            assert!(f.valid(), "{k:?}");
+            assert!(f.marks().count() > 0, "{k:?}");
+            assert!(f.paths().iter().all(|p| p.len() >= 2), "{k:?}");
+            d.figures.push(f)
+        }
+        let back = Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap();
+        assert_eq!(back.figures, d.figures);
+        roxmltree::Document::parse(&d.svg(false)).unwrap();
+        // Old figures without the new fields still load.
+        let old = r#"{"atoms":[],"bonds":[],"notes":[],"arrows":[],"figures":[{"kind":"Brackets","center":[0,0],"x":[10,0],"y":[0,10]}]}"#;
+        let d = Doc::parse(old, "bond").unwrap();
+        assert!(!d.figures[0].shadow && d.figures[0].label.is_empty());
+    }
+    #[test]
+    fn orbital_on_atom_and_bracket_label() {
+        let mut e = Editor::default();
+        e.doc.add(vec2(10., 10.), "C");
+        let (d, ids) = e.gesture(
+            Tool::Figure(POrbital),
+            vec2(11., 10.),
+            vec2(11., 10.),
+            false,
+        );
+        let f = &d.figures[0];
+        assert_eq!(f.center, vec2(10., 10.));
+        assert!((f.x.length() - d.bond_length()).abs() < 1e-3);
+        assert_eq!(ids.figures, vec![0]);
+        // Drag outward: lobe follows the drag.
+        let (d, _) = e.gesture(Tool::Figure(SpLobe), vec2(10., 10.), vec2(40., 10.), false);
+        assert!((d.figures[0].x - vec2(30., 0.)).length() < 1e-3);
+        // Paired bracket is selected so its label field shows.
+        let (d, ids) = e.gesture(
+            Tool::Figure(Brackets),
+            vec2(100., 0.),
+            vec2(160., 50.),
+            false,
+        );
+        assert_eq!(ids.figures, vec![0]);
+        assert!(d.figures[0].kind.paired());
+        // Single bracket at any angle.
+        let (d, _) = e.gesture(
+            Tool::Figure(Bracket),
+            vec2(100., 0.),
+            vec2(140., 40.),
+            false,
+        );
+        let f = &d.figures[0];
+        assert!(f.valid());
+        let spine = &f.paths()[0];
+        assert!((spine[1] - vec2(100., 0.)).length() < 1e-3);
+        assert!((spine[2] - vec2(140., 40.)).length() < 1e-3);
     }
 }

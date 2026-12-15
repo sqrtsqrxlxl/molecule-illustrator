@@ -74,6 +74,8 @@ pub struct Library {
     pub new_name: String,
     pub active: Doc,
     pub name: String,
+    /// Palettes torn off into their own floating windows.
+    pub torn: Vec<usize>,
 }
 impl Library {
     pub fn builtin(name: &str) -> Result<Doc> {
@@ -136,6 +138,9 @@ impl Doc {
         for &Bond(a, b, k) in &template.bonds {
             self.link(ids[a], ids[b], k)
         }
+        let index: Vec<Option<usize>> = ids.iter().map(|&i| Some(i)).collect();
+        crate::aromatic::copy_circles(template, &index, self);
+        crate::attach::copy(template, &index, self);
         (base..self.atoms.len()).collect()
     }
 }
@@ -152,6 +157,7 @@ fn preview(ui: &mut Ui, d: &Doc) {
         m.draw(&p, r.center() - (lo + hi) * 0.5 * z, z, false)
     }
 }
+#[allow(clippy::large_enum_variant)] // short-lived UI action; Doc grows with new layers
 enum Action {
     Add(String, Doc),
     Rename(usize, String),
@@ -229,6 +235,7 @@ impl Library {
 }
 impl Editor {
     pub fn library_ui(&mut self, ctx: &Context) {
+        self.torn_palettes_ui(ctx);
         if !self.library.open {
             return;
         }
@@ -335,6 +342,23 @@ impl Editor {
                             })
                         });
                     }
+                    ui.strong("Palettes");
+                    ui.small("Drag a template onto the drawing, or tear a palette off.");
+                    for (k, (title, entries)) in palettes().iter().enumerate() {
+                        if !query.is_empty()
+                            && !entries.iter().any(|(n, _)| n.to_lowercase().contains(&query))
+                        {
+                            continue;
+                        }
+                        CollapsingHeader::new(*title).id_salt(("palette", k)).show(ui, |ui| {
+                            if ui.small_button("Tear off").clicked() && !lib.torn.contains(&k) {
+                                lib.torn.push(k)
+                            }
+                            if let Some(c) = palette_buttons(ui, k, entries, &query) {
+                                choice = Some((c.0, Ok(c.1)))
+                            }
+                        });
+                    }
                     ui.strong("Functional groups and ring systems");
                     ui.horizontal_wrapped(|ui| {
                         for &(name, _) in BUILTINS {
@@ -400,5 +424,528 @@ mod tests {
                 "{name}"
             )
         }
+    }
+}
+
+// ------------------------------------------------------------- palettes
+
+/// Template dragged from a palette onto the drawing.
+#[derive(Clone)]
+pub struct TemplateDrag(pub String, pub Doc);
+
+/// Buttons of one palette; returns the clicked template.
+fn palette_buttons(ui: &mut Ui, k: usize, entries: &[(String, Doc)], query: &str) -> Option<(String, Doc)> {
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        for (j, (name, d)) in entries.iter().enumerate() {
+            if !name.to_lowercase().contains(query) {
+                continue;
+            }
+            let payload = TemplateDrag(name.clone(), d.clone());
+            let r = ui
+                .dnd_drag_source(Id::new(("template", k, j)), payload, |ui| {
+                    ui.button(name).on_hover_ui(|ui| preview(ui, d))
+                })
+                .inner;
+            if r.clicked() {
+                out = Some((name.clone(), d.clone()))
+            }
+        }
+    });
+    out
+}
+/// Generated template palettes (no data copied from other programs).
+type Palette = (&'static str, Vec<(String, Doc)>);
+pub fn palettes() -> &'static [Palette] {
+    static P: std::sync::OnceLock<Vec<Palette>> = std::sync::OnceLock::new();
+    P.get_or_init(build_palettes)
+}
+fn smiles(name: &str, s: &str) -> Option<(String, Doc)> {
+    Doc::from_smiles(s).ok().map(|d| (name.to_string(), d))
+}
+fn fused(sizes: &[(usize, bool)], linear: bool) -> Doc {
+    use crate::rings::{place, Pattern, RingOpts, Target};
+    let mut d = Doc::default();
+    let mut last: Vec<usize> = vec![];
+    for (k, &(n, ar)) in sizes.iter().enumerate() {
+        let pat = if ar { Pattern::Benzene } else { Pattern::Saturated };
+        last = if k == 0 {
+            place(&mut d, Target::Empty, Vec2::ZERO, Vec2::ZERO, n, pat, RingOpts::default())
+        } else {
+            // Fuse on the edge opposite the previous fusion (linear) or the
+            // next one around (angular).
+            let m = last.len();
+            let e = if linear { m / 2 } else { m / 2 - 1 };
+            let (a, b) = (last[e % m], last[(e + 1) % m]);
+            let bond = d.find(a, b).unwrap();
+            let c = last.iter().fold(Vec2::ZERO, |s, &i| s + d.atoms[i].p) / m as f32;
+            let mid = (d.atoms[a].p + d.atoms[b].p) / 2.;
+            let side = mid + (mid - c).normalized() * 5.;
+            let mut ids = place(&mut d, Target::Bond(bond), side, side, n, pat, RingOpts::default());
+            // Number the new ring from the shared edge.
+            let n = ids.len();
+            let k = (0..n)
+                .find(|&k| {
+                    let (x, y) = (ids[k], ids[(k + 1) % n]);
+                    (x == a && y == b) || (x == b && y == a)
+                })
+                .unwrap_or(0);
+            ids.rotate_left(k);
+            ids
+        };
+    }
+    d
+}
+fn circle_ring(n: usize) -> Doc {
+    use crate::rings::{place, Pattern, RingOpts, Target};
+    let mut d = Doc::default();
+    let o = RingOpts {
+        delocalized: true,
+        ..Default::default()
+    };
+    place(&mut d, Target::Empty, Vec2::ZERO, Vec2::ZERO, n, Pattern::Saturated, o);
+    d
+}
+fn metallocene(metal: &str) -> Doc {
+    let mut d = Doc::default();
+    d.add(Vec2::ZERO, metal);
+    for dy in [-1.7 * L, 1.7 * L] {
+        let mut cp = circle_ring(5);
+        // Flatten the ring into a perspective ellipse above / below the metal.
+        for a in &mut cp.atoms {
+            a.p = vec2(a.p.x * 1.15, a.p.y * 0.45 + dy)
+        }
+        let index: Vec<Option<usize>> = (0..cp.atoms.len()).map(|i| Some(i + d.atoms.len())).collect();
+        let off = d.atoms.len();
+        d.atoms.extend(cp.atoms.iter().cloned());
+        for b in &cp.bonds {
+            d.bonds.push(Bond(b.0 + off, b.1 + off, b.2))
+        }
+        crate::aromatic::copy_circles(&cp, &index, &mut d);
+        // The ring is an eta-5 ligand: a multicenter node bonded to the metal.
+        let ring: Vec<usize> = (off..d.atoms.len()).collect();
+        if let Some(node) = crate::attach::add(&mut d, &ring, crate::attach::AttachKind::Multi) {
+            d.link(0, node, 1)
+        }
+    }
+    d
+}
+fn star_bond(e: &str, kind: u8) -> Doc {
+    let mut d = Doc::default();
+    d.add(Vec2::ZERO, "*");
+    d.add(vec2(L * 0.866, L * 0.5), e);
+    d.link(0, 1, kind);
+    d
+}
+fn stereocenter(kinds: [u8; 4]) -> Doc {
+    let mut d = Doc::default();
+    d.add(Vec2::ZERO, "C");
+    for (k, ang) in [-150f32, -30., 70., 110.].iter().enumerate() {
+        let i = d.add(Vec2::angled(ang.to_radians()) * L, "C");
+        d.link(0, i, kinds[k]);
+    }
+    d
+}
+/// Projected six-ring conformer: `z` gives each atom's height above the mean
+/// plane (in bond-length units).
+fn conformer(z: [f32; 6]) -> Doc {
+    let tilt = 22f32.to_radians();
+    let mut d = Doc::default();
+    for (k, h) in z.iter().enumerate() {
+        let th = k as f32 * std::f32::consts::PI / 3.;
+        d.add(vec2(th.cos(), -(h * tilt.cos() + th.sin() * tilt.sin())) * L * 1.15, "C");
+    }
+    for k in 0..6 {
+        d.link(k, (k + 1) % 6, 1)
+    }
+    d
+}
+fn sawhorse() -> Doc {
+    let mut d = Doc::default();
+    let back = vec2(0.55, -0.85) * L;
+    d.add(Vec2::ZERO, "C");
+    d.add(back, "C");
+    d.link(0, 1, 1);
+    for (c, base) in [(0usize, 90f32), (1, -90.)] {
+        for k in 0..3 {
+            let ang = (base + 120. * k as f32 + if c == 0 { 60. } else { 0. }).to_radians();
+            let from = d.atoms[c].p;
+            let i = d.add(from + Vec2::angled(ang) * L * 0.8, "H");
+            d.link(c, i, 1);
+        }
+    }
+    d
+}
+fn build_palettes() -> Vec<Palette> {
+    let ring = |n: usize, ar: bool| {
+        let mut d = Doc::default();
+        crate::rings::place(
+            &mut d,
+            crate::rings::Target::Empty,
+            Vec2::ZERO,
+            Vec2::ZERO,
+            n,
+            if ar { crate::rings::Pattern::Benzene } else { crate::rings::Pattern::Saturated },
+            Default::default(),
+        );
+        d
+    };
+    let named = |v: Vec<(&str, Doc)>| v.into_iter().map(|(n, d)| (n.to_string(), d)).collect::<Vec<_>>();
+    let mut aromatics = named(vec![
+        ("Benzene", ring(6, true)),
+        ("Benzene (circle)", circle_ring(6)),
+        ("Naphthalene", fused(&[(6, true), (6, true)], true)),
+        ("Anthracene", fused(&[(6, true), (6, true), (6, true)], true)),
+        ("Phenanthrene", fused(&[(6, true), (6, true), (6, true)], false)),
+    ]);
+    aromatics.extend(
+        [
+            ("Biphenyl", "c1ccccc1-c1ccccc1"),
+            ("Pyridine", "n1ccccc1"),
+            ("Pyrimidine", "n1cnccc1"),
+            ("Pyrrole", "[nH]1cccc1"),
+            ("Furan", "o1cccc1"),
+            ("Thiophene", "s1cccc1"),
+            ("Imidazole", "c1ncc[nH]1"),
+            ("Indole", "c1ccc2[nH]ccc2c1"),
+            ("Quinoline", "c1ccc2ncccc2c1"),
+        ]
+        .iter()
+        .filter_map(|(n, s)| smiles(n, s)),
+    );
+    let cyclo = ["Cyclopropane", "Cyclobutane", "Cyclopentane", "Cyclohexane", "Cycloheptane", "Cyclooctane"];
+    let cycloalkanes = (3..=8).map(|n| (cyclo[n - 3].to_string(), ring(n, false))).collect();
+    let mut norbornane = ring(6, false);
+    {
+        let c = norbornane.atoms.iter().fold(Vec2::ZERO, |s, a| s + a.p) / 6.;
+        let (a, b) = (1, 4);
+        let i = norbornane.add(c + vec2(0., -0.35 * L), "C");
+        norbornane.link(a, i, 1);
+        norbornane.link(b, i, 1);
+    }
+    let mut spiro = ring(6, false);
+    let at = spiro.atoms[1].p;
+    spiro.ring(at, 5, false);
+    let mut bicyclics = named(vec![
+        ("Decalin", fused(&[(6, false), (6, false)], true)),
+        ("Hydrindane", fused(&[(6, false), (5, false)], true)),
+        ("Tetralin", fused(&[(6, true), (6, false)], true)),
+        ("Indane", fused(&[(6, true), (5, false)], true)),
+        ("Norbornane", norbornane),
+        ("Spiro[4.5]decane", spiro),
+    ]);
+    bicyclics.extend(
+        [
+            ("Bicyclo[2.2.2]octane", "C1CC2CCC1CC2"),
+            ("Adamantane", "C1C2CC3CC1CC(C2)C3"),
+        ]
+        .iter()
+        .filter_map(|(n, s)| smiles(n, s)),
+    );
+    let groups = BUILTINS
+        .iter()
+        .filter(|(_, s)| s.starts_with('*'))
+        .filter_map(|(n, s)| smiles(n, s))
+        .collect();
+    let mut cp = Doc::default();
+    crate::rings::place(
+        &mut cp,
+        crate::rings::Target::Empty,
+        Vec2::ZERO,
+        Vec2::ZERO,
+        5,
+        crate::rings::Pattern::Cyclopentadiene,
+        Default::default(),
+    );
+    let mut cp_star = circle_ring(5);
+    for i in 0..5 {
+        cp_star.sprout(i, 1);
+    }
+    let cps = named(vec![
+        ("Cyclopentadiene", cp),
+        ("Cyclopentadienyl", circle_ring(5)),
+        ("Pentamethyl-Cp", cp_star),
+        ("Ferrocene", metallocene("Fe")),
+        ("Ruthenocene", metallocene("Ru")),
+    ]);
+    let stereo = named(vec![
+        ("Wedged Me", star_bond("C", 4)),
+        ("Hashed Me", star_bond("C", 5)),
+        ("Wedged OH", star_bond("O", 4)),
+        ("Hashed OH", star_bond("O", 5)),
+        ("Wedged H", star_bond("H", 4)),
+        ("Hashed H", star_bond("H", 5)),
+        ("Tetrahedral C", stereocenter([1, 1, 4, 5])),
+    ]);
+    let h = 0.25;
+    let conformers = named(vec![
+        ("Chair 1", crate::rings::chair_doc(1, L)),
+        ("Chair 2", crate::rings::chair_doc(2, L)),
+        ("Boat", conformer([2. * h, 0., 0., 2. * h, 0., 0.])),
+        ("Twist boat", conformer([h, -h, 2. * h, h, -h, 2. * h])),
+        ("Sawhorse ethane", sawhorse()),
+    ]);
+    let amino = [
+        ("Glycine", "NCC(=O)O"),
+        ("Alanine", "NC(C)C(=O)O"),
+        ("Valine", "NC(C(C)C)C(=O)O"),
+        ("Leucine", "NC(CC(C)C)C(=O)O"),
+        ("Isoleucine", "NC(C(C)CC)C(=O)O"),
+        ("Proline", "OC(=O)C1CCCN1"),
+        ("Phenylalanine", "NC(Cc1ccccc1)C(=O)O"),
+        ("Tryptophan", "NC(Cc1c[nH]c2ccccc12)C(=O)O"),
+        ("Methionine", "NC(CCSC)C(=O)O"),
+        ("Serine", "NC(CO)C(=O)O"),
+        ("Threonine", "NC(C(C)O)C(=O)O"),
+        ("Cysteine", "NC(CS)C(=O)O"),
+        ("Tyrosine", "NC(Cc1ccc(O)cc1)C(=O)O"),
+        ("Asparagine", "NC(CC(N)=O)C(=O)O"),
+        ("Glutamine", "NC(CCC(N)=O)C(=O)O"),
+        ("Aspartic acid", "NC(CC(=O)O)C(=O)O"),
+        ("Glutamic acid", "NC(CCC(=O)O)C(=O)O"),
+        ("Lysine", "NC(CCCCN)C(=O)O"),
+        ("Arginine", "NC(CCCNC(N)=N)C(=O)O"),
+        ("Histidine", "NC(Cc1c[nH]cn1)C(=O)O"),
+    ]
+    .iter()
+    .filter_map(|(n, s)| smiles(n, s))
+    .collect();
+    vec![
+        ("Aromatics", aromatics),
+        ("Cycloalkanes", cycloalkanes),
+        ("Bicyclics", bicyclics),
+        ("Functional Groups", groups),
+        ("Cp Rings & Metallocenes", cps),
+        ("Stereocenters", stereo),
+        ("Conformers", conformers),
+        ("Amino Acids", amino),
+    ]
+}
+/// Template tool part of `Editor::gesture`: on a bond a template without an
+/// attachment star fuses onto it; Alt+drag resizes the template.
+pub fn place(e: &Editor, d: &mut Doc, p: Vec2, q: Vec2, free: bool) -> Vec<usize> {
+    let t = &fixed_length(e, d);
+    let drag = (q - p).length() > 8.;
+    let star = t.atoms.iter().any(|a| a.e == "*");
+    if !star && !t.bonds.is_empty() {
+        if let crate::rings::Target::Bond(i) = crate::rings::target(d, p, e.zoom) {
+            return crate::rings::fuse(d, t, i, if drag { q } else { p });
+        }
+    }
+    if free && drag {
+        let (lo, hi) = t.bounds();
+        let c = (lo + hi) * 0.5;
+        let radius = t.atoms.iter().map(|a| (a.p - c).length()).fold(1f32, f32::max);
+        let k = ((q - p).length() / radius).clamp(0.1, 10.);
+        let mut s = t.clone();
+        for a in &mut s.atoms {
+            a.p = c + (a.p - c) * k
+        }
+        return d.stamp(&s, p, p);
+    }
+    d.stamp(t, p, q)
+}
+/// The active template scaled so that its median bond matches the
+/// document's bond length while Fixed Lengths is on (templates are stored at
+/// the default length).
+fn fixed_length(e: &Editor, d: &Doc) -> Doc {
+    let mut t = e.library.active.clone();
+    if !e.bond_tools.fixed_lengths {
+        return t;
+    }
+    let mut lens: Vec<f32> = t
+        .bonds
+        .iter()
+        .filter(|b| b.0 < t.atoms.len() && b.1 < t.atoms.len())
+        .map(|b| (t.atoms[b.0].p - t.atoms[b.1].p).length())
+        .filter(|l| *l > 1e-3)
+        .collect();
+    if lens.is_empty() {
+        return t;
+    }
+    lens.sort_by(f32::total_cmp);
+    let k = d.bond_length() / lens[lens.len() / 2];
+    if (k - 1.).abs() > 1e-3 && k.is_finite() {
+        let (lo, hi) = t.bounds();
+        let c = (lo + hi) * 0.5;
+        for a in &mut t.atoms {
+            a.p = c + (a.p - c) * k
+        }
+    }
+    t
+}
+/// A palette template dropped on the canvas is placed at the pointer.
+pub fn drop_payload(e: &mut Editor, response: &Response, q: Vec2) {
+    let Some(t) = response.dnd_release_payload::<TemplateDrag>() else {
+        return;
+    };
+    e.library.name = t.0.clone();
+    e.library.active = t.1.clone();
+    e.tool = Tool::Template;
+    e.start = None;
+    let mut d = e.doc.clone();
+    let ids = place(e, &mut d, q, q, false);
+    e.selection = Default::default();
+    e.selection.atoms = ids;
+    e.change(d)
+}
+impl Editor {
+    /// Floating windows for palettes torn off the template library.
+    pub fn torn_palettes_ui(&mut self, ctx: &Context) {
+        let torn = self.library.torn.clone();
+        let mut keep = vec![];
+        for k in torn {
+            let Some((title, entries)) = palettes().get(k) else {
+                continue;
+            };
+            let mut open = true;
+            let mut choice = None;
+            Window::new(*title)
+                .id(Id::new(("torn palette", k)))
+                .open(&mut open)
+                .default_width(240.)
+                .resizable(true)
+                .show(ctx, |ui| choice = palette_buttons(ui, k, entries, ""));
+            if let Some((name, d)) = choice {
+                self.library.name = name;
+                self.library.active = d;
+                self.tool = Tool::Template;
+                self.selection = Default::default()
+            }
+            if open {
+                keep.push(k)
+            }
+        }
+        self.library.torn = keep
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    #[test]
+    fn palettes_are_generated_and_valid() {
+        let p = palettes();
+        let titles: Vec<&str> = p.iter().map(|x| x.0).collect();
+        assert_eq!(
+            titles,
+            [
+                "Aromatics",
+                "Cycloalkanes",
+                "Bicyclics",
+                "Functional Groups",
+                "Cp Rings & Metallocenes",
+                "Stereocenters",
+                "Conformers",
+                "Amino Acids"
+            ]
+        );
+        assert_eq!(p[7].1.len(), 20, "all amino acids parse");
+        for (title, entries) in p {
+            assert!(!entries.is_empty(), "{title}");
+            for (name, d) in entries {
+                let bad: Vec<_> = d
+                    .analyze()
+                    .warnings
+                    .iter()
+                    .filter(|(i, _)| d.atoms[*i].e != "*")
+                    .cloned()
+                    .collect();
+                assert!(bad.is_empty(), "{title} / {name}: {bad:?}");
+            }
+        }
+        let f = |name: &str| {
+            p.iter()
+                .flat_map(|x| x.1.iter())
+                .find(|x| x.0 == name)
+                .map(|x| x.1.summary().0)
+                .unwrap()
+        };
+        assert_eq!(f("Naphthalene"), "C10H8");
+        assert_eq!(f("Anthracene"), "C14H10");
+        assert_eq!(f("Phenanthrene"), "C14H10");
+        assert_eq!(f("Norbornane"), "C7H12");
+        assert_eq!(f("Ferrocene"), "C10H10Fe");
+        assert_eq!(f("Chair 1"), "C6H12");
+        assert_eq!(f("Decalin"), "C10H18");
+        assert_eq!(f("Spiro[4.5]decane"), "C10H18");
+    }
+    fn editor_with(t: Doc) -> Editor {
+        let mut e = Editor {
+            doc: Doc::default(),
+            ..Default::default()
+        };
+        e.library.active = t;
+        e
+    }
+    fn naphthalene() -> Doc {
+        palettes()[0].1.iter().find(|x| x.0 == "Naphthalene").unwrap().1.clone()
+    }
+    #[test]
+    fn template_fuses_on_bond_without_duplicates() {
+        let mut e = editor_with(naphthalene());
+        e.doc.ring(Vec2::ZERO, 6, true);
+        for k in 0..6 {
+            let (a, b) = (e.doc.atoms[k].p, e.doc.atoms[(k + 1) % 6].p);
+            let mid = (a + b) / 2.;
+            let out = mid + mid.normalized() * 4.;
+            let (d, _) = e.gesture(Tool::Template, out, out, false);
+            assert_eq!(d.atoms.len(), 14, "edge {k}");
+            assert_eq!(d.bonds.len(), 16, "edge {k}");
+            assert_eq!(d.summary().0, "C14H10", "edge {k}");
+            assert!(d.analyze().warnings.is_empty(), "edge {k}");
+            // No two atoms share a position.
+            for i in 0..d.atoms.len() {
+                for j in 0..i {
+                    assert!((d.atoms[i].p - d.atoms[j].p).length() > 20.);
+                }
+            }
+            // The template lies outside the benzene ring.
+            assert!(d.atoms[6..].iter().all(|a| a.p.length() > 40.));
+        }
+    }
+    #[test]
+    fn delocalized_templates_keep_circles() {
+        let cp = palettes()[4].1.iter().find(|x| x.0 == "Ferrocene").unwrap().1.clone();
+        let mut e = editor_with(cp);
+        let (d, _) = e.gesture(Tool::Template, vec2(300., 0.), vec2(300., 0.), false);
+        assert_eq!(d.ring_circles.len(), 2);
+        assert_eq!(crate::aromatic::marks(&d).len(), 2);
+        // Copy and paste keep the circles too.
+        e.doc = d;
+        e.selection.atoms = (0..e.doc.atoms.len()).collect();
+        e.copy();
+        e.paste();
+        assert_eq!(e.doc.ring_circles.len(), 4);
+        assert_eq!(crate::aromatic::marks(&e.doc).len(), 4);
+    }
+    #[test]
+    fn alt_drag_resizes_template() {
+        let mut d = Doc::default();
+        d.ring(Vec2::ZERO, 6, false);
+        let e = editor_with(d);
+        let (small, _) = e.gesture(Tool::Template, Vec2::ZERO, vec2(24., 0.), true);
+        let (big, _) = e.gesture(Tool::Template, Vec2::ZERO, vec2(96., 0.), true);
+        let len = |d: &Doc| (d.atoms[0].p - d.atoms[1].p).length();
+        assert!((len(&small) - 24.).abs() < 0.5, "{}", len(&small));
+        assert!((len(&big) - 96.).abs() < 0.5);
+    }
+    #[test]
+    fn templates_follow_the_document_bond_length() {
+        let mut d = Doc::default();
+        d.ring(Vec2::ZERO, 6, false);
+        let mut e = editor_with(Doc::default());
+        e.library.active = d;
+        e.doc.style.bond_length = 30.;
+        let (out, _) = e.gesture(Tool::Template, vec2(200., 0.), vec2(200., 0.), false);
+        for b in &out.bonds {
+            let len = (out.atoms[b.0].p - out.atoms[b.1].p).length();
+            assert!((len - 30.).abs() < 0.1, "{len}");
+        }
+        // With Fixed Lengths off the template keeps its own size.
+        e.toggle_fixed_lengths();
+        let (out, _) = e.gesture(Tool::Template, vec2(200., 0.), vec2(200., 0.), false);
+        let len = (out.atoms[0].p - out.atoms[1].p).length();
+        assert!((len - crate::model::L).abs() < 0.1, "{len}");
     }
 }

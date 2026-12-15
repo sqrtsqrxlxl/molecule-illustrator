@@ -16,13 +16,44 @@ pub enum Tool {
     Atom(usize),
     Labeled(usize, u16),
     Charge(i32),
+    LonePair,
     Text,
     Arrow,
     Pan,
     Chain,
+    /// Cyclopentadiene ring tool (two double bonds).
+    Cyclopentadiene,
+    /// Chair cyclohexane, orientation 1 or 2.
+    Chair(u8),
+    /// Snaking chain tool (atoms follow the pointer path).
+    Snake,
+    /// Chemical symbols attached to atoms (WP8).
+    Symbol(crate::symbols::SymKind),
+    /// TLC plate: click for a 3-lane plate, drag for a plate filling the
+    /// rectangle with one lane per lane width (WP-D, generic `g`).
+    Tlc,
+    /// Pen tools (WP-C): Draw Curve (`false`) and Edit Curve (`true`).
+    Pen(bool),
 }
 use Tool::*;
 impl Tool {
+    pub fn hint(self) -> &'static str {
+        match self {
+            // Empty-canvas hotkeys (crate::hotkeys, Generic table).
+            Select => "(Space)",
+            Text => "(t)",
+            Arrow => "(e)",
+            Chain => "(X)",
+            Draw(1) => "(x)",
+            Ring(6, true) => "(j)",
+            Ring(5, true) | Cyclopentadiene => "(J)",
+            Figure(crate::figures::FigureKind::Brackets) => "(T)",
+            Figure(crate::figures::FigureKind::POrbital) => "(G)",
+            Symbol(crate::symbols::SymKind::CirclePlus) => "(E)",
+            Tlc => "(g)",
+            _ => "",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Template => "Template",
@@ -31,18 +62,8 @@ impl Tool {
             Lasso => "Lasso",
             Figure(k) => k.name(),
             Erase => "Erase",
-            Draw(k) => [
-                "",
-                "Single",
-                "Double",
-                "Triple",
-                "Wedge",
-                "Hash wedge",
-                "Dashed",
-                "Wavy",
-                "Bold",
-                "Hash",
-            ][k as usize],
+            Draw(k) => crate::bonds::kind_name(k),
+            Ring(5, true) => "Cyclopentadiene",
             Ring(_, true) => "Benzene",
             Ring(n, _) => [
                 "", "", "", "Triangle", "Square", "Pentagon", "Hexagon", "Heptagon", "Octagon",
@@ -50,10 +71,19 @@ impl Tool {
             Atom(i) | Labeled(i, _) => ELEMENTS[i].0,
             Charge(1) => "Charge +",
             Charge(_) => "Charge −",
+            LonePair => "Lone pair",
             Text => "Text",
             Arrow => "Arrow",
             Pan => "Pan",
             Chain => "Chain",
+            Cyclopentadiene => "Cyclopentadiene",
+            Chair(1) => "Chair 1",
+            Chair(_) => "Chair 2",
+            Snake => "Snaking chain",
+            Symbol(k) => k.name(),
+            Tlc => "TLC plate",
+            Pen(false) => "Draw curve",
+            Pen(true) => "Edit curve",
         }
     }
 }
@@ -66,10 +96,15 @@ pub(crate) enum Hit {
     Graphic(usize),
     Empty,
 }
+#[cfg(test)]
 pub(crate) fn hit(d: &Doc, p: V) -> Hit {
-    if let Some(i) = d.near(p, 12.) {
+    hit_zoom(d, p, 1.)
+}
+/// Object under `p`; atom and bond tolerances are in screen pixels at `zoom`.
+pub(crate) fn hit_zoom(d: &Doc, p: V, zoom: f32) -> Hit {
+    if let Some(i) = crate::bonds::pick_atom(d, p, zoom) {
         Hit::Node(i)
-    } else if let Some(i) = d.edge(p) {
+    } else if let Some(i) = crate::bonds::pick_bond(d, p, zoom) {
         Hit::Edge(i)
     } else if let Some(i) = d
         .notes
@@ -87,6 +122,7 @@ pub(crate) fn hit(d: &Doc, p: V) -> Hit {
 }
 pub struct Editor {
     pub periodic: crate::periodic::Picker,
+    pub nmr: crate::nmr::NmrPanel,
     pub library: crate::templates::Library,
     pub doc: Doc,
     pub saved: Doc,
@@ -97,6 +133,7 @@ pub struct Editor {
     pub redo: Vec<Doc>,
     pub tool: Tool,
     pub arrow_kind: crate::arrows::Kind,
+    pub arrow_tool: crate::arrows::ToolState,
     pub selection: Selection,
     pub pen: crate::figures::Pen,
     pub sides: usize,
@@ -107,6 +144,7 @@ pub struct Editor {
     pub fit: bool,
     pub analysis_open: bool,
     pub numbering: bool,
+    pub stereo: crate::stereo::StereoView,
     pub numbers: crate::numbering::Numbering,
     pub reaction_step: usize,
     pub map_number: u16,
@@ -117,25 +155,45 @@ pub struct Editor {
     pub caption: Option<crate::captions::Draft>,
     pub smiles_input: Option<String>,
     pub clip: Doc,
+    /// Which system-clipboard copy `clip` holds (`crate::clipboard`).
+    pub clip_seq: u64,
     pub start: Option<V>,
     pub hotspot: Option<V>,
+    pub help: bool,
     pub pending: Option<&'static str>,
     pub error: Option<String>,
+    pub query_search: crate::query::SearchState,
+    pub sequence: crate::sequence::Dialog,
+    pub tlc: crate::tlc::TlcState,
+    pub bond_tools: crate::bonds::BondTools,
+    pub labels: crate::labels::LabelState,
+    pub cmds: crate::commands::State,
+    pub frame: crate::transform::FrameState,
+    pub ring_tools: crate::rings::ToolState,
+    pub keys: crate::hotkeys::KeyState,
+    pub warn: crate::warnings::WarnState,
+    /// Colour dialogs and the Highlight / Ring Fill toolbars (WP-C).
+    pub color_ui: crate::colors::ColorUi,
+    /// Character Map, text dialogs and analysis decimals (WP-B).
+    pub text_tools: crate::textfmt::TextTools,
 }
 impl Default for Editor {
     fn default() -> Self {
+        let prefs = crate::docstyle::prefs();
         Self {
             periodic: Default::default(),
+            nmr: Default::default(),
             library: Default::default(),
-            doc: Doc::default(),
-            saved: Doc::default(),
+            doc: crate::docstyle::new_doc(),
+            saved: crate::docstyle::new_doc(),
             source: None,
             command: None,
             path: None,
             undo: vec![],
             redo: vec![],
-            tool: Draw(1),
+            tool: crate::prefs::get().start_tool.tool(),
             arrow_kind: Default::default(),
+            arrow_tool: Default::default(),
             selection: Default::default(),
             pen: Default::default(),
             sides: 6,
@@ -146,31 +204,64 @@ impl Default for Editor {
             fit: false,
             analysis_open: false,
             numbering: false,
+            stereo: Default::default(),
             numbers: Default::default(),
             reaction_step: 0,
             map_number: 1,
-            grid: true,
-            colors: true,
-            snap: true,
+            grid: prefs.grid,
+            colors: prefs.colors,
+            snap: prefs.snap,
             status: "Ready".into(),
             caption: None,
             smiles_input: None,
             clip: Doc::default(),
+            clip_seq: 0,
             start: None,
             hotspot: None,
+            help: false,
             pending: None,
             error: None,
+            query_search: Default::default(),
+            sequence: Default::default(),
+            tlc: Default::default(),
+            bond_tools: crate::bonds::BondTools {
+                fixed_angles: prefs.snap,
+                fixed_lengths: crate::prefs::get().fixed_lengths,
+            },
+            labels: Default::default(),
+            cmds: Default::default(),
+            frame: Default::default(),
+            ring_tools: Default::default(),
+            keys: Default::default(),
+            warn: Default::default(),
+            color_ui: Default::default(),
+            text_tools: Default::default(),
         }
     }
 }
 impl Editor {
     pub fn change(&mut self, d: Doc) {
+        let name = self.cmds.action.take();
+        let mut d = d;
+        crate::arrows::reroute(&mut d);
+        crate::attach::sync(&mut d);
+        crate::colors::prune(&mut d);
         if self.doc != d {
+            // WP-B: Normalize Aromatic Display, then linked analysis captions.
+            crate::textfmt::normalize_new_rings(&self.doc, &mut d);
+            crate::linked::after_edit(&self.doc, &mut d);
             self.undo.push(std::mem::replace(&mut self.doc, d));
-            if self.undo.len() > 100 {
+            let names = &mut self.cmds.undo_names;
+            names.truncate(self.undo.len() - 1);
+            names.push(name.unwrap_or_else(|| crate::commands::tool_action(self.tool).into()));
+            while self.undo.len() > crate::prefs::undo_depth() {
                 self.undo.remove(0);
+                self.cmds.undo_names.remove(0);
             }
-            self.redo.clear()
+            self.redo.clear();
+            self.cmds.redo_names.clear();
+            let notes = self.doc.notes.len();
+            self.selection.notes.retain(|&i| i < notes);
         }
     }
     pub fn history(&mut self, back: bool) {
@@ -180,6 +271,20 @@ impl Editor {
             (&mut self.redo, &mut self.undo)
         };
         if let Some(d) = src.pop() {
+            let (from, to) = if back {
+                (&mut self.cmds.undo_names, &mut self.cmds.redo_names)
+            } else {
+                (&mut self.cmds.redo_names, &mut self.cmds.undo_names)
+            };
+            let name = if from.len() > src.len() {
+                from.truncate(src.len() + 1);
+                from.pop()
+            } else {
+                None
+            };
+            let name = name.unwrap_or_else(|| "Change".into());
+            to.truncate(dst.len());
+            to.push(name);
             dst.push(std::mem::replace(&mut self.doc, d));
             self.selection = Default::default();
             self.start = None
@@ -205,8 +310,21 @@ impl Editor {
             a.p += delta;
             d.atoms.push(a.clone())
         }
-        for &Bond(a, b, k) in &self.clip.bonds {
-            d.link(a + offset, b + offset, k)
+        for (n, &Bond(a, b, k)) in self.clip.bonds.iter().enumerate() {
+            d.link(a + offset, b + offset, k);
+            if let Some(e) = d.find(a + offset, b + offset) {
+                *d.meta_mut(e) = self.clip.meta(n)
+            }
+        }
+        for r in &self.clip.ring_circles {
+            d.ring_circles.push(r.iter().map(|i| i + offset).collect())
+        }
+        crate::attach::pasted(&mut d, &self.clip, offset);
+        for f in &self.clip.ring_fills {
+            d.ring_fills.push(crate::colors::RingFill {
+                atoms: f.atoms.iter().map(|i| i + offset).collect(),
+                rgb: f.rgb,
+            })
         }
         for note in &mut self.clip.notes {
             note.0 += delta;
@@ -221,6 +339,8 @@ impl Editor {
             arrow.1 += delta;
             d.arrows.push(arrow.clone())
         }
+        crate::symbols::pasted(&mut d, &self.clip, offset, self.doc.arrows.len());
+        crate::groups::pasted(&mut d, &self.clip, &self.doc);
         self.selection = Default::default();
         self.selection.atoms = (offset..d.atoms.len()).collect();
         self.selection.notes = (self.doc.notes.len()..d.notes.len()).collect();
@@ -232,7 +352,7 @@ impl Editor {
     pub fn gesture(&self, tool: Tool, p: V, q: V, free: bool) -> (Doc, Selection) {
         let mut d = self.doc.clone();
         let mut ids = Selection::default();
-        let h = hit(&d, p);
+        let h = hit_zoom(&d, p, self.zoom);
         let delta = q - p;
         let click = delta.length() < 5.;
         let a = if let Hit::Node(i) = h {
@@ -241,12 +361,14 @@ impl Editor {
             p
         };
         match tool {
+            Pen(edit) => crate::curves::gesture(self, edit, &mut d, &mut ids, p, q),
+            Figure(k) if crate::figures::place(&mut d, k, p, q, self.pen, self.zoom, &mut ids) => {}
             Figure(k) => {
                 let end = if click {
                     p + vec2(
                         96.,
                         match k {
-                            crate::figures::FigureKind::Line => 0.,
+                            k if k.linear() => 0.,
                             crate::figures::FigureKind::Polygon => 96.,
                             _ => 64.,
                         },
@@ -261,69 +383,63 @@ impl Editor {
                 d.figures.push(figure);
             }
             Select | Lasso => return self.select_drag(p, q, false),
+            Erase if crate::symbols::erase(&mut d, p, self.zoom) => {}
             Erase => match h {
                 Hit::Graphic(i) => {
-                    d.figures.remove(i);
+                    crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, i)
                 }
+                // A label goes first, then the atom; bonds lose one order at a time.
+                Hit::Node(i) if d.atoms[i].e != "C" => d.atoms[i].relabel("C"),
                 Hit::Node(i) => d.remove(vec![i]),
-                Hit::Edge(i) => {
-                    d.bonds.remove(i);
+                Hit::Edge(i) => d.erase_bond(i),
+                Hit::Note(i) => crate::groups::remove_object(&mut d, crate::groups::Kind::Note, i),
+                Hit::Arr(i) => crate::groups::remove_object(&mut d, crate::groups::Kind::Arrow, i),
+                Hit::Empty => {
+                    d.erase_plate_item(p);
                 }
-                Hit::Note(i) => {
-                    d.notes.remove(i);
-                }
-                Hit::Arr(i) => {
-                    d.arrows.remove(i);
-                }
-                _ => {}
             },
             Draw(k) => {
                 if let Hit::Edge(i) = h {
                     if click {
-                        let b = &mut d.bonds[i];
-                        if b.2 == k && k >= 4 {
-                            std::mem::swap(&mut b.0, &mut b.1)
-                        } else {
-                            b.2 = if k == 1 && b.2 <= 3 { b.2 % 3 + 1 } else { k }
-                        }
+                        d.click_bond(i, k);
                         return (d, ids);
                     }
                 }
-                let end = if click {
-                    d.extend(a)
-                } else if let Some(j) = d.near(q, 12.) {
-                    d.atoms[j].p
-                } else if free {
-                    q
-                } else {
-                    let step = std::f32::consts::PI / 6.;
-                    a + V::angled(((q - a).angle() / step).round() * step) * L
-                };
+                if click {
+                    let i = d.vertex(a);
+                    // A multi-token label sprouts from its end (WP3); otherwise
+                    // the 120° zig-zag / quaternary rules apply (WP1).
+                    if let Some(end) = crate::labels::sprout(&d, i) {
+                        let j = d.vertex(end);
+                        d.link(i, j, k);
+                    } else {
+                        d.sprout(i, k);
+                    }
+                    return (d, ids);
+                }
+                // Landing on an atom connects to it, ignoring both constraints.
+                let target = crate::bonds::pick_atom(&d, q, self.zoom);
+                let end = target.map_or_else(|| self.bond_end(&d, a, q, free), |j| d.atoms[j].p);
                 if (a - end).length() > 11. {
                     let i = d.vertex(a);
-                    let j = d.vertex(end);
-                    d.link(i, j, k)
+                    let j = target.unwrap_or_else(|| d.vertex(end));
+                    match d.find(i, j) {
+                        Some(e) if i != j => {
+                            if let Some(n) = crate::bonds::raise_rule(k, d.bonds[e].2) {
+                                d.set_kind(e, n)
+                            } else {
+                                d.link(i, j, k)
+                            }
+                        }
+                        _ => d.link(i, j, k),
+                    }
                 }
             }
-            Chain => {
-                let n = if click {
-                    4
-                } else {
-                    (delta.length() / 41.57).round().clamp(1., 100.) as usize
-                };
-                let angle = if click { 0. } else { delta.angle() };
-                let mut prev = d.vertex(a);
-                for j in 1..=n {
-                    let b = d.vertex(
-                        a + emath::Rot2::from_angle(angle)
-                            * vec2(j as f32 * 41.57, (j % 2) as f32 * (-24.)),
-                    );
-                    d.link(prev, b, 1);
-                    prev = b
-                }
+            Chain | Snake => crate::chains::gesture(self, &mut d, p, q, free),
+            Template => ids.atoms = crate::templates::place(self, &mut d, p, q, free),
+            Ring(..) | Cyclopentadiene | Chair(_) => {
+                crate::rings::gesture(self, &mut d, tool, p, q, free);
             }
-            Template => ids.atoms = d.stamp(&self.library.active, p, q),
-            Ring(n, arom) => d.ring(p, n, arom),
             Atom(i) | Labeled(i, _) => {
                 let j = d.vertex(a);
                 d.atoms[j].relabel(ELEMENTS[i].0);
@@ -336,98 +452,32 @@ impl Editor {
                     d.atoms[i].q = (d.atoms[i].q + x).clamp(-8, 8)
                 }
             }
+            LonePair => {
+                if let Hit::Node(i) = h {
+                    let a = &mut d.atoms[i];
+                    a.lone_pairs = (a.lone_pairs + 1) % 5
+                }
+            }
             Text | Number => {}
-            Arrow => d.arrows.push(crate::arrows::Shaft::new(
-                p,
-                if click {
-                    p + vec2(120., 0.)
-                } else if free {
-                    q
-                } else {
-                    let step = std::f32::consts::PI / 12.;
-                    p + V::angled((delta.angle() / step).round() * step) * delta.length()
-                },
-                self.arrow_kind,
-            )),
+            Arrow => crate::arrows::draw(self, &mut d, p, q, free),
+            Symbol(k) => crate::symbols::gesture(&mut d, k, p, q, free, self.zoom),
+            Tlc => {
+                if let Some(k) = crate::tlc::gesture(&mut d, p, q) {
+                    self.tlc.active.set(Some(k))
+                }
+            }
             Pan => {}
         }
         (d, ids)
     }
+    /// Hotkey for a `Key` plus Shift (callers without text events); see
+    /// `crate::hotkeys` for the character-based dispatch.
+    #[allow(dead_code)]
     pub fn hotkey(&mut self, key: Key, shift: bool) -> bool {
-        let Some(p) = self.hotspot else { return false };
-        let mut d = self.doc.clone();
-        match hit(&d, p) {
-            Hit::Node(i) => {
-                let a = &mut d.atoms[i];
-                match key {
-                    Key::Plus => a.q = (a.q + 1).min(8),
-                    Key::Minus => a.q = (a.q - 1).max(-8),
-                    Key::G => {
-                        self.tool = Select;
-                        self.selection = Default::default();
-                        self.selection.atoms = vec![i];
-                        return true;
-                    }
-                    Key::Backspace | Key::Delete if self.selection.len() == 0 => {
-                        a.relabel("C");
-                        a.isotope = 0;
-                        a.fixed_h = None;
-                        a.radical = Radical::None;
-                        a.q = 0
-                    }
-                    _ => {
-                        let s = match (key, shift) {
-                            (Key::C, true) | (Key::L, false) => "Cl",
-                            (Key::L, true) => "Li",
-                            (Key::S, true) => "Si",
-                            (Key::B, true) => "B",
-                            (Key::B, false) => "Br",
-                            (Key::H, false) => "H",
-                            (Key::P, false) => "P",
-                            (Key::I, false) => "I",
-                            (Key::K, false) => "K",
-                            (Key::C, false) => "C",
-                            (Key::N | Key::W, false) => "N",
-                            (Key::O | Key::Q, false) => "O",
-                            (Key::F, false) => "F",
-                            (Key::S, false) => "S",
-                            (Key::Period, _) => "*",
-                            _ => return false,
-                        };
-                        a.relabel(s)
-                    }
-                }
-            }
-            Hit::Edge(i) => {
-                let b = &mut d.bonds[i];
-                match key {
-                    Key::Num1 => b.2 = 1,
-                    Key::Num2 => b.2 = 2,
-                    Key::Num3 => b.2 = 3,
-                    Key::W => b.2 = 4,
-                    Key::H => b.2 = if shift { 9 } else { 5 },
-                    Key::B => b.2 = 8,
-                    Key::D => b.2 = 6,
-                    Key::Y => b.2 = 7,
-                    Key::G => {
-                        self.tool = Select;
-                        self.selection = Default::default();
-                        self.selection.atoms = vec![b.0, b.1];
-                        return true;
-                    }
-                    Key::A => d.ring(p, 6, true),
-                    Key::Num4 => d.ring(p, 4, false),
-                    Key::Num5 => d.ring(p, 5, false),
-                    Key::Num6 => d.ring(p, 6, false),
-                    Key::Num7 => d.ring(p, 7, false),
-                    Key::Num8 => d.ring(p, 8, false),
-                    _ => return false,
-                }
-            }
-            _ => return false,
+        match key {
+            Key::Backspace | Key::Delete => self.hotkey_delete(),
+            _ => crate::hotkeys::key_char(key, shift).is_some_and(|c| self.hotkey_char(c)),
         }
-        self.change(d);
-        true
     }
     pub fn canvas(&mut self, ui: &mut Ui) {
         let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -442,32 +492,41 @@ impl Editor {
             self.fit = false
         }
         let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c);
+        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+        self.arrow_tool.shift = shift;
+        self.arrow_tool.alt = alt;
         let (pressed, released, free, space, mid, move_by, scroll) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.primary_released(),
-                i.modifiers.alt || !self.snap,
+                i.modifiers.alt,
                 i.key_down(Key::Space) && !ui.ctx().wants_keyboard_input(),
                 i.pointer.middle_down(),
                 i.pointer.delta(),
                 i.smooth_scroll_delta.y,
             )
         });
+        self.frame.mods = ui.input(|i| i.modifiers);
         if response.hovered() && scroll != 0. {
             let z = self.zoom;
-            self.zoom = (z * (scroll * 0.003).exp()).clamp(0.1, 5.);
+            self.zoom = crate::zoom::clamp(z * (scroll * 0.003).exp());
             self.pan += (pos - c) * (1. / self.zoom - 1. / z)
         }
         if response.hovered()
             && (mid || ((space || self.tool == Pan) && ui.input(|i| i.pointer.primary_down())))
         {
             self.pan += move_by / self.zoom;
-            self.start = None
+            self.start = None;
+            if space {
+                self.keys.space_panned = true
+            }
         }
+        self.cmds.view = r.size();
         let z = self.zoom;
         let o = c + self.pan * z;
         let q = (pos - o) / z;
-        self.hotspot = response.hovered().then_some(q);
+        crate::hotkeys::track_pointer(self, response.hovered(), q, pos);
+        crate::rings::track(self, ui, q);
         painter.rect_filled(r, 0., Color32::WHITE);
         if self.grid {
             let mut gap = 24. * z;
@@ -484,38 +543,46 @@ impl Editor {
                 x += gap
             }
         }
+        crate::docstyle::page_overlay(&self.doc, ui, &painter, r, o, z);
         if response.hovered() {
             ui.ctx().set_cursor_icon(if space || self.tool == Pan {
                 CursorIcon::Grab
             } else if matches!(self.tool, Select | Lasso) {
-                CursorIcon::Default
+                // Ctrl+drag duplicates (WP4).
+                if self.frame.mods.command || self.frame.mods.ctrl {
+                    CursorIcon::Copy
+                } else {
+                    CursorIcon::Default
+                }
             } else {
                 CursorIcon::Crosshair
             });
             if pressed && !space && self.tool != Pan {
                 self.lasso.clear();
+                self.frame.press_alt = free;
                 self.start = Some(q)
             }
             if response.secondary_clicked() {
-                let (d, _) = self.gesture(Erase, q, q, false);
-                self.selection = Default::default();
-                self.change(d)
+                self.context_press(q);
             }
             if matches!(self.tool, Select | Lasso) && response.double_clicked() {
-                if let Hit::Note(i) = hit(&self.doc, q) {
+                if crate::transform::handle_dialog(self, q) {
+                    self.start = None
+                } else if let Hit::Note(i) = hit_zoom(&self.doc, q, self.zoom) {
                     self.begin_caption(q, Some(i));
                     self.start = None
-                } else if let Some(i) = self.doc.near(q, 12.) {
-                    self.selection = Default::default();
-                    self.selection.atoms = self.doc.component(i);
+                } else if let Some(s) = crate::transform::double_click(self, q) {
+                    self.selection = s;
                     self.start = None
                 }
             }
         }
+        response.context_menu(|ui| self.context_menu_ui(ui));
         let mut preview = None;
         if let Some(p) = self.start {
             let shift = ui.input(|i| i.modifiers.shift);
-            let (d, ids) = if self.tool == Lasso && matches!(hit(&self.doc, p), Hit::Empty) {
+            let lasso = matches!(self.tool, Select | Lasso) && crate::transform::lasso_mode(self);
+            let (d, ids) = if lasso && matches!(hit_zoom(&self.doc, p, self.zoom), Hit::Empty) {
                 if self.lasso.is_empty() {
                     self.lasso.push(p)
                 }
@@ -539,11 +606,20 @@ impl Editor {
                 };
                 (self.doc.clone(), ids)
             } else if matches!(self.tool, Select | Lasso) {
-                self.select_drag(p, q, shift)
+                if crate::transform::move_center(self, p, q) {
+                    (self.doc.clone(), self.selection.clone())
+                } else {
+                    if let Some(s) = crate::transform::drag_status(self, p, q) {
+                        self.status = s
+                    }
+                    self.select_drag(p, q, shift)
+                }
+            } else if let Some(r) = crate::transform::bond_tool_move(self, p, q, shift) {
+                r
             } else if let Figure(k) = self.tool {
                 let mut v = q - p;
                 if shift {
-                    if k == crate::figures::FigureKind::Line {
+                    if k.linear() || k.single() {
                         let step = std::f32::consts::FRAC_PI_4;
                         v = V::angled((v.angle() / step).round() * step) * v.length()
                     } else {
@@ -558,6 +634,11 @@ impl Editor {
                 if r.contains(pos) {
                     if self.tool == Number {
                         self.click_number(p, shift)
+                    } else if self.tool == Text && self.doc.near(p, 12.).is_some() {
+                        if let Some(i) = self.doc.near(p, 12.) {
+                            self.open_label_editor(i)
+                        }
+                    } else if crate::chains::release(self, p, q, free) {
                     } else if self.tool == Text {
                         let index = self.doc.notes.iter().rposition(|note| {
                             note.layout(self.doc.style)
@@ -573,7 +654,11 @@ impl Editor {
                 }
                 self.start = None
             } else {
-                if self.tool == Select && matches!(hit(&self.doc, p), Hit::Empty) && d == self.doc {
+                if matches!(self.tool, Select | Lasso)
+                    && !lasso
+                    && matches!(hit_zoom(&self.doc, p, self.zoom), Hit::Empty)
+                    && d == self.doc
+                {
                     painter.rect_filled(
                         Rect::from_two_pos(o + p * z, pos),
                         0.,
@@ -582,7 +667,9 @@ impl Editor {
                 }
                 preview = Some(d)
             }
-        } else if response.hovered() && matches!(self.tool, Ring(..) | Chain | Template) {
+        } else if response.hovered()
+            && matches!(self.tool, Ring(..) | Chain | Template | Cyclopentadiene | Chair(_))
+        {
             preview = Some(self.gesture(self.tool, q, q, false).0)
         }
         let d = preview.as_ref().unwrap_or(&self.doc);
@@ -594,7 +681,12 @@ impl Editor {
         }
         for &i in &self.selection.figures {
             if let Some(f) = d.figures.get(i) {
-                if self.edit_points && self.selection.len() == 1 && !f.vertices.is_empty() {
+                if f.kind == crate::figures::FigureKind::Curve
+                    && self.selection.len() == 1
+                    && (self.edit_points || matches!(self.tool, Pen(_)))
+                {
+                    crate::curves::paint_handles(f, &painter, o, z)
+                } else if self.edit_points && self.selection.len() == 1 && !f.vertices.is_empty() {
                     for v in f.world_vertices() {
                         painter.circle_filled(o + v * z, 4., BLUE);
                     }
@@ -614,30 +706,19 @@ impl Editor {
                 );
             }
         }
+        let alone = self.selection.len() == 1;
         for &i in &self.selection.arrows {
             if let Some(arrow) = d.arrows.get(i) {
-                let (a, b) = (arrow.0, arrow.1);
-                if arrow.2.curved() {
-                    painter.circle_stroke(o + arrow.middle() * z, 5., Stroke::new(2., BLUE));
-                }
-                for p in [a, b] {
-                    painter.circle_filled(o + p * z, 5., BLUE);
-                }
-                painter.add(Shape::line(
-                    arrow.path().into_iter().map(|p| o + p * z).collect(),
-                    Stroke::new(10. * z, BLUE.gamma_multiply(0.16)),
-                ));
+                crate::arrows::paint_selected(arrow, alone, &painter, o, z)
             }
         }
-        for &i in &self.selection.atoms {
-            if let Some(a) = d.atoms.get(i) {
-                painter.circle_filled(o + a.p * z, 12. * z, Color32::from_rgb(191, 220, 255));
+        crate::transform::paint_handles(self, d, &painter, o, z);
+        crate::tlc::highlight(self, d, &painter, o, z);
+        if self.start.is_none() {
+            if response.hovered() {
+                crate::arrows::paint_hover(d, q, &painter, o, z);
             }
-        }
-        if response.hovered() {
-            if let Some(i) = d.near(q, 12.) {
-                painter.circle_stroke(o + d.atoms[i].p * z, 12. * z, Stroke::new(1.4, BLUE));
-            }
+            crate::hotkeys::paint_hotspot(self, d, &painter, o, z);
         }
         if self.numbering {
             for (i, a) in d.atoms.iter().enumerate() {
@@ -650,15 +731,25 @@ impl Editor {
                 );
             }
         }
+        if self.stereo.show {
+            for m in self.stereo.marks(d) {
+                m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
+            }
+        }
         for m in marks {
             if !matches!(m, Mark::Path(..)) {
                 m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
             }
         }
+        crate::warnings::paint(self, d, &painter, o, z);
+        crate::chains::overlay(self, &painter, o, z, q, free);
+        crate::templates::drop_payload(self, &response, q);
+        crate::labels::inline_editor(self, ui, &response, o, z);
         if self.doc.atoms.is_empty()
             && self.doc.notes.is_empty()
             && self.doc.figures.is_empty()
             && self.doc.arrows.is_empty()
+            && self.doc.plates.is_empty()
             && preview.is_none()
         {
             painter.text(

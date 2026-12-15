@@ -1,0 +1,377 @@
+//! CDXML exchange for figures: lines, rectangles, ovals, brackets, orbitals
+//! (`<graphic>`) and polygons (closed `<curve>`).
+use crate::{
+    figures::{Figure, FigureKind, Pen},
+    files::Result,
+};
+use emath::{vec2, Vec2};
+
+fn color_index(palette: &mut Vec<[u8; 3]>, rgb: [u8; 3]) -> usize {
+    palette.iter().position(|&c| c == rgb).unwrap_or_else(|| {
+        palette.push(rgb);
+        palette.len() - 1
+    }) + 2
+}
+fn tip_name(t: crate::figures::Tip) -> Option<&'static str> {
+    use crate::figures::Tip;
+    match t {
+        Tip::None => None,
+        Tip::Full => Some("Full"),
+        Tip::Left => Some("HalfLeft"),
+        Tip::Right => Some("HalfRight"),
+    }
+}
+fn tip_from(s: Option<&str>) -> crate::figures::Tip {
+    use crate::figures::Tip;
+    match s {
+        Some("Full") => Tip::Full,
+        Some("HalfLeft") => Tip::Left,
+        Some("HalfRight") => Tip::Right,
+        _ => Tip::None,
+    }
+}
+fn xy(s: &str) -> Vec<f32> {
+    s.split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect()
+}
+
+/// One figure as a CDXML element. `pos` maps drawing units to CDXML points
+/// and `k` is points per drawing unit.
+pub fn to_xml(
+    f: &Figure,
+    id: usize,
+    pos: &dyn Fn(Vec2) -> Vec2,
+    k: f32,
+    palette: &mut Vec<[u8; 3]>,
+) -> String {
+    use FigureKind::*;
+    let p = |v: Vec2| {
+        let q = pos(v);
+        format!("{:.4} {:.4}", q.x, q.y)
+    };
+    let pen = &f.pen;
+    let mut style = format!(
+        r#" color="{}" LineWidth="{:.4}""#,
+        color_index(palette, pen.rgb),
+        pen.width * k
+    );
+    if pen.dashed {
+        style += r#" LineType="Dashed""#
+    } else if pen.doubled {
+        style += r#" LineType="Double""#
+    }
+    if pen.filled && f.is_closed() {
+        let fill = match pen.shade {
+            crate::figures::Shade::Flat => "Solid",
+            crate::figures::Shade::Shaded => "Shaded",
+            crate::figures::Shade::Faded => "Faded",
+        };
+        style += &format!(
+            r#" FillType="{fill}" bgcolor="{}""#,
+            color_index(palette, pen.fill)
+        )
+    }
+    for (name, tip) in [("ArrowheadHead", pen.end), ("ArrowheadTail", pen.start)] {
+        if let Some(t) = tip_name(tip) {
+            style += &format!(r#" {name}="{t}" ArrowheadType="Solid""#)
+        }
+    }
+    if pen.closed && !f.kind.closed() && f.kind != Curve {
+        style += r#" BondpaperClosed="yes""#
+    }
+    if f.kind == Curve {
+        // ChemDraw order: in-handle, anchor, out-handle for every anchor.
+        let w = f.world_vertices();
+        let mut pts = vec![w[0]];
+        pts.extend(w.iter().copied());
+        pts.push(w[w.len() - 1]);
+        let list: Vec<String> = pts.into_iter().map(p).collect();
+        let closed = if pen.closed { r#" Closed="yes""# } else { "" };
+        return format!(
+            r#"<curve id="{id}" CurvePoints="{}"{closed} BondpaperKind="Curve"{style}/>"#,
+            list.join(" ")
+        );
+    }
+    if f.kind == Polygon {
+        let v = f.world_vertices();
+        let mut pts = vec![v[0]];
+        for i in 1..=v.len() {
+            let (a, b) = (v[i - 1], v[i % v.len()]);
+            pts.extend([a, b, b]);
+        }
+        let list: Vec<String> = pts.into_iter().map(p).collect();
+        return format!(
+            r#"<curve id="{id}" CurvePoints="{}" Closed="yes"{style}/>"#,
+            list.join(" ")
+        );
+    }
+    // Kinds without a CDXML graphic type (WP8 additions) are written as
+    // their nearest graphic and keep their identity in a private attribute.
+    let original = matches!(
+        f.kind,
+        Line | Rectangle
+            | Rounded
+            | Ellipse
+            | Brackets
+            | Parentheses
+            | Braces
+            | POrbital
+            | DOrbital
+            | Hybrid
+    );
+    if !original {
+        style += &format!(r#" BondpaperKind="{:?}""#, f.kind)
+    }
+    if f.kind.linear() {
+        return format!(
+            r#"<graphic id="{id}" GraphicType="Line" BoundingBox="{} {}"{style}/>"#,
+            p(f.center + f.x),
+            p(f.center - f.x)
+        );
+    }
+    let (ty, sub) = match f.kind {
+        Rectangle => ("Rectangle", String::new()),
+        Rounded => ("Rectangle", r#" RectangleType="RoundEdge""#.into()),
+        Ellipse => ("Oval", String::new()),
+        Brackets => ("Bracket", r#" BracketType="SquarePair""#.into()),
+        Parentheses => ("Bracket", r#" BracketType="RoundPair""#.into()),
+        Braces => ("Bracket", r#" BracketType="CurlyPair""#.into()),
+        Bracket | Paren | Brace | Dagger | DoubleDagger => ("Rectangle", String::new()),
+        POrbital => ("Orbital", r#" OrbitalType="p""#.into()),
+        DOrbital => ("Orbital", r#" OrbitalType="dxy""#.into()),
+        _ => ("Orbital", r#" OrbitalType="hybridPlus""#.into()),
+    };
+    let c = f.corners();
+    let (mut lo, mut hi) = (pos(c[0]), pos(c[0]));
+    for &q in &c[1..] {
+        lo = lo.min(pos(q));
+        hi = hi.max(pos(q));
+    }
+    format!(
+        r#"<graphic id="{id}" GraphicType="{ty}"{sub} BoundingBox="{:.4} {:.4} {:.4} {:.4}" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0"{style}/>"#,
+        lo.x,
+        lo.y,
+        hi.x,
+        hi.y,
+        p(f.center),
+        p(f.center + f.x),
+        p(f.center + f.y)
+    )
+}
+
+fn pen_from(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Pen {
+    let mut pen = Pen::default();
+    let color = |attr: &str| {
+        n.attribute(attr)
+            .and_then(|v| v.parse::<usize>().ok())
+            .and_then(|i| i.checked_sub(2))
+            .and_then(|i| palette.get(i).copied())
+    };
+    if let Some(c) = color("color") {
+        pen.rgb = c
+    }
+    if let Some(w) = n.attribute("LineWidth").and_then(|v| v.parse::<f32>().ok()) {
+        pen.width = (w * scale).clamp(0.25, 16.)
+    }
+    pen.dashed = n.attribute("LineType").is_some_and(|t| t.contains("Dash"));
+    pen.doubled = n.attribute("LineType").is_some_and(|t| t.contains("Double"));
+    pen.end = tip_from(n.attribute("ArrowheadHead"));
+    pen.start = tip_from(n.attribute("ArrowheadTail"));
+    pen.closed = n.attribute("BondpaperClosed") == Some("yes");
+    pen.shade = match n.attribute("FillType") {
+        Some(t) if t.contains("Shad") || t.contains("Gradient") => crate::figures::Shade::Shaded,
+        Some(t) if t.contains("Fade") => crate::figures::Shade::Faded,
+        _ => crate::figures::Shade::Flat,
+    };
+    if n.attribute("FillType").is_some_and(|t| t != "None") {
+        pen.filled = true;
+        if let Some(c) = color("bgcolor") {
+            pen.fill = c
+        }
+    }
+    pen
+}
+
+/// A figure from a CDXML `<graphic>` or closed `<curve>`; `None` for graphic
+/// types that are not figures (arrows, symbols), which the caller handles.
+pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<Option<Figure>> {
+    use FigureKind::*;
+    let pen = pen_from(n, scale, palette);
+    if n.has_tag_name("curve") {
+        let pts = xy(n.attribute("CurvePoints").unwrap_or(""));
+        let pts: Vec<Vec2> = pts
+            .chunks_exact(2)
+            .map(|c| vec2(c[0], c[1]) * scale)
+            .collect();
+        let curve = n.attribute("BondpaperKind") == Some("Curve")
+            || n.attribute("Closed") != Some("yes");
+        if curve {
+            // In-handle, anchor, out-handle per anchor (3n points); Bondpaper
+            // keeps anchor, out, in, anchor… (3n - 2).
+            let ctrl: &[Vec2] = if pts.len().is_multiple_of(3) && pts.len() >= 6 {
+                &pts[1..pts.len() - 1]
+            } else {
+                &pts[..]
+            };
+            if !crate::curves::valid_points_len(ctrl.len()) {
+                return Ok(None);
+            }
+            let mut pen = pen;
+            pen.closed = n.attribute("Closed") == Some("yes");
+            let f = crate::curves::new_curve(ctrl, pen);
+            return if f.valid() {
+                Ok(Some(f))
+            } else {
+                Err("Invalid CDXML curve".into())
+            };
+        }
+        if n.attribute("Closed") != Some("yes") || pts.len() < 10 {
+            return Ok(None);
+        }
+        let mut v: Vec<Vec2> = pts.iter().step_by(3).copied().collect();
+        if v.len() > 1 && (v[0] - v[v.len() - 1]).length() < 1e-3 {
+            v.pop();
+        }
+        let (mut lo, mut hi) = (v[0], v[0]);
+        for &q in &v {
+            lo = lo.min(q);
+            hi = hi.max(q)
+        }
+        let r = ((hi - lo) * 0.5).max(Vec2::splat(1.));
+        let c = (lo + hi) * 0.5;
+        let f = Figure {
+            kind: Polygon,
+            center: c,
+            x: vec2(r.x, 0.),
+            y: vec2(0., r.y),
+            pen,
+            vertices: v.iter().map(|&q| (q - c) / r).collect(),
+            shadow: false,
+            label: String::new(),
+        };
+        return if f.valid() {
+            Ok(Some(f))
+        } else {
+            Err("Invalid CDXML polygon".into())
+        };
+    }
+    if n.attribute("ArrowType").is_some() || n.attribute("SymbolType").is_some() {
+        return Ok(None);
+    }
+    let kind = match (
+        n.attribute("GraphicType").unwrap_or(""),
+        n.attribute("RectangleType").unwrap_or(""),
+        n.attribute("BracketType").unwrap_or(""),
+        n.attribute("OrbitalType").unwrap_or(""),
+    ) {
+        ("Line", ..) => Line,
+        ("Rectangle", r, ..) if r.contains("Round") => Rounded,
+        ("Rectangle", ..) => Rectangle,
+        ("Oval", ..) => Ellipse,
+        ("Bracket", _, "RoundPair", _) => Parentheses,
+        ("Bracket", _, "CurlyPair", _) => Braces,
+        ("Bracket", ..) => Brackets,
+        ("Orbital", .., o) if o.starts_with('p') || o.starts_with("lobe") => POrbital,
+        ("Orbital", .., o) if o.starts_with('d') => DOrbital,
+        ("Orbital", ..) => Hybrid,
+        _ => return Ok(None),
+    };
+    let kind = n
+        .attribute("BondpaperKind")
+        .and_then(|k| FigureKind::ALL.into_iter().find(|f| format!("{f:?}") == k))
+        .unwrap_or(kind);
+    let bb = xy(n.attribute("BoundingBox").unwrap_or(""));
+    if bb.len() != 4 {
+        return Err("Graphic without a bounding box".into());
+    }
+    let (a, b) = (vec2(bb[0], bb[1]) * scale, vec2(bb[2], bb[3]) * scale);
+    let point = |k: &str| {
+        let v = xy(n.attribute(k)?);
+        (v.len() >= 2).then(|| vec2(v[0], v[1]) * scale)
+    };
+    let mut f = if kind.linear() {
+        let c = (a + b) * 0.5;
+        Figure {
+            kind,
+            center: c,
+            x: a - c,
+            y: Vec2::ZERO,
+            pen,
+            vertices: vec![],
+            shadow: false,
+            label: String::new(),
+        }
+    } else if let (Some(c), Some(x), Some(y)) = (
+        point("Center3D"),
+        point("MajorAxisEnd3D"),
+        point("MinorAxisEnd3D"),
+    ) {
+        Figure {
+            kind,
+            center: c,
+            x: x - c,
+            y: y - c,
+            pen,
+            vertices: vec![],
+            shadow: false,
+            label: String::new(),
+        }
+    } else {
+        Figure::new(kind, a, b, pen)
+    };
+    f.pen.width = f.pen.width.clamp(0.25, 16.);
+    if f.valid() {
+        Ok(Some(f))
+    } else {
+        Err("Invalid CDXML graphic".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::figures::{Figure, FigureKind, Pen};
+    use crate::model::Doc;
+    use emath::vec2;
+
+    #[test]
+    fn figures_round_trip_through_cdxml() {
+        let mut d = Doc::from_smiles("CCO").unwrap();
+        let pen = Pen {
+            dashed: true,
+            filled: true,
+            rgb: [200, 10, 10],
+            ..Default::default()
+        };
+        for (i, kind) in FigureKind::ALL.into_iter().enumerate() {
+            let p = vec2(i as f32 * 80., 200.);
+            let mut f = Figure::new(kind, p, p + vec2(50., 30.), pen);
+            if kind == FigureKind::Line {
+                f.pen.filled = false
+            }
+            d.figures.push(f);
+        }
+        let xml = d.cdxml();
+        assert!(xml.contains("GraphicType=\"Oval\"") && xml.contains("BracketType=\"CurlyPair\""));
+        let back = Doc::parse(&xml, "cdxml").unwrap();
+        assert_eq!(back.figures.len(), d.figures.len());
+        let shift = back.atoms[0].p - d.atoms[0].p;
+        for (a, b) in d.figures.iter().zip(&back.figures) {
+            assert_eq!(a.kind, b.kind);
+            assert!(
+                (a.center + shift - b.center).length() < 0.01,
+                "{:?}",
+                a.kind
+            );
+            let wa = a.world_vertices();
+            let wb = b.world_vertices();
+            for (u, v) in wa.iter().zip(&wb) {
+                assert!((*u + shift - *v).length() < 0.01)
+            }
+            assert!((a.x.length() - b.x.length()).abs() < 0.01 || a.kind == FigureKind::Polygon);
+            assert_eq!(a.pen.dashed, b.pen.dashed);
+            assert_eq!(a.pen.rgb, b.pen.rgb);
+            assert!((a.pen.width - b.pen.width).abs() < 0.01);
+        }
+    }
+}

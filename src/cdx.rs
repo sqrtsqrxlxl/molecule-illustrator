@@ -44,6 +44,9 @@ impl Doc {
         let mut b = None;
         let mut order = 1;
         let mut display = 0;
+        let mut display2 = 0;
+        let mut double = 0;
+        let mut zorder = None;
         while !src.is_empty() {
             let t = short(take(&mut src, 2)?)?;
             if t == 0 {
@@ -59,28 +62,32 @@ impl Doc {
                             pos.take().ok_or("Missing CDX position")?
                     }
                     Some(0x8005) => {
-                        let style = match (order, display) {
-                            (1, 0) => 1,
-                            (2, 0) => 2,
-                            (4, 0) => 3,
-                            (1, 6 | 7) => 4,
-                            (1, 1) => 6,
-                            (1, 8) => 7,
-                            (1, 5) => 8,
-                            (1, 2) => 9,
-                            (1, 3 | 4) => 5,
-                            _ => return Err("Unsupported CDX bond".into()),
+                        let name = |v: u16| {
+                            crate::exchange::CDX_DISPLAY
+                                .get(v as usize)
+                                .copied()
+                                .ok_or("Unsupported CDX bond display")
                         };
-                        if display == 7 || display == 4 {
+                        let (style, reverse) = crate::exchange::bond_kind(
+                            crate::exchange::cdx_order_name(order)?,
+                            name(display)?,
+                            if display2 == 0 { "" } else { name(display2)? },
+                        )
+                        .map_err(|_| "Unsupported CDX bond")?;
+                        if reverse {
                             std::mem::swap(&mut a, &mut b)
                         }
                         edges.push((
                             a.take().ok_or("Missing start")?,
                             b.take().ok_or("Missing end")?,
                             style,
+                            crate::exchange::cdx_double_pos_value(double),
+                            zorder.take(),
                         ));
                         order = 1;
                         display = 0;
+                        display2 = 0;
+                        double = 0;
                     }
                     None if !src.is_empty() => return Err("Unexpected CDX terminator".into()),
                     _ => {}
@@ -177,6 +184,9 @@ impl Doc {
                 Some(0x8005) => match t {
                     0x600 => order = short(s)?,
                     0x601 => display = short(s)?,
+                    0x602 => display2 = short(s)?,
+                    0x603 => double = short(s)?,
+                    0x000a if n == 2 => zorder = Some(short(s)? as i16 as i64),
                     0x604 => a = Some(long(s)?),
                     0x605 => b = Some(long(s)?),
                     _ => {}
@@ -188,16 +198,26 @@ impl Doc {
         if !stack.is_empty() || pages != 1 || ids.is_empty() {
             return Err("Expected a complete single-page structure".into());
         }
-        for (a, b, k) in edges {
+        let mut z = vec![];
+        for (a, b, k, pos, order) in edges {
             doc.bonds.push(Bond(
                 *ids.get(&a).ok_or("Bad CDX bond start")?,
                 *ids.get(&b).ok_or("Bad CDX bond end")?,
                 k,
-            ))
+            ));
+            if pos != DoublePos::Auto {
+                doc.set_double_pos(doc.bonds.len() - 1, pos)
+            }
+            z.push(order)
         }
-        doc.validate()
+        let mut doc = doc.validate()?;
+        crate::exchange::apply_z(&mut doc, &z);
+        Ok(doc)
     }
     pub fn to_cdx(&self) -> Result<Vec<u8>> {
+        if crate::labels::has_custom(self) {
+            return crate::labels::expanded(self).to_cdx();
+        }
         self.check_unmapped()?;
         if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());
@@ -265,27 +285,31 @@ impl Doc {
                 }
                 out.extend([0, 0]);
             }
-            for &Bond(a, b, k) in &self.bonds {
+            for (bi, &Bond(a, b, k)) in self.bonds.iter().enumerate() {
                 if !group.contains(&a) {
                     continue;
                 }
+                if crate::query::is_query_bond(k) {
+                    return Err("Use CDXML for query bonds".into());
+                }
                 object(&mut out, 0x8005, id);
                 id += 1;
+                let z = crate::exchange::z_order(self, bi).min(i16::MAX as usize) as u16;
+                prop(&mut out, 0x000a, &z.to_le_bytes());
                 prop(&mut out, 0x604, &((a + 2) as u32).to_le_bytes());
                 prop(&mut out, 0x605, &((b + 2) as u32).to_le_bytes());
-                match k {
-                    2 | 3 => prop(&mut out, 0x600, &(1u16 << (k - 1)).to_le_bytes()),
-                    6..=9 => prop(
-                        &mut out,
-                        0x601,
-                        &[1u16, 8, 5, 2][(k - 6) as usize].to_le_bytes(),
-                    ),
-                    4 | 5 => prop(
-                        &mut out,
-                        0x601,
-                        &(if k == 4 { 6u16 } else { 3u16 }).to_le_bytes(),
-                    ),
-                    _ => {}
+                let (order, display, display2) = crate::exchange::cdxml_bond(k);
+                if !order.is_empty() {
+                    prop(&mut out, 0x600, &crate::exchange::cdx_order(order).to_le_bytes())
+                }
+                if !display.is_empty() {
+                    prop(&mut out, 0x601, &crate::exchange::cdx_display(display).to_le_bytes())
+                }
+                if !display2.is_empty() {
+                    prop(&mut out, 0x602, &crate::exchange::cdx_display(display2).to_le_bytes())
+                }
+                if let Some(p) = crate::exchange::cdx_double_pos(self.meta(bi).pos) {
+                    prop(&mut out, 0x603, &p.to_le_bytes())
                 }
                 out.extend([0, 0])
             }

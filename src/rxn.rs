@@ -45,6 +45,9 @@ impl Doc {
         d.validate()
     }
     pub fn rxn(s: &str) -> Result<Self> {
+        if s.lines().next().is_some_and(|l| l.trim_end() == "$RXN V3000") {
+            return crate::v3000::read_rxn(s);
+        }
         let mut lines = s.lines();
         if lines.next() != Some("$RXN") {
             return Err("Expected a V2000 RXN header".into());

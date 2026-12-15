@@ -344,8 +344,11 @@ dependencies = [
 name = "bondpaper"
 version = "0.1.0"
 dependencies = [
+ "arboard",
+ "clipboard-win",
  "eframe",
  "emath",
+ "pdf-writer",
  "resvg",
  "rfd",
  "roxmltree 0.20.0",

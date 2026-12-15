@@ -1,4 +1,4 @@
-use eframe::egui::{vec2, Vec2 as V};
+use eframe::egui::Vec2 as V;
 use serde::{Deserialize, Serialize};
 
 pub const L: f32 = 48.;
@@ -22,9 +22,81 @@ pub struct Atom {
     pub fixed_h: Option<u8>,
     #[serde(default, skip_serializing_if = "Radical::absent")]
     pub radical: Radical,
+    #[serde(default, skip_serializing_if = "crate::model::is_zero")]
+    pub lone_pairs: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<Box<crate::query::AtomQuery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_c: Option<bool>,
+    /// Display Warnings switched off for this atom (WP7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warn_off: bool,
+    /// Colour of the label (and, at an unlabeled atom, of the bond halves
+    /// meeting there) (WP-C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    /// Highlight colour: a halo disc drawn behind the atom (WP-C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 3]>,
+    /// Label font, style, alignment, Interpret Chemically and Atom ID (WP-B).
+    #[serde(default, skip_serializing_if = "crate::textfmt::AtomText::is_default")]
+    pub label_fmt: crate::textfmt::AtomText,
 }
+pub fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+/// A bond between atoms `.0` and `.1`. Kind codes (contract C1):
+/// 1 single, 2 double, 3 triple, 4 wedge, 5 hash wedge, 6 dashed, 7 wavy,
+/// 8 bold, 9 hashed, 10 quadruple, 11 bold double, 12 tautomeric (solid +
+/// dashed), 13 aromatic (dashed + dashed), 14 dative (arrow `.0` -> `.1`),
+/// 15 hollow wedge, 16 bold wedge, 17 hydrogen bond (dotted), 18 double
+/// either (crossed); 20.. are query bonds (`crate::query`).
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Bond(pub usize, pub usize, pub u8);
+/// Where the second line of a double bond goes, relative to the bond
+/// direction `.0` -> `.1`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum DoublePos {
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Center,
+}
+/// Per-bond display data kept parallel to `Doc::bonds` (a shorter vector
+/// means the remaining bonds use the defaults).
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct BondMeta {
+    pub pos: DoublePos,
+    /// Drawn continuous where it crosses another bond.
+    pub front: bool,
+    /// Bond colour; `None` draws in the foreground colour (WP-C).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    /// Highlight colour: a halo drawn behind the bond (WP-C).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 3]>,
+}
+pub const MAX_BOND_KIND: u8 = 18;
+/// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
+/// dative and hydrogen bonds do not change the valence).
+pub fn bond_order(kind: u8) -> f32 {
+    match kind {
+        20.. => crate::query::nominal(kind) as f32,
+        2 | 11 | 18 => 2.,
+        3 => 3.,
+        10 => 4.,
+        12 | 13 => 1.5,
+        14 | 17 => 0.,
+        _ => 1.,
+    }
+}
+/// Integer order for code that only understands whole orders (partial
+/// orders round down; dative and hydrogen bonds count as single).
+pub fn int_order(kind: u8) -> u8 {
+    (bond_order(kind) as u8).max(1)
+}
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Doc {
     #[serde(default)]
@@ -35,6 +107,28 @@ pub struct Doc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<crate::figures::Figure>,
     pub arrows: Vec<crate::arrows::Shaft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plates: Vec<crate::tlc::Plate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bond_meta: Vec<BondMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::groups::Group>,
+    /// Delocalized rings drawn with an inner circle (atom ids in ring order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ring_circles: Vec<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<crate::symbols::Symbol>,
+    #[serde(default, skip_serializing_if = "crate::print::PrintSetup::is_default")]
+    pub print: crate::print::PrintSetup,
+    /// Multicenter and variable attachment nodes (WP-H, `crate::attach`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attach::Attachment>,
+    /// Document colour palette: custom colours, at most 20 (WP-C).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<[u8; 3]>,
+    /// Filled rings (WP-C); dropped when a ring is broken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ring_fills: Vec<crate::colors::RingFill>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -54,6 +148,13 @@ impl Doc {
             number: Default::default(),
             fixed_h: None,
             radical: Radical::None,
+            lone_pairs: 0,
+            query: None,
+            show_c: None,
+            warn_off: false,
+            color: None,
+            highlight: None,
+            label_fmt: Default::default(),
         });
         self.atoms.len() - 1
     }
@@ -89,19 +190,67 @@ impl Doc {
         }
     }
     pub fn remove(&mut self, mut ids: Vec<usize>) {
+        crate::attach::removal(self, &mut ids);
         ids.sort_unstable();
         ids.dedup();
+        crate::groups::forget(self, crate::groups::Kind::Atom, &ids);
         for i in ids.into_iter().rev() {
             self.atoms.remove(i);
-            self.bonds.retain_mut(|b| {
-                if b.0 == i || b.1 == i {
-                    return false;
+            crate::aromatic::forget_atom(self, i);
+            crate::colors::forget_atom(self, i);
+            crate::symbols::atom_removed(self, i);
+            crate::attach::atom_removed(self, i);
+            for k in (0..self.bonds.len()).rev() {
+                if self.bonds[k].0 == i || self.bonds[k].1 == i {
+                    self.remove_bond(k);
+                } else {
+                    let b = &mut self.bonds[k];
+                    b.0 -= usize::from(b.0 > i);
+                    b.1 -= usize::from(b.1 > i);
                 }
-                b.0 -= usize::from(b.0 > i);
-                b.1 -= usize::from(b.1 > i);
-                true
-            })
+            }
         }
+    }
+    /// Remove bond `i`, keeping `bond_meta` parallel.
+    pub fn remove_bond(&mut self, i: usize) {
+        self.bonds.remove(i);
+        if i < self.bond_meta.len() {
+            self.bond_meta.remove(i);
+        }
+    }
+    pub fn meta(&self, i: usize) -> BondMeta {
+        self.bond_meta.get(i).copied().unwrap_or_default()
+    }
+    pub fn meta_mut(&mut self, i: usize) -> &mut BondMeta {
+        if self.bond_meta.len() <= i {
+            self.bond_meta.resize(i + 1, BondMeta::default())
+        }
+        &mut self.bond_meta[i]
+    }
+    pub fn set_kind(&mut self, i: usize, k: u8) {
+        self.bonds[i].2 = k
+    }
+    pub fn set_double_pos(&mut self, i: usize, p: DoublePos) {
+        self.meta_mut(i).pos = p
+    }
+    /// Draw bond `i` continuous at crossings; the bonds it crosses go behind.
+    pub fn bring_front(&mut self, i: usize) {
+        for j in crate::bonds::crossing(self, i) {
+            self.meta_mut(j).front = false
+        }
+        self.meta_mut(i).front = true
+    }
+    /// Draw bond `i` with gaps where it crosses other bonds.
+    #[allow(dead_code)] // contract C1 API for Send to Back (WP4/WP6)
+    pub fn send_back(&mut self, i: usize) {
+        for j in crate::bonds::crossing(self, i) {
+            self.meta_mut(j).front = true
+        }
+        self.meta_mut(i).front = false
+    }
+    /// Length used for new bonds while Fixed Lengths is on.
+    pub fn bond_length(&self) -> f32 {
+        self.style.bond_length
     }
     pub fn component(&self, start: usize) -> Vec<usize> {
         let mut out = vec![start];
@@ -113,6 +262,11 @@ impl Doc {
                     if !out.contains(&j) {
                         out.push(j)
                     }
+                }
+            }
+            for j in crate::attach::linked(self, out[i]) {
+                if !out.contains(&j) {
+                    out.push(j)
                 }
             }
             i += 1
@@ -138,61 +292,18 @@ impl Doc {
         p + best.1
     }
     pub fn ring(&mut self, p: V, n: usize, aromatic: bool) {
-        let half = std::f32::consts::PI / n as f32;
-        let (center, rad) = if let Some(i) = self.near(p, 11.) {
-            let a = self.atoms[i].p;
-            let r = (self.extend(a) - a) / (2. * half.sin());
-            (a + r, -r)
-        } else if let Some(i) = self.edge(p) {
-            let b = &self.bonds[i];
-            let a = self.atoms[b.0].p;
-            let d = self.atoms[b.1].p - a;
-            let normal = d.rot90() / (2. * half.tan());
-            let middle = a + d / 2.;
-            let c = if (p - middle).dot(normal) >= 0. {
-                middle + normal
-            } else {
-                middle - normal
-            };
-            (c, a - c)
-        } else {
-            (p, vec2(0., -L / (2. * half.sin())))
-        };
-        let ids: Vec<_> = (0..n)
-            .map(|i| {
-                self.vertex(
-                    center + eframe::egui::emath::Rot2::from_angle(2. * half * i as f32) * rad,
-                )
-            })
-            .collect();
-        let shared = (0..n).find(|&i| self.find(ids[i], ids[(i + 1) % n]).is_some());
-        let parity = shared.map_or(0, |i| {
-            // Existing pi bonds already satisfy both junction atoms in a fused aromatic pair.
-            if self
-                .bonds
-                .iter()
-                .any(|b| b.2 == 2 && (b.0 == ids[i] || b.1 == ids[i]))
-            {
-                i % 2
-            } else {
-                1 - i % 2
-            }
-        });
-        for i in 0..n {
-            let (a, b) = (ids[i], ids[(i + 1) % n]);
-            if self.find(a, b).is_none() {
-                self.link(a, b, if aromatic && i % 2 == parity { 2 } else { 1 })
-            }
-        }
+        crate::rings::ring(self, p, n, aromatic);
     }
     pub fn valences(&self) -> Vec<i32> {
+        // Count half bonds so aromatic 1.5 orders add exactly, then round
+        // down: two aromatic bonds give 3, a ring-fusion atom (three) gives 4.
         let mut v = vec![0; self.atoms.len()];
         for b in &self.bonds {
-            let k = if b.2 > 3 { 1 } else { b.2 as i32 };
+            let k = (bond_order(b.2) * 2.).round() as i32;
             v[b.0] += k;
             v[b.1] += k
         }
-        v
+        v.into_iter().map(|x| x / 2).collect()
     }
     pub fn hydrogens(&self, i: usize, v: i32) -> i32 {
         let a = &self.atoms[i];

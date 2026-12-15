@@ -145,7 +145,7 @@ impl Doc {
             if let (Some(side), Some(_)) = (side_of[i], side_of[j]) {
                 let (a, b) = (self.atoms[i].map, self.atoms[j].map);
                 orders.entry((a.min(b), a.max(b))).or_insert([0; 2])[side] =
-                    if k <= 3 { k } else { 1 };
+                    crate::model::int_order(k);
             }
         }
         for ((a, b), [l, r]) in orders {

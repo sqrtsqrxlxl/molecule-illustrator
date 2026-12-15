@@ -15,8 +15,32 @@ pub struct Analysis {
 }
 impl Doc {
     pub fn analyze(&self) -> Analysis {
+        // Labels with Interpret Chemically off add nothing (WP-B).
+        if let Some((d, keep)) = crate::textfmt::strip_plain(self) {
+            let mut a = d.analyze();
+            for w in &mut a.warnings {
+                w.0 = keep[w.0]
+            }
+            return a;
+        }
+        if let Some((d, origin)) = crate::labels::expand_all(self) {
+            let mut a = d.analyze();
+            for w in &mut a.warnings {
+                w.0 = origin[w.0];
+                if let Some(msg) = crate::labels::warning(self, w.0) {
+                    w.1 = msg
+                }
+            }
+            a.warnings.dedup();
+            return a;
+        }
         let mut a = Analysis::default();
+        let nodes = crate::attach::nodes(self);
         for (i, v) in self.valences().into_iter().enumerate() {
+            if nodes[i] {
+                // Attachment pseudo-atoms are not atoms of the formula.
+                continue;
+            }
             let atom = &self.atoms[i];
             let h = self.hydrogens(i, v);
             if special(&atom.e) {
@@ -48,6 +72,14 @@ impl Doc {
                 *a.counts.entry("H".into()).or_default() += h as usize
             }
         }
+        // A variable attachment replaces one ring hydrogen per bond to it.
+        let taken = crate::attach::substituted_h(self);
+        if taken > 0 {
+            if let Some(h) = a.counts.get_mut("H") {
+                *h = h.saturating_sub(taken)
+            }
+            a.counts.retain(|_, n| *n > 0)
+        }
         for (e, n) in &a.counts {
             a.mass += crate::isotopes::weight(e) * (*n as f64)
         }
@@ -56,6 +88,10 @@ impl Doc {
     pub fn groups(&self) -> Vec<Vec<usize>> {
         let mut adj = vec![vec![]; self.atoms.len()];
         for &Bond(i, j, _) in &self.bonds {
+            adj[i].push(j);
+            adj[j].push(i)
+        }
+        for (i, j) in crate::attach::edges(self) {
             adj[i].push(j);
             adj[j].push(i)
         }
@@ -89,11 +125,16 @@ impl Doc {
             index[i] = Some(doc.atoms.len());
             doc.atoms.push(self.atoms[i].clone())
         }
-        for &Bond(a, b, k) in &self.bonds {
+        for (n, &Bond(a, b, k)) in self.bonds.iter().enumerate() {
             if let (Some(i), Some(j)) = (index[a], index[b]) {
-                doc.bonds.push(Bond(i, j, k))
+                doc.bonds.push(Bond(i, j, k));
+                if self.meta(n) != Default::default() {
+                    *doc.meta_mut(doc.bonds.len() - 1) = self.meta(n)
+                }
             }
         }
+        crate::aromatic::copy_circles(self, &index, &mut doc);
+        crate::attach::copy(self, &index, &mut doc);
         doc
     }
 }
@@ -140,6 +181,7 @@ impl Editor {
         ui.add_space(8.);
         ui.heading("Structure analysis");
         ui.checkbox(&mut self.numbering, "Show temporary atom indices");
+        self.stereo_ui(ui);
         if self.doc.arrows.iter().any(|a| a.2.reaction()) {
             self.reaction_panel(ui)
         }
@@ -175,6 +217,21 @@ impl Editor {
         };
         let a = d.analyze();
         ui.label(RichText::new(a.formula()).strong().size(20.).color(BLUE));
+        if groups.contains(&ids) || groups.len() == 1 {
+            match crate::names::name_of(&d) {
+                Some(n) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&n).italics().size(15.));
+                        if ui.small_button("Copy name").clicked() {
+                            ui.ctx().copy_text(n.clone())
+                        }
+                    });
+                }
+                None => {
+                    ui.small("Name: not in the built-in dictionary");
+                }
+            }
+        }
         if !a.warnings.is_empty() {
             for (j, msg) in a.warnings {
                 if ui.button(format!("Atom {}   {msg}", ids[j] + 1)).clicked() {
@@ -186,9 +243,29 @@ impl Editor {
             }
             return;
         }
-        ui.label(format!("{:.4} g/mol", a.mass));
+        // Decimals and Paste (WP-B linked analysis).
+        ui.horizontal(|ui| {
+            ui.label("Decimals");
+            ui.add(DragValue::new(&mut self.text_tools.decimals).range(0..=6));
+            if ui
+                .button("Paste")
+                .on_hover_text("Add these values as a caption below the selection")
+                .clicked()
+            {
+                self.paste_analysis()
+            }
+            ui.menu_button("Analysis captions", |ui| self.analysis_menu(ui));
+        });
+        let dp = usize::from(self.text_tools.decimals);
+        ui.label(format!("{:.*} g/mol", dp, a.mass));
         a.spectrum_ui(ui);
         ui.label(format!("Formal charge   {:+}", a.charge));
+        let pr = d.props();
+        ui.label(format!(
+            "{} heavy atoms · {} rings · {} rotatable bonds",
+            pr.heavy, pr.rings, pr.rotatable
+        ));
+        ui.label(format!("H-bond donors {} · N/O acceptors {}", pr.donors, pr.acceptors));
         for (i, atom) in d
             .atoms
             .iter()

@@ -1,16 +1,20 @@
 use crate::{
-    editor::{hit, Editor, Hit, Tool},
+    editor::{Editor, Hit, Tool},
     model::Doc,
 };
-use emath::{Rect, Rot2, Vec2 as V};
+use emath::{Rect, Vec2 as V};
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Selection {
     pub atoms: Vec<usize>,
     pub notes: Vec<usize>,
     pub figures: Vec<usize>,
     pub arrows: Vec<usize>,
+    /// Bonds selected as such; moving one moves both of its atoms, deleting
+    /// one keeps the atoms.
+    pub bonds: Vec<usize>,
 }
 impl Selection {
+    /// Lasso rule: objects entirely enclosed.
     fn inside(d: &Doc, contains: impl Fn(V) -> bool) -> Self {
         let mut ids = Self::default();
         for (i, a) in d.atoms.iter().enumerate() {
@@ -35,6 +39,40 @@ impl Selection {
         }
         ids
     }
+    /// Marquee rule: atoms whose position is inside, other objects whose
+    /// center is inside.
+    pub fn marquee(d: &Doc, r: Rect) -> Self {
+        let inside = |p: V| r.contains(p.to_pos2());
+        let center = |pts: &mut dyn Iterator<Item = V>| {
+            let mut b = Rect::NOTHING;
+            for p in pts {
+                b.extend_with(p.to_pos2())
+            }
+            b.is_finite().then(|| b.center().to_vec2())
+        };
+        let mut ids = Self::default();
+        for (i, a) in d.atoms.iter().enumerate() {
+            if inside(a.p) {
+                ids.atoms.push(i)
+            }
+        }
+        for (i, note) in d.notes.iter().enumerate() {
+            if inside(note.layout(d.style).0.center().to_vec2()) {
+                ids.notes.push(i)
+            }
+        }
+        for (i, a) in d.arrows.iter().enumerate() {
+            if center(&mut a.path().into_iter()).is_some_and(inside) {
+                ids.arrows.push(i)
+            }
+        }
+        for (i, f) in d.figures.iter().enumerate() {
+            if center(&mut f.paths().into_iter().flatten()).is_some_and(inside) {
+                ids.figures.push(i)
+            }
+        }
+        ids
+    }
     pub fn lassoed(&self, d: &Doc, path: &[V], shift: bool) -> Self {
         if path.len() < 3 {
             return if shift { self.clone() } else { Self::default() };
@@ -43,7 +81,7 @@ impl Selection {
         for p in path {
             bounds.extend_with(p.to_pos2())
         }
-        let ids = Self::inside(d, |p| {
+        let mut ids = Self::inside(d, |p| {
             if !bounds.contains(p.to_pos2()) {
                 return false;
             }
@@ -58,6 +96,7 @@ impl Selection {
             }
             inside
         });
+        crate::groups::expand(d, &mut ids);
         if shift {
             let mut combined = self.clone();
             combined.toggle(&ids);
@@ -72,36 +111,122 @@ impl Selection {
             notes: (0..d.notes.len()).collect(),
             figures: (0..d.figures.len()).collect(),
             arrows: (0..d.arrows.len()).collect(),
+            bonds: vec![],
         }
     }
     pub fn len(&self) -> usize {
-        self.atoms.len() + self.figures.len() + self.notes.len() + self.arrows.len()
+        self.atoms.len()
+            + self.figures.len()
+            + self.notes.len()
+            + self.arrows.len()
+            + self.bonds.len()
+    }
+    /// Selected atoms plus the atoms of selected bonds, sorted.
+    pub fn atom_set(&self, d: &Doc) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .atoms
+            .iter()
+            .copied()
+            .filter(|&i| i < d.atoms.len())
+            .collect();
+        for &b in &self.bonds {
+            if let Some(bond) = d.bonds.get(b) {
+                out.extend([bond.0, bond.1])
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    /// The same objects with bonds folded into their atoms.
+    pub fn normalized(&self, d: &Doc) -> Self {
+        Self {
+            atoms: self.atom_set(d),
+            bonds: vec![],
+            ..self.clone()
+        }
+    }
+    /// True when every object of `other` is already selected (a bond counts
+    /// as selected when both of its atoms are).
+    pub fn covers(&self, other: &Self, d: &Doc) -> bool {
+        let mine = self.atom_set(d);
+        other.atoms.iter().all(|i| mine.contains(i))
+            && other.bonds.iter().all(|&b| {
+                self.bonds.contains(&b)
+                    || d.bonds
+                        .get(b)
+                        .is_some_and(|x| mine.contains(&x.0) && mine.contains(&x.1))
+            })
+            && other.figures.iter().all(|i| self.figures.contains(i))
+            && other.notes.iter().all(|i| self.notes.contains(i))
+            && other.arrows.iter().all(|i| self.arrows.contains(i))
     }
     pub fn crop(&self, d: &Doc) -> Doc {
-        let mut out = d.subset(&self.atoms);
+        // Symbols and arrow links are renumbered with the same (sorted) atom
+        // list `subset` used, which also holds the atoms of selected bonds.
+        let atoms = self.atom_set(d);
+        let mut out = d.subset(&atoms);
         out.style = d.style;
         out.figures = self.figures.iter().map(|&i| d.figures[i].clone()).collect();
         out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
         out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
+        crate::symbols::crop(d, &atoms, &mut out);
+        crate::groups::crop(d, self, &atoms, &mut out);
         out
     }
     pub fn delete(&self, d: &mut Doc) {
+        // Bonds selected on their own go first; their atoms stay.
+        let mut bonds = self.bonds.clone();
+        bonds.sort_unstable();
+        bonds.dedup();
+        for &b in bonds.iter().rev() {
+            if b < d.bonds.len() {
+                d.remove_bond(b)
+            }
+        }
         d.remove(self.atoms.clone());
-        for &i in self.figures.iter().rev() {
-            d.figures.remove(i);
-        }
-        for &i in self.notes.iter().rev() {
-            d.notes.remove(i);
-        }
-        for &i in self.arrows.iter().rev() {
-            d.arrows.remove(i);
+        use crate::groups::{forget, Kind};
+        for (kind, ids) in [
+            (Kind::Figure, &self.figures),
+            (Kind::Note, &self.notes),
+            (Kind::Arrow, &self.arrows),
+        ] {
+            let mut ids = ids.clone();
+            ids.sort_unstable();
+            ids.dedup();
+            forget(d, kind, &ids);
+            for &i in ids.iter().rev() {
+                match kind {
+                    Kind::Figure => {
+                        d.figures.remove(i);
+                    }
+                    Kind::Note => {
+                        d.notes.remove(i);
+                    }
+                    _ => {
+                        d.arrows.remove(i);
+                    }
+                }
+            }
         }
     }
     pub fn map(&self, d: &mut Doc, f: impl Fn(V) -> V) {
         for &i in &self.figures {
             d.figures[i].map(&f)
         }
-        for &i in &self.atoms {
+        let atoms = self.atom_set(d);
+        // Attached symbols turn with their atoms (rotate, flip) but keep
+        // their distance.
+        for s in &mut d.symbols {
+            if atoms.binary_search(&s.atom).is_ok() {
+                let p = d.atoms[s.atom].p;
+                let v = f(p + s.offset) - f(p);
+                if v.length() > 1e-6 && v.is_finite() {
+                    s.offset = v.normalized() * s.offset.length()
+                }
+            }
+        }
+        for i in atoms {
             let a = &mut d.atoms[i];
             let new = f(a.p);
             if let Some(v) = a.number.offset {
@@ -115,15 +240,18 @@ impl Selection {
         for &i in &self.arrows {
             let arrow = &mut d.arrows[i];
             arrow.0 = f(arrow.0);
-            arrow.1 = f(arrow.1)
+            arrow.1 = f(arrow.1);
+            crate::arrows::refresh_offsets(d, i)
         }
+        crate::arrows::reroute(d)
     }
-    fn toggle(&mut self, other: &Self) {
+    pub(crate) fn toggle(&mut self, other: &Self) {
         for (ids, add) in [
             (&mut self.atoms, &other.atoms),
             (&mut self.figures, &other.figures),
             (&mut self.arrows, &other.arrows),
             (&mut self.notes, &other.notes),
+            (&mut self.bonds, &other.bonds),
         ] {
             for i in add {
                 if ids.contains(i) {
@@ -146,6 +274,9 @@ impl Editor {
         self.selection.map(&mut d, |p| p + delta);
         self.change(d)
     }
+    /// Rotates (and optionally mirrors) about the bounds center. The menu
+    /// commands go through `crate::transform`; kept for the older tests.
+    #[cfg(test)]
     pub fn transform(&mut self, angle: f32, flip: bool) {
         let mut d = self.doc.clone();
         let ids = if self.selection.len() == 0 {
@@ -160,7 +291,7 @@ impl Editor {
             if flip {
                 v.x *= -1.
             }
-            center + Rot2::from_angle(angle) * v
+            center + emath::Rot2::from_angle(angle) * v
         });
         if flip {
             for i in ids.arrows {
@@ -172,11 +303,15 @@ impl Editor {
     pub fn select_drag(&self, p: V, q: V, shift: bool) -> (Doc, Selection) {
         let mut d = self.doc.clone();
         let mut ids = Selection::default();
-        let delta = q - p;
+        let mut delta = q - p;
         let click = delta.length() < 5.;
         if self.edit_points && self.selection.len() == 1 {
             if let Some(&i) = self.selection.figures.first() {
-                if d.figures[i].edit_vertex(p, q, shift, self.zoom) {
+                let free = matches!(
+                    crate::editor::hit_zoom(&self.doc, p, self.zoom),
+                    Hit::Empty | Hit::Graphic(_)
+                );
+                if free && d.figures[i].edit_vertex(p, q, shift, self.zoom) {
                     return (d, self.selection.clone());
                 }
             }
@@ -196,6 +331,15 @@ impl Editor {
                 }
             }
         }
+        if let Some(r) = crate::tlc::plate_drag(self, p, q) {
+            return r;
+        }
+        // Rotate, resize and distort handles of the selection frame.
+        if let Some(h) = crate::transform::handle_at(self, p) {
+            if h != crate::transform::Handle::Center {
+                return crate::transform::drag_handle(self, h, p, q);
+            }
+        }
         if let Some((i, c)) = d.label_hit(p) {
             ids.atoms.push(i);
             if shift {
@@ -211,58 +355,53 @@ impl Editor {
             }
             return (d, ids);
         }
-        let target = hit(&d, p);
+        let target = crate::editor::hit_zoom(&d, p, self.zoom);
         match target {
             Hit::Node(i) => ids.atoms.push(i),
             Hit::Graphic(i) => ids.figures.push(i),
-            Hit::Edge(i) => {
-                let b = &d.bonds[i];
-                ids.atoms = vec![b.0, b.1];
-                ids.atoms.sort_unstable()
-            }
+            Hit::Edge(i) => ids.bonds.push(i),
             Hit::Note(i) => ids.notes.push(i),
             Hit::Arr(i) => {
                 ids.arrows.push(i);
-                if !click && self.selection.len() <= 1 && !shift {
-                    let arrow = &d.arrows[i];
-                    let (a, b) = (arrow.0, arrow.1);
-                    if arrow.2.curved() && (p - arrow.middle()).length() < 9. {
-                        d.arrows[i].bend(q);
-                        return (d, ids);
-                    }
-                    if (p - a).length() < 10. && (q - b).length() > 10. {
-                        d.arrows[i].0 = q;
-                        return (d, ids);
-                    }
-                    if (p - b).length() < 10. && (q - a).length() > 10. {
-                        d.arrows[i].1 = q;
-                        return (d, ids);
-                    }
+                if !click
+                    && self.selection.len() <= 1
+                    && !shift
+                    && crate::arrows::handle_drag(self, &mut d, i, p, q)
+                {
+                    return (d, ids);
                 }
             }
             Hit::Empty => {
                 let r = Rect::from_two_pos(p.to_pos2(), q.to_pos2());
-                ids = Selection::inside(&d, |v| r.contains(v.to_pos2()));
+                ids = Selection::marquee(&d, r);
             }
         }
-        if shift {
+        crate::groups::expand(&d, &mut ids);
+        let empty = matches!(target, Hit::Empty);
+        if shift && (click || empty) {
             let mut combined = self.selection.clone();
             combined.toggle(&ids);
             return (d, combined);
         }
-        if !matches!(target, Hit::Empty) && !click {
-            if ids.atoms.iter().all(|i| self.selection.atoms.contains(i))
-                && ids
-                    .figures
-                    .iter()
-                    .all(|i| self.selection.figures.contains(i))
-                && ids.notes.iter().all(|i| self.selection.notes.contains(i))
-                && ids.arrows.iter().all(|i| self.selection.arrows.contains(i))
-            {
-                ids = self.selection.clone()
-            }
-            ids.map(&mut d, |a| a + delta)
+        if empty || click {
+            return (d, ids);
         }
+        // Dragging an object: the whole selection moves when the object is
+        // part of it. Shift+drag on an unselected atom moves only that atom;
+        // otherwise Shift constrains the move to horizontal or vertical.
+        let covered = self.selection.covers(&ids, &d);
+        if covered {
+            ids = self.selection.clone()
+        }
+        if shift && (covered || !matches!(target, Hit::Node(_))) {
+            delta = crate::transform::constrain(delta)
+        }
+        let mods = self.frame.mods;
+        if mods.command || mods.ctrl {
+            return crate::transform::duplicate(&d, &ids, delta);
+        }
+        ids.map(&mut d, |a| a + delta);
+        crate::transform::merge_dropped(&mut d, &mut ids, self.zoom);
         (d, ids)
     }
 }

@@ -15,6 +15,16 @@ pub struct DrawingStyle {
     pub landscape: bool,
     pub margin: f32,
     pub png_scale: u32,
+    /// Printed points per drawing unit (bond length L is 48 units).
+    pub scale: f32,
+    /// Bold bond width in drawing units.
+    pub bold: f32,
+    /// Hashed bond line spacing in drawing units; 0 keeps the fixed line count.
+    pub hash: f32,
+    /// Length of new bonds in drawing units while Fixed Lengths is on.
+    pub bond_length: f32,
+    /// Angle between successive bonds of chains drawn with the chain tools.
+    pub chain_angle: f32,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Paper {
@@ -35,17 +45,26 @@ impl Default for DrawingStyle {
             landscape: false,
             margin: 36.,
             png_scale: 3,
+            scale: 1.,
+            bold: 5.,
+            hash: 0.,
+            bond_length: crate::model::L,
+            chain_angle: 120.,
         }
     }
 }
 impl DrawingStyle {
     pub fn valid(&self) -> bool {
         (0.5..=4.).contains(&self.stroke)
-            && (12.0..=24.).contains(&self.label)
-            && (10.0..=40.).contains(&self.caption)
-            && (3.0..=10.).contains(&self.spacing)
+            && (6.0..=48.).contains(&self.label)
+            && (6.0..=48.).contains(&self.caption)
+            && (3.0..=12.).contains(&self.spacing)
+            && (0.05..=4.).contains(&self.scale)
+            && (1.0..=16.).contains(&self.bold)
+            && (self.hash == 0. || (2.0..=24.).contains(&self.hash))
             && (0.0..=100.).contains(&self.margin)
             && (1..=6).contains(&self.png_scale)
+            && (10.0..=200.).contains(&self.bond_length)
     }
     pub fn color(self) -> Color32 {
         Color32::from_rgb(self.ink[0], self.ink[1], self.ink[2])
@@ -69,24 +88,12 @@ impl Doc {
     pub fn pdf(&self, colored: bool) -> Result<Vec<u8>> {
         let style = self.style;
         let svg = self.svg(colored);
-        let source = if style.paper == Paper::Drawing {
+        let source = if style.paper == Paper::Drawing && style.scale == 1. {
             svg
         } else {
-            let (mut w, mut h) = if style.paper == Paper::Letter {
-                (612., 792.)
-            } else {
-                (595.28, 841.89)
-            };
-            if style.landscape {
-                std::mem::swap(&mut w, &mut h)
-            }
-            let (lo, hi) = self.drawing_bounds();
-            let size = hi - lo + Vec2::splat(120.);
-            let scale = ((w - style.margin * 2.) / size.x)
-                .min((h - style.margin * 2.) / size.y)
-                .min(1.);
-            let x = (w - scale * size.x) * 0.5;
-            let y = (h - scale * size.y) * 0.5;
+            // Shared with the canvas page outline so both always agree.
+            let (page, scale, offset) = crate::docstyle::layout(self);
+            let (w, h, x, y) = (page.x, page.y, offset.x, offset.y);
             format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><g transform="translate({x} {y}) scale({scale})">{svg}</g></svg>"#
             )
@@ -98,6 +105,9 @@ impl Doc {
 impl Editor {
     pub fn style_menu(&mut self, ui: &mut Ui) {
         let mut s = self.doc.style;
+        if self.preset_menu(ui) {
+            return;
+        }
         ui.strong("Drawing settings");
         ui.horizontal(|ui| {
             ui.color_edit_button_srgb(&mut s.ink);
@@ -105,9 +115,11 @@ impl Editor {
         });
         ui.checkbox(&mut s.show_c, "Show carbon labels");
         ui.add(Slider::new(&mut s.stroke, 0.5..=4.).text("Line width"));
-        ui.add(Slider::new(&mut s.spacing, 3.0..=10.).text("Bond spacing"));
-        ui.add(Slider::new(&mut s.label, 12.0..=24.).text("Atom size"));
-        ui.add(Slider::new(&mut s.caption, 10.0..=40.).text("Text size"));
+        ui.add(Slider::new(&mut s.spacing, 3.0..=12.).text("Bond spacing"));
+        ui.add(Slider::new(&mut s.bold, 1.0..=16.).text("Bold width"));
+        crate::bonds::settings_ui(self, ui, &mut s);
+        ui.add(Slider::new(&mut s.label, 6.0..=48.).text("Atom size"));
+        ui.add(Slider::new(&mut s.caption, 6.0..=48.).text("Text size"));
         ui.separator();
         ui.strong("Output");
         ui.add(Slider::new(&mut s.png_scale, 1..=6).text("PNG scale"));

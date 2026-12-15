@@ -236,6 +236,9 @@ impl Doc {
         doc.validate()
     }
     pub fn smiles(&self) -> Result<String> {
+        if crate::labels::has_custom(self) {
+            return crate::labels::expanded(self).smiles();
+        }
         if !self.arrows.is_empty() {
             let (groups, left) = self.exchange_groups()?;
             let side = |ids: &[Vec<usize>]| self.subset(&ids.concat()).smiles();
@@ -248,12 +251,18 @@ impl Doc {
         if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());
         }
+        if self.atoms.iter().any(|a| a.query.is_some()) {
+            return Err("Use Copy as SMARTS for query atoms".into());
+        }
         if self.atoms.is_empty()
             || self.atoms.len() > 400
             || !self.notes.is_empty()
             || !self.figures.is_empty()
             || !self.arrows.is_empty()
-            || self.bonds.iter().any(|b| b.2 > 3)
+            || self
+                .bonds
+                .iter()
+                .any(|b| matches!(b.2, 4 | 5 | 15 | 16) || b.2 > MAX_BOND_KIND)
         {
             return Err(
                 "SMILES export supports up to 400 atoms without annotations or stereo bonds".into(),
@@ -264,9 +273,23 @@ impl Doc {
         let mut seen = vec![false; self.atoms.len()];
         let mut roots = vec![];
         let mut ring = 0;
-        let symbol = |k| match k {
-            2 => "=",
+        // Aromatic (kind 12/13) bonds export as lowercase aromatic atoms.
+        let aromatic: Vec<bool> = (0..self.atoms.len())
+            .map(|i| {
+                matches!(self.atoms[i].e.as_str(), "B" | "C" | "N" | "O" | "P" | "S" | "As" | "Se")
+                    && self
+                        .bonds
+                        .iter()
+                        .any(|b| (b.0 == i || b.1 == i) && matches!(b.2, 12 | 13))
+            })
+            .collect();
+        let symbol = |a: usize, b: usize, k: u8| match k {
+            2 | 11 | 18 => "=",
             3 => "#",
+            10 => "$",
+            12 | 13 if aromatic[a] && aromatic[b] => "",
+            12 | 13 => ":",
+            _ if aromatic[a] && aromatic[b] => "-",
             _ => "",
         };
         for i in 0..self.atoms.len() {
@@ -278,13 +301,14 @@ impl Doc {
             let mut stack = vec![i];
             while let Some(j) = stack.pop() {
                 for &Bond(a, b, k) in &self.bonds {
-                    if a != j && b != j {
+                    // Hydrogen bonds are not part of the connection table.
+                    if a != j && b != j || k == 17 {
                         continue;
                     }
                     let x = a + b - j;
                     if !seen[x] {
                         seen[x] = true;
-                        children[j].push((x, symbol(k)));
+                        children[j].push((x, symbol(j, x, k)));
                         stack.push(x)
                     } else if a == j
                         && !children[j].iter().any(|&(v, _)| v == x)
@@ -299,7 +323,7 @@ impl Doc {
                         } else {
                             format!("%{ring}")
                         };
-                        tags[j] += symbol(k);
+                        tags[j] += symbol(j, x, k);
                         tags[j] += &label;
                         tags[x] += &label
                     }
@@ -323,14 +347,18 @@ impl Doc {
                     return Err("SMILES cannot retain this radical assignment".into());
                 }
             }
-            let mut s = a.e.clone();
+            let mut s = if aromatic[i] {
+                a.e.to_lowercase()
+            } else {
+                a.e.clone()
+            };
             if !a.radical.absent()
                 || a.fixed_h.is_some()
                 || a.map != 0
                 || a.isotope != 0
                 || a.q != 0
                 || !matches!(
-                    s.as_str(),
+                    a.e.as_str(),
                     "B" | "C" | "N" | "O" | "P" | "S" | "Cl" | "Br" | "I" | "F" | "*"
                 )
             {

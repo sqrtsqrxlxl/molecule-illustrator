@@ -17,12 +17,90 @@ fn point(s: &str) -> Result<V> {
     };
     Ok(vec2(num()?, num()?))
 }
+/// CDXML attributes of a plain atom node (element, numbering, charge…).
+pub fn atom_attributes(a: &Atom) -> String {
+    let mut attr = match a.e.as_str() {
+        "*" => "NodeType=\"ExternalConnectionPoint\"".into(),
+        "R" => "NodeType=\"GenericNickname\" GenericNickname=\"R\"".into(),
+        "[N,O]" => "NodeType=\"ElementList\" ElementList=\"7 8\"".into(),
+        "C•" => "Radical=\"Doublet\"".into(),
+        "C" => String::new(),
+        e => match element(e) {
+            Some(z) => format!("Element=\"{}\"", ELEMENTS[z].1),
+            None => format!(
+                "NodeType=\"GenericNickname\" GenericNickname=\"{}\"",
+                escape(e)
+            ),
+        },
+    };
+    if let Some(q) = crate::query::cdxml_atom(a) {
+        attr = q
+    }
+    if !a.number.empty() {
+        attr += &format!(
+            " AtomNumber=\"{}\" ShowAtomNumber=\"{}\"",
+            escape(&a.number.text),
+            if a.number.hidden { "no" } else { "yes" }
+        )
+    }
+    if let Some(h) = a.fixed_h {
+        attr += &format!(" NumHydrogens=\"{h}\"")
+    }
+    if !a.radical.absent() {
+        attr += &format!(" Radical=\"{:?}\"", a.radical)
+    }
+    if a.isotope != 0 {
+        attr += &format!(" Isotope=\"{}\"", a.isotope)
+    }
+    if a.q != 0 {
+        attr += &format!(" Charge=\"{}\"", a.q)
+    }
+    attr
+}
+/// ` color="n"` for an object colour, adding it to the colour table
+/// (indices 0 and 1 are black and white; the table starts at 2) (WP-C).
+pub fn color_attribute(rgb: Option<[u8; 3]>, table: &mut Vec<[u8; 3]>) -> String {
+    let Some(rgb) = rgb else { return String::new() };
+    let k = table.iter().position(|&c| c == rgb).unwrap_or_else(|| {
+        table.push(rgb);
+        table.len() - 1
+    });
+    format!(r#" color="{}""#, k + 2)
+}
+/// Object colour from a CDXML `color` attribute; black reads as Foreground.
+fn cdxml_color(n: roxmltree::Node, table: &[[u8; 3]]) -> Option<[u8; 3]> {
+    let k: usize = n.attribute("color")?.parse().ok()?;
+    let rgb = match k {
+        0 => [0, 0, 0],
+        1 => [255, 255, 255],
+        k => *table.get(k - 2)?,
+    };
+    (rgb != [0, 0, 0]).then_some(rgb)
+}
+/// CDXML attributes of bond `i` with kind `k` (order, display, position).
+pub fn bond_attributes(d: &Doc, i: usize, k: u8) -> String {
+    if crate::query::is_query_bond(k) {
+        return crate::query::cdxml_bond(k);
+    }
+    let (order, display, display2) = crate::exchange::cdxml_bond(k);
+    let mut s = String::new();
+    for (name, v) in [("Order", order), ("Display", display), ("Display2", display2)] {
+        if !v.is_empty() {
+            s += &format!(r#" {name}="{v}""#)
+        }
+    }
+    if let Some(p) = crate::exchange::double_pos_name(d.meta(i).pos) {
+        s += &format!(r#" DoublePosition="{p}""#)
+    }
+    s.trim_start().to_string()
+}
 impl Doc {
     pub fn parse(s: &str, ext: &str) -> Result<Self> {
         let d: Self = match ext {
             "cdxml" => Self::xml(s)?,
             "mol" => Self::mol(s)?,
             "rxn" => Self::rxn(s)?,
+            "cml" => crate::cml::read(s)?,
             "sdf" => Self::sdf(s)?,
             "smi" => Self::from_smiles(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
@@ -40,21 +118,26 @@ impl Doc {
         }
         let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
         if !d.style.valid()
+            || !d.print.valid()
             || d.atoms.len() > 5000
             || d.atoms.iter().any(|a| {
-                element(&a.e).is_none()
+                element(&a.e).is_none() && !crate::labels::storable(&a.e)
                     || !a.number.valid()
                     || a.fixed_h.is_some_and(|n| n > 9)
                     || (a.isotope != 0 && crate::isotopes::isotope_mass(&a.e, a.isotope).is_none())
                     || !valid(a.p)
                     || !(-8..=8).contains(&a.q)
+                    || a.query.as_ref().is_some_and(|q| !q.valid())
             })
             || d.figures.len() > 2048
             || d.figures.iter().any(|f| !f.valid())
+            || d.plates.len() > 256
+            || d.plates.iter().any(|p| !p.valid())
             || d.notes.iter().any(|n| !valid(n.0) || !n.valid())
             || d.arrows
                 .iter()
                 .any(|a| !a.valid() || !valid(a.0) || !valid(a.1))
+            || !crate::symbols::valid(&d)
         {
             return Err("Unsupported atom, charge, size or coordinate".into());
         }
@@ -62,12 +145,20 @@ impl Doc {
         for &Bond(a, b, k) in &d.bonds {
             if a == b
                 || a.max(b) >= d.atoms.len()
-                || !(1..=9).contains(&k)
+                || !(1..=crate::model::MAX_BOND_KIND).contains(&k) && !crate::query::is_query_bond(k)
                 || !pairs.insert((a.min(b), a.max(b)))
             {
                 return Err("Invalid bond".into());
             }
         }
+        d.bond_meta.truncate(d.bonds.len());
+        crate::symbols::sanitize(&mut d);
+        let atoms = d.atoms.len();
+        d.ring_circles.retain(|r| r.iter().all(|&i| i < atoms));
+        d.ring_fills.retain(|f| f.atoms.len() <= 64 && f.atoms.iter().all(|&i| i < atoms));
+        d.palette.truncate(crate::colors::MAX_PALETTE);
+        crate::groups::sanitize(&mut d);
+        crate::attach::sanitize(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -98,23 +189,41 @@ impl Doc {
         let mut map = HashMap::new();
         let colors = crate::captions::palette(root);
         let mut nested = Vec::new();
+        let mut pending = Vec::new();
+        // Nickname and formula nodes kept as one labeled atom; their inner
+        // fragment is skipped.
+        let mut labeled: Vec<roxmltree::NodeId> = vec![];
+        let inside_label = |n: roxmltree::Node, labeled: &[roxmltree::NodeId]| {
+            n.ancestors().skip(1).any(|a| labeled.contains(&a.id()))
+        };
         for n in root.descendants().filter(|n| n.is_element()) {
+            if inside_label(n, &labeled) {
+                continue;
+            }
             match n.tag_name().name() {
                 "n" => {
-                    if n.attribute("NodeType") == Some("Fragment") {
+                    let label = crate::exchange_labels::node_label(n);
+                    if label.is_none() && n.attribute("NodeType") == Some("Fragment") {
                         nested.push(n);
                         continue;
                     }
 
-                    let e = match n.attribute("NodeType").unwrap_or("Element") {
-                        "ExternalConnectionPoint" => "*",
-                        "ElementList"
+                    let e = match (&label, n.attribute("NodeType").unwrap_or("Element")) {
+                        (Some(text), _) => {
+                            labeled.push(n.id());
+                            text.as_str()
+                        }
+                        (None, "ExternalConnectionPoint") => "*",
+                        (None, "MultiAttachment" | "VariableAttachment") => "*",
+                        (None, "ElementList")
                             if matches!(n.attribute("ElementList"), Some("7 8" | "8 7")) =>
                         {
                             "[N,O]"
                         }
-                        "GenericNickname" if n.attribute("GenericNickname") == Some("R") => "R",
-                        "Element" => {
+                        (None, "GenericNickname") if n.attribute("GenericNickname") == Some("R") => {
+                            "R"
+                        }
+                        (None, "Element") => {
                             let z: usize = n
                                 .attribute("Element")
                                 .unwrap_or("6")
@@ -157,6 +266,8 @@ impl Doc {
                         .unwrap_or("0")
                         .parse()
                         .map_err(|_| "Bad charge")?;
+                    pending.extend(crate::attach::cdxml_pending(n, i));
+                    d.atoms[i].color = cdxml_color(n, &colors);
                     if map
                         .insert(n.attribute("id").ok_or("Missing id")?, i)
                         .is_some()
@@ -172,11 +283,15 @@ impl Doc {
                         &colors,
                     )?)
                 }
-                "arrow" => d.arrows.push(crate::arrows::Shaft::from_xml(
-                    n,
-                    point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
-                    point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale,
-                )?),
+                "arrow" => {
+                    let mut a = crate::arrows::Shaft::from_xml(
+                        n,
+                        point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
+                        point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale,
+                    )?;
+                    a.5.color = cdxml_color(n, &colors);
+                    d.arrows.push(a)
+                }
                 "graphic"
                     if n.attribute("SymbolType") == Some("Electron")
                         && n.children().any(|x| {
@@ -185,7 +300,14 @@ impl Doc {
                                     .and_then(|id| map.get(id))
                                     .is_some_and(|&i| !d.atoms[i].radical.absent())
                         }) => {}
-                "graphic" | "bracketedgroup" | "embeddedobject" | "scheme" => {
+                "graphic" | "curve" => {
+                    match crate::figure_xml::from_xml(n, scale, &colors)? {
+                        Some(f) => d.figures.push(f),
+                        None if n.has_tag_name("curve") => {}
+                        None => return Err("Unsupported CDXML graphic or reaction metadata".into()),
+                    }
+                }
+                "bracketedgroup" | "embeddedobject" | "scheme" => {
                     return Err("Unsupported CDXML graphic or reaction metadata".into())
                 }
                 _ => {}
@@ -232,37 +354,42 @@ impl Doc {
             }
             ports.push(*map.get(port).ok_or("Unknown port")?);
         }
+        let mut z = vec![];
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
+            if inside_label(n, &labeled) {
+                continue;
+            }
             let id = |k: &str| {
                 map.get(n.attribute(k).unwrap_or(""))
                     .copied()
                     .ok_or("Unknown bond endpoint")
             };
             let (mut a, mut b) = (id("B")?, id("E")?);
-            let order = match n.attribute("Order").unwrap_or("1") {
-                "1" => 1,
-                "2" => 2,
-                "3" => 3,
-                _ => return Err("Unsupported bond order".into()),
-            };
-            let disp = n.attribute("Display").unwrap_or("Solid");
-            if disp.ends_with("End") {
+            let (k, reverse) = crate::exchange::bond_kind(
+                n.attribute("Order").unwrap_or(""),
+                n.attribute("Display").unwrap_or(""),
+                n.attribute("Display2").unwrap_or(""),
+            )?;
+            if reverse {
                 std::mem::swap(&mut a, &mut b)
             }
-            let k = match disp {
-                "Solid" => order,
-                "WedgeBegin" | "WedgeEnd" if order == 1 => 4,
-                "Dash" if order == 1 => 6,
-                "Wavy" if order == 1 => 7,
-                "Bold" if order == 1 => 8,
-                "Hash" if order == 1 => 9,
-                "WedgedHashBegin" | "WedgedHashEnd" if order == 1 => 5,
-                _ => return Err("Unsupported bond style".into()),
-            };
-            d.bonds.push(Bond(a, b, k))
+            d.bonds.push(Bond(a, b, k));
+            let pos = crate::exchange::double_pos(n.attribute("DoublePosition").unwrap_or(""));
+            if pos != DoublePos::Auto {
+                d.set_double_pos(d.bonds.len() - 1, pos)
+            }
+            if let Some(c) = cdxml_color(n, &colors) {
+                d.meta_mut(d.bonds.len() - 1).color = Some(c)
+            }
+            z.push(n.attribute("Z").and_then(|v| v.parse::<i64>().ok()));
         }
+        if ports.is_empty() {
+            crate::exchange::apply_z(&mut d, &z);
+        }
+        crate::attach::resolve_cdxml(&mut d, pending, &map)?;
         d.remove(ports);
-        if d.atoms.is_empty() && d.notes.is_empty() && d.arrows.is_empty() {
+        if d.atoms.is_empty() && d.notes.is_empty() && d.arrows.is_empty() && d.figures.is_empty()
+        {
             return Err("No supported objects".into());
         }
         Ok(d)
@@ -270,14 +397,17 @@ impl Doc {
     pub fn cdxml(&self) -> String {
         let mut s = String::from(
             r#"<?xml version="1.0" encoding="UTF-8"?>
-<CDXML BondLength="30" LineWidth="1" LabelFont="3" LabelSize="10"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable>"#,
+<CDXML BondLength="30" LineWidth="1" LabelFont="3" LabelSize="10">"#,
         );
+        // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial.
+        s += &crate::fonts::cdxml_table(self.notes.iter().map(|n| n.2.font.as_deref()));
         let (lo, hi) = self.bounds();
         let insert = s.len();
         let mut colors = vec![[255, 255, 255], [0, 0, 0]];
         let size = (hi - lo) * 0.625 + V::splat(90.);
+        let at = |p: V| (p - lo) * 0.625 + V::splat(45.);
         let pos = |p: V| {
-            let v = (p - lo) * 0.625 + V::splat(45.);
+            let v = at(p);
             format!("{:.4} {:.4}", v.x, v.y)
         };
         s += &format!(
@@ -285,6 +415,9 @@ impl Doc {
             size.x.max(540.),
             size.y.max(720.)
         );
+        // Nickname and formula labels are written as nodes with an inner
+        // fragment, so ChemDraw can expand them and Bondpaper keeps the label.
+        let labels = crate::exchange_labels::Labels::new(self);
         let mut next = self.atoms.len() + 2;
         let mut seen = vec![false; self.atoms.len()];
         for i in 0..self.atoms.len() {
@@ -296,48 +429,29 @@ impl Doc {
             let group = self.component(i);
             for &j in &group {
                 seen[j] = true;
-                let a = &self.atoms[j];
-                let mut attr = match a.e.as_str() {
-                    "*" => "NodeType=\"ExternalConnectionPoint\"".into(),
-                    "R" => "NodeType=\"GenericNickname\" GenericNickname=\"R\"".into(),
-                    "[N,O]" => "NodeType=\"ElementList\" ElementList=\"7 8\"".into(),
-                    "C•" => "Radical=\"Doublet\"".into(),
-                    "C" => String::new(),
-                    _ => format!("Element=\"{}\"", ELEMENTS[element(&a.e).unwrap()].1),
-                };
-                if !a.number.empty() {
-                    attr += &format!(
-                        " AtomNumber=\"{}\" ShowAtomNumber=\"{}\"",
-                        escape(&a.number.text),
-                        if a.number.hidden { "no" } else { "yes" }
-                    )
+                if let Some(xml) = labels.node(j, &pos, &mut next) {
+                    s += &xml;
+                    continue;
                 }
-                if let Some(h) = a.fixed_h {
-                    attr += &format!(" NumHydrogens=\"{h}\"")
-                }
-                if !a.radical.absent() {
-                    attr += &format!(" Radical=\"{:?}\"", a.radical)
-                }
-                if a.isotope != 0 {
-                    attr += &format!(" Isotope=\"{}\"", a.isotope)
-                }
-                if a.q != 0 {
-                    attr += &format!(" Charge=\"{}\"", a.q)
-                }
-                s += &format!(r#"<n id="{}" p="{}" {attr}/>"#, j + 2, pos(a.p))
+                s += &format!(
+                    r#"<n id="{}" p="{}" {}{}/>"#,
+                    j + 2,
+                    pos(self.atoms[j].p),
+                    crate::attach::cdxml_attributes(self, j)
+                        .unwrap_or_else(|| atom_attributes(&self.atoms[j])),
+                    color_attribute(self.atoms[j].color, &mut colors)
+                )
             }
-            for &Bond(a, b, k) in &self.bonds {
+            for (bi, &Bond(a, b, k)) in self.bonds.iter().enumerate() {
                 if group.contains(&a) {
-                    let style = match k {
-                        4 => "Display=\"WedgeBegin\"".into(),
-                        5 => "Display=\"WedgedHashBegin\"".into(),
-                        6..=9 => format!(
-                            "Display=\"{}\"",
-                            ["Dash", "Wavy", "Bold", "Hash"][(k - 6) as usize]
-                        ),
-                        _ => format!("Order=\"{k}\""),
-                    };
-                    s += &format!(r#"<b id="{next}" B="{}" E="{}" {style}/>"#, a + 2, b + 2);
+                    s += &format!(
+                        r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}/>"#,
+                        crate::exchange::z_order(self, bi),
+                        a + 2,
+                        b + 2,
+                        bond_attributes(self, bi, k),
+                        color_attribute(self.meta(bi).color, &mut colors)
+                    );
                     next += 1
                 }
             }
@@ -348,7 +462,7 @@ impl Doc {
             next += 1;
         }
         for arrow in &self.arrows {
-            let props = arrow.attributes(&pos);
+            let props = arrow.attributes(&pos) + &color_attribute(arrow.5.color, &mut colors);
             s += &format!(
                 r#"<arrow id="{next}" Tail3D="{} 0" Head3D="{} 0" {props}/>"#,
                 pos(arrow.0),
@@ -356,7 +470,11 @@ impl Doc {
             );
             next += 1
         }
-        if !self.notes.is_empty() {
+        for f in &self.figures {
+            s += &crate::figure_xml::to_xml(f, next, &at, 0.625, &mut colors);
+            next += 1
+        }
+        if !self.notes.is_empty() || !self.figures.is_empty() || colors.len() > 2 {
             s.insert_str(insert, &crate::captions::color_table(&colors));
         }
         s + "</page></CDXML>"
@@ -411,6 +529,7 @@ impl Doc {
         Ok(out)
     }
     pub fn to_sdf(&self) -> Result<String> {
+        check_plates(self, "sdf")?;
         if !self.arrows.is_empty()
             || !self.notes.is_empty()
             || !self.figures.is_empty()
@@ -428,6 +547,11 @@ impl Doc {
     fn mol(s: &str) -> Result<Self> {
         let mut lines = s.lines().skip(3);
         let hdr = lines.next().ok_or("Missing counts")?;
+        if hdr.contains("V3000") {
+            let mut d = Self::mol(&crate::v3000::to_v2000(s)?)?;
+            crate::attach::from_v3000(&mut d, &crate::v3000::endpoint_bonds(s)?)?;
+            return Ok(d);
+        }
         if !hdr.contains("V2000") {
             return Err("Expected MOL V2000".into());
         }
@@ -473,18 +597,14 @@ impl Doc {
         }
         for _ in 0..num(hdr, 3)? {
             let line = lines.next().ok_or("Missing bond")?;
-            let k = match (num(line, 6)?, num(line, 9).unwrap_or(0)) {
-                (1, 1) => 4,
-                (1, 6) => 5,
-                (k @ 1..=3, 0) => k as u8,
-                _ => return Err("Unsupported MOL bond".into()),
-            };
+            let k = crate::exchange::mol_kind(num(line, 6)?, num(line, 9).unwrap_or(0))?;
             d.bonds.push(Bond(
                 num(line, 0)?.checked_sub(1).ok_or("Bad index")?,
                 num(line, 3)?.checked_sub(1).ok_or("Bad index")?,
                 k,
             ))
         }
+        let mut sgroups = crate::exchange_labels::Sgroups::default();
         for l in lines {
             if l.starts_with("M  END") {
                 let mut d = d.validate()?;
@@ -506,7 +626,11 @@ impl Doc {
                     }
                     a.fixed_h = Some(h as u8);
                 }
+                sgroups.apply(&mut d);
                 return Ok(d);
+            }
+            if sgroups.read(l)? {
+                continue;
             }
             let isotope = l.starts_with("M  ISO");
             let radical = l.starts_with("M  RAD");
@@ -538,6 +662,15 @@ impl Doc {
         Err("Missing M  END".into())
     }
     pub fn to_mol(&self) -> Result<String> {
+        if !self.attachments.is_empty() {
+            // V2000 has no multicenter bonds (status note: attach::v2000_note).
+            return crate::attach::without_nodes(self).to_mol();
+        }
+        if crate::labels::has_custom(self) {
+            let mut s = crate::labels::expanded(self).to_mol()?;
+            s.truncate(s.len() - "M  END\n".len());
+            return Ok(s + &crate::exchange_labels::mol_sgroups(self) + "M  END\n");
+        }
         if self.atoms.iter().any(|a| a.map > 999) {
             return Err("V2000 map numbers must be below 1000".into());
         }
@@ -591,14 +724,10 @@ impl Doc {
             )
         }
         for &Bond(a, b, k) in &self.bonds {
-            if k > 5 {
+            if crate::query::is_query_bond(k) {
                 return Err("MOL cannot retain this bond style".into());
             }
-            let (ord, st) = match k {
-                4 => (1, 1),
-                5 => (1, 6),
-                _ => (k, 0),
-            };
+            let (ord, st, _) = crate::exchange::mol_bond(k);
             s += &format!("{:3}{:3}{ord:3}{st:3}  0  0  0\n", a + 1, b + 1)
         }
         for (i, a) in self.atoms.iter().enumerate() {
@@ -622,6 +751,7 @@ impl Doc {
             .iter()
             .map(|a| a.p)
             .chain(self.figures.iter().flat_map(|f| f.corners()))
+            .chain(self.plates.iter().flat_map(|p| p.corners()))
             .chain(self.arrows.iter().flat_map(|a| a.path()))
             .chain(self.notes.iter().flat_map(|note| {
                 let r = note.layout(self.style).0;
@@ -636,5 +766,15 @@ impl Doc {
         } else {
             (V::ZERO, V::ZERO)
         }
+    }
+}
+
+/// TLC plates live only in .bond drawings and the vector/raster exports;
+/// refuse chemistry formats instead of silently dropping them.
+pub fn check_plates(d: &Doc, ext: &str) -> Result<()> {
+    if d.plates.is_empty() || matches!(ext, "bond" | "svg" | "png" | "pdf") {
+        Ok(())
+    } else {
+        Err("Use a project or drawing export to preserve TLC plates".into())
     }
 }

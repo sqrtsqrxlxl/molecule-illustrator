@@ -66,6 +66,13 @@ impl Atom {
             self.fixed_h = None;
             return;
         }
+        if let Some(x) = crate::labels::simple(s) {
+            self.relabel(&x.e);
+            self.isotope = x.isotope;
+            self.q = x.q;
+            self.fixed_h = None;
+            return;
+        }
         if self.e != s {
             self.radical = Radical::None;
             self.fixed_h = None;

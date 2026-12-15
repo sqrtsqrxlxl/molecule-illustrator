@@ -1,34 +1,79 @@
 #![windows_subsystem = "windows"]
 mod amounts;
 mod analysis;
+mod aromatic;
 mod arrows;
 mod atoms;
+mod attach;
+mod bonds;
 mod captions;
+mod charmap;
+mod chains;
+mod colors;
+mod curves;
 mod catalog;
+mod chemprops;
 mod cdx;
+mod clipboard;
+mod cml;
+mod exchange;
+mod exchange_labels;
+mod figure_xml;
+mod print;
+mod v3000;
+mod commands;
+mod context_menu;
+mod docstyle;
 mod editor;
 mod elements;
 mod figures;
 mod files;
+mod fonts;
+mod groups;
+mod hotkeys;
+mod hdisplay;
 mod isotopes;
+mod labels;
+mod linked;
+mod iupac;
 mod layout;
 mod mapping;
 mod model;
+mod names;
+mod nicknames;
+mod nmr;
 mod numbering;
 mod periodic;
+mod prefs;
+mod query;
 mod reaction;
+mod reaction_layout;
+mod reaction_builder;
 mod render;
+mod rings;
 mod rxn;
 mod selection;
+mod sequence;
 mod smiles;
+mod sprout;
+mod stereo;
 mod style;
+mod symbols;
 mod templates;
+mod textfmt;
+mod tlc;
+mod transform;
+mod warnings;
 mod workspace;
+mod menus;
+mod palette;
+mod shell;
+mod toolbars;
+mod zoom;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::{Doc, ELEMENTS};
 use render::*;
-use rfd::FileDialog;
 use std::{fs, path::PathBuf};
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -52,10 +97,14 @@ fn main() -> eframe::Result<()> {
             style.spacing.button_padding = vec2(9., 6.);
             cc.egui_ctx.set_style(style);
             captions::install(&cc.egui_ctx);
+            docstyle::init();
+            prefs::init();
             let mut app = workspace::Workspace::new();
             for p in std::env::args_os().skip(1) {
                 app.open(p.into())
             }
+            app.recover();
+            app.first_launch();
             Ok(Box::new(app))
         }),
     )
@@ -80,11 +129,7 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        let d = if ext == "cdx" {
-            Doc::from_cdx(&fs::read(&path).map_err(|e| e.to_string())?)?
-        } else {
-            Doc::parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?, &ext)?
-        };
+        let d = shell::read_doc(&path)?;
         *self = Self {
             saved: d.clone(),
             doc: d,
@@ -103,8 +148,9 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
+        files::check_plates(&self.doc, ext)?;
         let bytes = if ext == "pdf" {
-            self.doc.pdf(self.colors)?
+            print::pdf(&self.doc, self.colors, &self.file_label())?
         } else if ext == "png" {
             self.doc
                 .raster(self.colors, self.doc.style.png_scale, false)?
@@ -119,13 +165,9 @@ impl Editor {
                 "rxn" => self.doc.to_rxn()?,
                 "sdf" => self.doc.to_sdf()?,
                 "smi" => self.doc.smiles()?,
+                "cml" => cml::write(&self.doc)?,
                 "cdxml" => {
                     self.doc.check_unmapped()?;
-                    if !self.doc.figures.is_empty() {
-                        return Err(
-                            "Use a project or drawing export to preserve illustrations".into()
-                        );
-                    }
                     self.doc.cdxml()
                 }
                 _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
@@ -138,7 +180,7 @@ impl Editor {
             None
         };
         let Some(mut p) = old.or_else(|| {
-            FileDialog::new()
+            docstyle::dialog()
                 .add_filter(ext, &[ext])
                 .set_file_name(format!("Structure.{ext}"))
                 .save_file()
@@ -155,6 +197,7 @@ impl Editor {
             return Err(format!("Choose a .{ext} filename"));
         }
         atomic_save(&p, &bytes)?;
+        docstyle::remember(&p);
         self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
         if self.doc.atoms.iter().any(|a| !a.number.empty()) {
             if matches!(ext, "smi" | "mol" | "sdf" | "rxn") {
@@ -165,7 +208,16 @@ impl Editor {
                 self.status += " · Number positions reset";
             }
         }
+        if matches!(ext, "mol" | "sdf" | "rxn" | "cml") {
+            if let Some(note) = exchange::mol_losses(&self.doc) {
+                self.status += &format!(" · {note}");
+            }
+            if let Some(note) = attach::v2000_note(&self.doc).filter(|_| ext != "cml") {
+                self.status += &format!(" · {note}");
+            }
+        }
         if ext == "bond" {
+            shell::remember_recent(&p);
             self.source = None;
             self.path = Some(p);
             self.saved = self.doc.clone()
@@ -196,314 +248,73 @@ impl Editor {
         if c.wants_keyboard_input() {
             return;
         }
-        let key = |k| c.input(|i| i.key_pressed(k));
-        if c.input(|i| i.modifiers.command) {
-            if key(Key::D) && self.selection.len() != 0 {
-                self.copy();
-                self.paste()
-            }
-            if key(Key::P) {
-                self.open_table();
-                return;
-            }
-            if key(Key::W) {
-                self.request("Close", c)
-            }
-            if key(Key::S) {
-                self.save("bond", c.input(|i| i.modifiers.shift));
-            }
-            if key(Key::O) {
-                self.request("Open", c)
-            }
-            if key(Key::N) {
-                self.request("New", c)
-            }
-            if key(Key::Z) {
-                self.history(!c.input(|i| i.modifiers.shift))
-            }
-            if key(Key::Y) {
-                self.history(false)
-            }
-            if key(Key::A) {
-                self.tool = Select;
-                self.select_all()
-            }
-            if c.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e, Event::Copy | Event::Cut))
-            }) || key(Key::C)
-                || key(Key::X)
-            {
-                self.copy();
-                if key(Key::X) || c.input(|i| i.events.contains(&Event::Cut)) {
-                    self.delete()
-                }
-            }
-            if key(Key::V) || c.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_)))) {
-                self.paste()
-            }
-        } else {
-            let pressed = c.input(|i| {
-                i.events.iter().find_map(|e| {
-                    if let Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = e
-                    {
-                        Some((*key, modifiers.shift))
-                    } else {
-                        None
-                    }
-                })
-            });
-            if let Some((k, shift)) = pressed {
-                if self.hotkey(k, shift) {
-                    return;
-                }
-            }
-            for (k, t) in [
-                (Key::Escape, Select),
-                (Key::L, Lasso),
-                (Key::Num1, Draw(1)),
-                (Key::Num2, Draw(2)),
-                (Key::Num3, Draw(3)),
-                (Key::B, Ring(6, true)),
-                (Key::Num6, Ring(6, false)),
-                (Key::E, Erase),
-                (Key::T, Text),
-                (Key::A, Arrow),
-                (Key::C, Atom(2)),
-                (Key::N, Atom(3)),
-                (Key::O, Atom(4)),
-                (Key::S, Atom(8)),
-                (Key::F, Atom(5)),
-            ] {
-                if key(k) {
-                    self.start = None;
-                    self.tool = t;
-                    self.selection = Default::default()
-                }
-            }
-            for (k, v) in [
-                (Key::ArrowUp, vec2(0., -1.)),
-                (Key::ArrowDown, vec2(0., 1.)),
-                (Key::ArrowLeft, vec2(-1., 0.)),
-                (Key::ArrowRight, vec2(1., 0.)),
-            ] {
-                if key(k) {
-                    self.nudge(
-                        v * if c.input(|i| i.modifiers.shift) {
-                            10.
-                        } else {
-                            1.
-                        },
-                    )
-                }
-            }
-            if key(Key::Delete) || key(Key::Backspace) {
-                self.delete()
-            }
-            if key(Key::Home) {
-                self.fit = true
-            }
+        // Ctrl+Arrow builds a reaction step from the selection (WP8).
+        if reaction_builder::keys(self, c) {
+            return;
         }
+        // Alt+arrow rotation, Tab cycling and Esc (transform.rs).
+        if crate::transform::keys(self, c) {
+            return;
+        }
+        // Hotspot chords that use modifiers (Ctrl+Alt+Tab, Shift+Alt+arrows).
+        if hotkeys::pre_dispatch(self, c) {
+            return;
+        }
+        // Menu accelerators with exact modifier matching (commands.rs).
+        if self.dispatch(c) || c.input(|i| i.modifiers.command || i.modifiers.alt) {
+            return;
+        }
+        // Case-sensitive hotkeys on the hotspot (hotkeys.rs).
+        hotkeys::handle_keys(self, c)
     }
     fn palette(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing = vec2(5., 5.);
-        for (title, tools) in [
-            (
-                "EDIT",
-                vec![
-                    Select,
-                    Erase,
-                    Pan,
-                    Text,
-                    Lasso,
-                    Figure(figures::FigureKind::Rectangle),
-                ],
-            ),
-            (
-                "BONDS",
-                vec![
-                    Draw(1),
-                    Draw(2),
-                    Draw(3),
-                    Chain,
-                    Draw(4),
-                    Draw(5),
-                    Draw(6),
-                    Draw(7),
-                    Draw(8),
-                    Draw(9),
-                ],
-            ),
-            (
-                "RINGS",
-                vec![
-                    Ring(6, true),
-                    Ring(6, false),
-                    Ring(5, false),
-                    Ring(3, false),
-                    Ring(4, false),
-                    Ring(7, false),
-                    Ring(8, false),
-                    Arrow,
-                ],
-            ),
-            ("CHARGE", vec![Charge(1), Charge(-1)]),
-            (
-                "ILLUSTRATION",
-                figures::FigureKind::ALL
-                    .iter()
-                    .copied()
-                    .map(Figure)
-                    .collect(),
-            ),
-        ] {
-            ui.add_space(6.);
-            ui.label(
-                RichText::new(title)
-                    .size(11.)
-                    .strong()
-                    .color(Color32::from_gray(100)),
-            );
-            for pair in tools.chunks(2) {
-                ui.horizontal(|ui| {
-                    for &t in pair {
-                        let quick = title == "EDIT" && matches!(t, Figure(_));
-                        let active = if quick {
-                            matches!(self.tool, Figure(_))
-                        } else {
-                            self.tool == t
-                        };
-                        let (r, resp) = ui.allocate_exact_size(vec2(72., 43.), Sense::click());
-                        let p = ui.painter();
-                        let color = if active { BLUE } else { INK };
-                        p.rect_filled(
-                            r,
-                            5.,
-                            if active {
-                                Color32::from_rgb(216, 232, 255)
-                            } else if resp.hovered() {
-                                Color32::from_rgb(227, 234, 244)
-                            } else {
-                                Color32::TRANSPARENT
-                            },
-                        );
-                        let o = r.center() - vec2(0., 7.);
-                        match t {
-                            Figure(k) => {
-                                let mut pen = figures::Pen::default();
-                                if active {
-                                    pen.rgb = [26, 95, 205]
-                                }
-                                let end = if k == figures::FigureKind::Line {
-                                    vec2(34., -18.)
-                                } else {
-                                    vec2(32., 19.)
-                                };
-                                for m in figures::Figure::new(k, -end * 0.5, end * 0.5, pen).marks()
-                                {
-                                    m.draw(p, o, 1., active)
-                                }
-                            }
-                            Lasso => {
-                                let pts = (0..=32)
-                                    .map(|i| {
-                                        let t = i as f32 * std::f32::consts::TAU / 32.;
-                                        o + vec2(13. * t.cos(), 8. * t.sin())
-                                    })
-                                    .collect::<Vec<_>>();
-                                p.extend(Shape::dashed_line(&pts, Stroke::new(1.6, color), 4., 2.));
-                                p.line_segment(
-                                    [o + vec2(6., 7.), o + vec2(13., 12.)],
-                                    Stroke::new(1.5, color),
-                                );
-                            }
-                            Ring(n, ar) => {
-                                let mut d = Doc::default();
-                                d.ring(Vec2::ZERO, n, ar);
-                                let scale = 0.42 * (std::f32::consts::PI / n as f32).sin();
-                                for m in d.marks(false) {
-                                    m.draw(p, o, scale, active);
-                                }
-                                let pts = (0..n)
-                                    .map(|i| {
-                                        o + Vec2::angled(
-                                            i as f32 * std::f32::consts::TAU / n as f32
-                                                - std::f32::consts::FRAC_PI_2,
-                                        ) * 10.
-                                    })
-                                    .collect();
-                                p.add(Shape::closed_line(pts, Stroke::new(1.35, color)));
-                            }
-                            Draw(k) => {
-                                let mut d = Doc::default();
-                                d.add(vec2(-20., 10.), "C");
-                                d.add(vec2(20., -10.), "C");
-                                d.link(0, 1, k);
-                                for m in d.marks(false) {
-                                    m.draw(p, o, 0.69, active)
-                                }
-                            }
-                            Arrow => {
-                                p.arrow(o - vec2(15., 0.), vec2(30., 0.), Stroke::new(1.6, color));
-                            }
-                            Pan => {
-                                for v in [vec2(12., 0.), vec2(0., 11.)] {
-                                    p.arrow(o, v, Stroke::new(1.5, color));
-                                    p.arrow(o, -v, Stroke::new(1.5, color));
-                                }
-                            }
-                            Chain => {
-                                p.add(Shape::line(
-                                    vec![
-                                        o + vec2(-17., 5.),
-                                        o + vec2(-8., -5.),
-                                        o + vec2(4., 5.),
-                                        o + vec2(15., -5.),
-                                    ],
-                                    Stroke::new(1.6, color),
-                                ));
-                            }
-                            _ => {
-                                p.text(
-                                    o,
-                                    Align2::CENTER_CENTER,
-                                    match t {
-                                        Select => "↖",
-                                        Erase => "×",
-                                        Text => "T",
-
-                                        Charge(1) => "+",
-                                        _ => "−",
-                                    },
-                                    FontId::proportional(21.),
-                                    color,
-                                );
-                            }
-                        }
-                        p.text(
-                            r.center() + vec2(0., 11.),
-                            Align2::CENTER_CENTER,
-                            if quick { "Shapes" } else { t.name() },
-                            FontId::proportional(12.),
-                            color,
-                        );
-                        if resp.clicked() {
-                            self.tool = t;
-                            self.selection = Default::default()
-                        }
-                    }
-                });
-            }
-        }
+        palette::show(self, ui)
     }
 }
 impl Editor {
+    fn help_ui(&mut self, ctx: &Context) {
+        if !self.help {
+            return;
+        }
+        let mut open = true;
+        Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ScrollArea::vertical().max_height(560.).show(ui, |ui| {
+                    hotkeys::help_grid(self, ui);
+                    ui.add_space(6.);
+                    ui.strong("Other shortcuts");
+                    Grid::new("help").num_columns(2).spacing([24., 3.]).show(ui, |ui| {
+                        for (k, v) in [
+                            ("Double-click atom", "Type a label (Esc commits)"),
+                            ("Triple-click atom", "Repeat the last label"),
+                            ("Alt (hold)", "Free angle and length while drawing"),
+                            ("Space + drag, scroll", "Pan, zoom"),
+                            ("Right-click", "Context menu for the object"),
+                            ("Ctrl+Arrow", "Add a reaction arrow and a copy of the selection"),
+                            ("Arrow tool on an arrow", "Click: reset, then reverse; Shift: connect"),
+                            ("Delete", "Clear selection"),
+                            ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
+                            ("Ctrl+Y", "Repeat the last action"),
+                            ("Ctrl+C X V A", "Copy, cut, paste, select all"),
+                            ("Ctrl+D / Ctrl+Alt+C", "Copy as CDXML / SMILES"),
+                            ("Ctrl+P / Ctrl+Shift+P", "Print / page setup"),
+                            ("Ctrl+Shift+T", "Periodic table"),
+                            ("F5 F6 F7 F8", "Actual size, whole drawing, magnify, reduce"),
+                            ("Alt+letter", "Open a menu"),
+                            ("Menus", "Every command shows its shortcut"),
+                        ] {
+                            ui.strong(k);
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        self.help = open;
+    }
     fn draw_ui(&mut self, ctx: &Context) {
         let dirty = self.doc != self.saved;
         if self.pending.is_none()
@@ -511,6 +322,9 @@ impl Editor {
             && self.smiles_input.is_none()
             && self.caption.is_none()
             && !self.periodic.open
+            && !self.sequence.open
+            && !self.labels.modal_open()
+            && !self.dialog_open()
         {
             self.keys(ctx)
         }
@@ -521,146 +335,17 @@ impl Editor {
             if dirty { " *" } else { "" }
         )));
         TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(5.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Bondpaper").size(21.).strong().color(BLUE));
-                ui.add_space(12.);
-                for cmd in ["New", "Open"] {
-                    if ui.button(cmd).clicked() {
-                        self.request(cmd, ctx)
-                    }
-                }
-                if ui.button("Save").clicked() {
-                    self.save("bond", false);
-                }
-                ui.menu_button("Export", |ui| {
-                    for (label, ext) in [
-                        ("Save project as…", "bond"),
-                        ("CDXML (.cdxml)", "cdxml"),
-                        ("CDX (.cdx)", "cdx"),
-                        ("MDL Molfile", "mol"),
-                        ("Reaction (.rxn)", "rxn"),
-                        ("SDF by molecule", "sdf"),
-                        ("SMILES", "smi"),
-                        ("SVG drawing", "svg"),
-                        ("Transparent PNG", "png"),
-                        ("PDF page", "pdf"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            ui.close_menu();
-                            self.save(ext, true);
-                        }
-                    }
-                });
-                ui.separator();
-                if ui
-                    .add_enabled(!self.undo.is_empty(), Button::new("Undo"))
-                    .clicked()
-                {
-                    self.history(true)
-                }
-                if ui
-                    .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
-                    .clicked()
-                {
-                    self.history(false)
-                }
-                ui.menu_button("Style", |ui| self.style_menu(ui));
-                ui.menu_button("Edit", |ui| {
-                    ui.add_enabled_ui(self.selection.len() > 0, |ui| {
-                        ui.menu_button("Enclose selection", |ui| {
-                            for k in &figures::FigureKind::ALL[1..7] {
-                                if ui.button(k.name()).clicked() {
-                                    self.enclose(*k);
-                                    ui.close_menu()
-                                }
-                            }
-                        });
-                    });
-                    if ui.button("Clean up structure").clicked() {
-                        let mut d = self.doc.clone();
-                        match d.cleanup(&self.selection.atoms) {
-                            Ok(()) => self.change(d),
-                            Err(e) => self.error = Some(e),
-                        }
-                        ui.close_menu()
-                    }
-                    if ui.button("Copy as image").clicked() {
-                        match self.doc.raster(self.colors, 3, true) {
-                            Ok(b) => {
-                                ctx.copy_image(ColorImage::from_rgba_unmultiplied(
-                                    [b.width() as usize, b.height() as usize],
-                                    b.data(),
-                                ));
-                                self.status = "Copied image".into()
-                            }
-                            Err(e) => self.error = Some(e),
-                        }
-                        ui.close_menu()
-                    }
-                    if ui.button("Copy as SMILES").clicked() {
-                        match self.doc.smiles() {
-                            Ok(s) => ctx.copy_text(s),
-                            Err(e) => self.error = Some(e),
-                        }
-                        ui.close_menu()
-                    }
-                    if ui.button("Insert SMILES…").clicked() {
-                        self.smiles_input = Some(String::new());
-                        ui.close_menu()
-                    }
-                    for cmd in [
-                        "Select all",
-                        "Copy",
-                        "Paste",
-                        "Delete selection",
-                        "Rotate 30°",
-                        "Mirror horizontally",
-                    ] {
-                        if ui.button(cmd).clicked() {
-                            match cmd {
-                                "Select all" => {
-                                    self.tool = Select;
-                                    self.select_all()
-                                }
-                                "Copy" => self.copy(),
-                                "Paste" => self.paste(),
-                                "Delete selection" => self.delete(),
-                                "Rotate 30°" => self.transform(std::f32::consts::PI / 6., false),
-                                _ => self.transform(0., true),
-                            }
-                            ui.close_menu()
-                        }
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Fit").clicked() {
-                        self.fit = true
-                    }
-                    if ui.button("+").clicked() {
-                        self.zoom = (self.zoom * 1.2).min(5.)
-                    }
-                    if ui.button(format!("{:.0}%", self.zoom * 100.)).clicked() {
-                        self.zoom = 1.
-                    }
-                    if ui.button("−").clicked() {
-                        self.zoom = (self.zoom / 1.2).max(0.1)
-                    }
-                    if ui
-                        .toggle_value(&mut self.analysis_open, "Analyze")
-                        .changed()
-                        && !self.doc.atoms.is_empty()
-                    {
-                        self.fit = true
-                    }
-                    ui.checkbox(&mut self.grid, "Grid");
-                    ui.checkbox(&mut self.snap, "Snap");
-                    ui.checkbox(&mut self.colors, "Color");
-                });
-            });
+            ui.add_space(2.);
+            self.menu_bar(ui, ctx);
+            if !prefs::get().show_atom_bar {
+                ui.add_space(2.);
+                return;
+            }
             ui.add_space(4.);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Bondpaper").strong().color(BLUE));
+                ui.separator();
                 ui.strong("Atoms");
                 for (i, e) in ELEMENTS.iter().take(18).enumerate() {
                     if ui
@@ -677,12 +362,13 @@ impl Editor {
                 }
                 if ui
                     .button("Table")
-                    .on_hover_text("Periodic table (Ctrl+P)")
+                    .on_hover_text("Periodic table (Ctrl+Shift+T)")
                     .clicked()
                 {
                     self.open_table()
                 }
                 ui.menu_button("Atom", |ui| self.atom_menu(ui));
+                ui.menu_button("Label", |ui| self.label_menu(ui));
                 ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
                 if ui
                     .selectable_label(self.tool == Number, "Numbers")
@@ -691,6 +377,7 @@ impl Editor {
                     self.start_numbering()
                 }
                 ui.menu_button("Map", |ui| self.map_menu(ui));
+                ui.menu_button("Query", |ui| self.query_menu(ui));
                 ui.menu_button("More", |ui| {
                     for (i, e) in ELEMENTS.iter().enumerate().skip(18).take(3) {
                         if ui.button(e.0).clicked() {
@@ -710,9 +397,22 @@ impl Editor {
                 if self.tool == Text {
                     ui.small("Click to add or edit a caption");
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .toggle_value(&mut self.analysis_open, "Analyze")
+                        .changed()
+                        && !self.doc.atoms.is_empty()
+                    {
+                        self.fit = true
+                    }
+                    ui.checkbox(&mut self.colors, "Color");
+                    ui.checkbox(&mut self.grid, "Grid");
+                });
             });
             ui.add_space(4.);
         });
+        self.toolbars_ui(ctx);
+        self.help_ui(ctx);
         if self.tool == Number {
             TopBottomPanel::top("numbering").show(ctx, |ui| self.number_ui(ui));
         }
@@ -743,7 +443,10 @@ impl Editor {
                     self.selection.len()
                 ));
                 ui.separator();
-                ui.label(&self.status);
+                match &self.cmds.hint {
+                    Some(h) => ui.colored_label(BLUE, h),
+                    None => ui.label(&self.status),
+                };
                 if !self.doc.atoms.is_empty() {
                     let (f, m) = self.doc.summary();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -754,7 +457,12 @@ impl Editor {
             });
             ui.add_space(3.);
         });
-        SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Pan\nRight click   Erase\nEsc   Select\nHome   Fit drawing");});});
+        // The status bar above showed last frame's hover hint; the palette
+        // sets the next one.
+        self.cmds.hint = None;
+        if prefs::get().show_palette {
+            SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Marquee (hold: pan)\nRight click   Context menu\nEsc   Deselect\nF6   Whole drawing\nF1   Help contents");});});
+        }
         if self.analysis_open {
             SidePanel::right("analysis")
                 .default_width(270.)
@@ -767,17 +475,38 @@ impl Editor {
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));
         self.library_ui(ctx);
+        self.chain_dialog_ui(ctx);
         self.caption_ui(ctx);
         self.periodic_ui(ctx);
+        self.docstyle_ui(ctx);
+        self.properties_ui(ctx);
+        self.nmr_ui(ctx);
+        self.query_ui(ctx);
+        self.sequence_ui(ctx);
+        self.tlc_ui(ctx);
+        self.labels_ui(ctx);
+        hotkeys::properties_ui(self, ctx);
+        self.warnings_ui(ctx);
+        self.crosshair_ui(ctx);
+        self.info_ui(ctx);
+        self.color_windows(ctx);
+        self.prefs_ui(ctx);
+        self.text_ui(ctx);
+        self.dialogs_ui(ctx);
         if self.error.is_none() && self.smiles_input.is_some() {
             Modal::new(Id::new("smi")).show(ctx, |ui| {
-                ui.heading("Insert SMILES");
+                ui.heading("Insert structure from SMILES or name");
                 let text = self.smiles_input.as_mut().unwrap();
                 ui.add(TextEdit::singleline(text).desired_width(380.));
-                ui.label("Example   CC(=O)Oc1ccccc1C(=O)O");
+                ui.label("SMILES, a common name or an IUPAC name   e.g. CC(=O)Oc1ccccc1C(=O)O, caffeine, 3-methylbutan-2-ol");
+                let sugg = names::suggestions(text);
+                if let Some(pick) = sugg.iter().find(|n| ui.small_button(**n).clicked()) {
+                    *text = (*pick).to_string()
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Insert").clicked() {
-                        match Doc::from_smiles(self.smiles_input.as_ref().unwrap()) {
+                        let typed = self.smiles_input.clone().unwrap();
+                        match Doc::from_smiles(names::lookup(&typed).unwrap_or(&typed)) {
                             Ok(mut d) => {
                                 let delta = self.doc.bounds().1.x - d.bounds().0.x + 60.;
                                 for atom in &mut d.atoms {
@@ -830,3 +559,7 @@ impl Editor {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_review;
+#[cfg(test)]
+mod tests_wpb;

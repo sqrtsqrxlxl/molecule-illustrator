@@ -1,0 +1,370 @@
+//! Exchange of atom labels (contract C2): CDXML nickname/fragment nodes with
+//! an inner fragment, and MDL superatom (SUP) S-groups.
+use crate::{
+    files::{atom_attributes, bond_attributes, escape, Result},
+    labels::{expand_all, is_label, storable},
+    model::*,
+};
+use emath::Vec2 as V;
+
+/// Expanded view of a drawing used to write label nodes.
+pub struct Labels<'a> {
+    doc: &'a Doc,
+    exp: Option<(Doc, Vec<usize>)>,
+}
+
+impl<'a> Labels<'a> {
+    pub fn new(doc: &'a Doc) -> Self {
+        Self {
+            doc,
+            exp: expand_all(doc),
+        }
+    }
+    /// Atoms of the expansion of label atom `j` (the attachment atom first).
+    pub fn members(&self, j: usize) -> Option<Vec<usize>> {
+        let (e, origin) = self.exp.as_ref()?;
+        if !is_label(self.doc, j) || e.atoms[j].e == "R" && self.doc.atoms[j].e != "R" {
+            return None;
+        }
+        let n = self.doc.atoms.len();
+        Some(
+            std::iter::once(j)
+                .chain((n..e.atoms.len()).filter(|&x| origin[x] == j))
+                .collect(),
+        )
+    }
+    /// CDXML node for atom `j` when it carries a label, else `None`.
+    pub fn node(&self, j: usize, pos: &dyn Fn(V) -> String, next: &mut usize) -> Option<String> {
+        if !is_label(self.doc, j) {
+            return None;
+        }
+        let a = &self.doc.atoms[j];
+        let text = format!(
+            r#"<t p="{}" LabelJustification="Left"><s font="3" size="10" face="96">{}</s></t>"#,
+            pos(a.p),
+            escape(&a.e)
+        );
+        let charge = if a.q != 0 {
+            format!(r#" Charge="{}""#, a.q)
+        } else {
+            String::new()
+        };
+        let Some(members) = self.members(j) else {
+            return Some(format!(
+                r#"<n id="{}" p="{}" NodeType="GenericNickname" GenericNickname="{}"{charge}>{text}</n>"#,
+                j + 2,
+                pos(a.p),
+                escape(&a.e)
+            ));
+        };
+        let (e, _) = self.exp.as_ref()?;
+        let kind = if crate::nicknames::nickname(&a.e).is_some() {
+            "Nickname"
+        } else {
+            "Fragment"
+        };
+        let mut s = format!(
+            r#"<n id="{}" p="{}" NodeType="{kind}"{charge}><fragment id="{}">"#,
+            j + 2,
+            pos(a.p),
+            *next
+        );
+        *next += 1;
+        let mut ids = std::collections::HashMap::new();
+        for &x in &members {
+            ids.insert(x, *next);
+            s += &format!(
+                r#"<n id="{}" p="{}" {}/>"#,
+                *next,
+                pos(e.atoms[x].p),
+                atom_attributes(&e.atoms[x])
+            );
+            *next += 1
+        }
+        // One external connection point per outer bond, in bond order.
+        for b in &e.bonds {
+            let (inside, outside) = match (ids.get(&b.0), ids.get(&b.1)) {
+                (Some(&i), None) => (i, b.1),
+                (None, Some(&i)) => (i, b.0),
+                _ => continue,
+            };
+            let port = *next;
+            s += &format!(
+                r#"<n id="{port}" p="{}" NodeType="ExternalConnectionPoint"/><b id="{}" B="{inside}" E="{port}"/>"#,
+                pos(e.atoms[outside].p),
+                port + 1
+            );
+            *next += 2
+        }
+        for (bi, b) in e.bonds.iter().enumerate() {
+            if let (Some(&x), Some(&y)) = (ids.get(&b.0), ids.get(&b.1)) {
+                s += &format!(
+                    r#"<b id="{}" B="{x}" E="{y}" {}/>"#,
+                    *next,
+                    bond_attributes(e, bi, b.2)
+                );
+                *next += 1
+            }
+        }
+        Some(s + "</fragment>" + &text + "</n>")
+    }
+}
+
+/// Label text of a CDXML nickname, fragment or generic node that Bondpaper
+/// keeps as one labeled atom. Nodes whose text is not a known nickname or
+/// formula return `None` and are imported through their inner fragment.
+pub fn node_label(n: roxmltree::Node) -> Option<String> {
+    let text = || {
+        let t = n.children().find(|c| c.has_tag_name("t"))?;
+        let s: String = t
+            .descendants()
+            .filter(|x| x.is_text())
+            .filter_map(|x| x.text())
+            .collect();
+        let s = s.trim().to_string();
+        (!s.is_empty() && storable(&s)).then_some(s)
+    };
+    match n.attribute("NodeType")? {
+        "GenericNickname" => {
+            let g = n.attribute("GenericNickname")?;
+            (g != "R" && storable(g)).then(|| g.to_string())
+        }
+        "Unspecified" => text(),
+        "Nickname" | "Fragment" => {
+            let s = text()?;
+            crate::labels::parse(&s).expansion.is_some().then_some(s)
+        }
+        _ => None,
+    }
+}
+
+/// V2000 superatom S-group lines for the labels of `doc`, numbered in the
+/// atom order of `labels::expand_all` (which `to_mol` writes).
+pub fn mol_sgroups(doc: &Doc) -> String {
+    let labels = Labels::new(doc);
+    let Some((e, _)) = labels.exp.as_ref() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut n = 0;
+    for j in 0..doc.atoms.len() {
+        let Some(members) = labels.members(j) else {
+            continue;
+        };
+        n += 1;
+        let crossing: Vec<usize> = e
+            .bonds
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| members.contains(&b.0) != members.contains(&b.1))
+            .map(|(k, _)| k + 1)
+            .collect();
+        out += &format!("M  STY  1 {n:3} SUP\n");
+        for chunk in members.chunks(15) {
+            out += &format!("M  SAL {n:3}{:3}", chunk.len());
+            for &a in chunk {
+                out += &format!(" {:3}", a + 1)
+            }
+            out.push('\n')
+        }
+        for chunk in crossing.chunks(15) {
+            out += &format!("M  SBL {n:3}{:3}", chunk.len());
+            for &b in chunk {
+                out += &format!(" {b:3}")
+            }
+            out.push('\n')
+        }
+        out += &format!("M  SMT {n:3} {}\n", doc.atoms[j].e);
+    }
+    out
+}
+
+/// Superatom S-groups read from a molfile.
+#[derive(Default, Debug)]
+pub struct Sgroups {
+    sup: Vec<usize>,
+    expanded: Vec<usize>,
+    atoms: std::collections::HashMap<usize, Vec<usize>>,
+    label: std::collections::HashMap<usize, String>,
+}
+
+impl Sgroups {
+    /// Reads one `M  S…` property line; false when the line is not an S-group line.
+    pub fn read(&mut self, l: &str) -> Result<bool> {
+        let key = l.get(3..6).unwrap_or("");
+        if !l.starts_with("M  S")
+            || !matches!(
+                key,
+                "STY"
+                    | "SLB"
+                    | "SAL"
+                    | "SBL"
+                    | "SMT"
+                    | "SDS"
+                    | "SCN"
+                    | "SST"
+                    | "SPL"
+                    | "SNC"
+                    | "SBV"
+                    | "SDI"
+                    | "SAP"
+                    | "SCL"
+                    | "SDT"
+                    | "SDD"
+                    | "SCD"
+                    | "SED"
+                    | "SPA"
+                    | "SBT"
+            )
+        {
+            return Ok(false);
+        }
+        let num = |s: &str| {
+            s.trim()
+                .parse::<usize>()
+                .map_err(|_| format!("Bad {key} line"))
+        };
+        let rest = l.get(6..).unwrap_or("");
+        match key {
+            "STY" => {
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                for pair in f.get(1..).unwrap_or(&[]).chunks(2) {
+                    if let [i, t] = pair {
+                        if *t == "SUP" {
+                            self.sup.push(num(i)?)
+                        }
+                    }
+                }
+            }
+            "SAL" => {
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                let i = num(f.first().ok_or("Bad SAL line")?)?;
+                let list = self.atoms.entry(i).or_default();
+                for a in f.iter().skip(2) {
+                    list.push(num(a)?.checked_sub(1).ok_or("Bad SAL atom")?)
+                }
+            }
+            "SMT" => {
+                let i = num(rest.get(..4).unwrap_or(rest))?;
+                self.label
+                    .insert(i, rest.get(4..).unwrap_or("").trim().to_string());
+            }
+            "SDS" => {
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                if f.first() == Some(&"EXP") {
+                    for i in f.iter().skip(2) {
+                        self.expanded.push(num(i)?)
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+    /// Contracts every collapsed superatom group with one external bond into
+    /// a labeled atom. Groups that cannot be contracted stay expanded.
+    pub fn apply(&self, d: &mut Doc) {
+        let mut index: Vec<Option<usize>> = (0..d.atoms.len()).map(Some).collect();
+        for g in &self.sup {
+            if self.expanded.contains(g) {
+                continue;
+            }
+            let (Some(atoms), Some(label)) = (self.atoms.get(g), self.label.get(g)) else {
+                continue;
+            };
+            let ids: Option<Vec<usize>> = atoms
+                .iter()
+                .map(|&a| index.get(a).copied().flatten())
+                .collect();
+            let Some(ids) = ids else { continue };
+            if label.is_empty() || !storable(label) {
+                continue;
+            }
+            // `contract` keeps the member that carries the external bond.
+            let kept =
+                d.bonds
+                    .iter()
+                    .find_map(|b| match (ids.contains(&b.0), ids.contains(&b.1)) {
+                        (true, false) => Some(b.0),
+                        (false, true) => Some(b.1),
+                        _ => None,
+                    });
+            let Some(kept) = kept else { continue };
+            if d.contract(&ids, label).is_err() {
+                continue;
+            }
+            let gone: Vec<usize> = ids.iter().copied().filter(|&x| x != kept).collect();
+            for slot in index.iter_mut() {
+                if let Some(c) = *slot {
+                    *slot = if gone.contains(&c) {
+                        None
+                    } else {
+                        Some(c - gone.iter().filter(|&&r| r < c).count())
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::*;
+
+    fn labeled(label: &str) -> Doc {
+        let mut d = Doc::from_smiles("CC(=O)C").unwrap();
+        d.set_label(3, label);
+        d
+    }
+
+    #[test]
+    fn ome_survives_mol_with_same_formula() {
+        let d = labeled("OMe");
+        let mol = d.to_mol().unwrap();
+        assert!(
+            mol.contains("M  STY  1   1 SUP") && mol.contains("M  SMT   1 OMe"),
+            "{mol}"
+        );
+        let back = Doc::parse(&mol, "mol").unwrap();
+        assert_eq!(back.summary().0, d.summary().0);
+        assert_eq!(back.atoms.len(), d.atoms.len());
+        assert!(back.atoms.iter().any(|a| a.e == "OMe"));
+        // An expanded-display S-group stays as atoms but keeps the formula.
+        let exp = mol.replace("M  SMT   1 OMe\n", "M  SMT   1 OMe\nM  SDS EXP  1   1\n");
+        let back = Doc::parse(&exp, "mol").unwrap();
+        assert!(back.atoms.iter().all(|a| a.e != "OMe"));
+        assert_eq!(back.summary().0, d.summary().0);
+        // SMILES and V3000 carry the expansion too.
+        assert_eq!(
+            Doc::from_smiles(&d.smiles().unwrap()).unwrap().summary().0,
+            d.summary().0
+        );
+    }
+
+    #[test]
+    fn labels_survive_cdxml_as_nickname_nodes() {
+        for label in ["OMe", "CO2Me", "Ph", "CH2OH", "R1"] {
+            let d = labeled(label);
+            let xml = d.cdxml();
+            assert!(xml.contains(&format!(">{label}</s></t>")), "{label}: {xml}");
+            if label != "R1" {
+                assert!(xml.contains("ExternalConnectionPoint"), "{label}");
+            }
+            let back = Doc::parse(&xml, "cdxml").unwrap();
+            assert_eq!(back.atoms.len(), d.atoms.len(), "{label}");
+            assert_eq!(back.atoms[3].e, label);
+            assert_eq!(back.summary(), d.summary(), "{label}");
+        }
+        assert!(labeled("Ph").cdxml().contains("NodeType=\"Nickname\""));
+        assert!(labeled("CH2OH").cdxml().contains("NodeType=\"Fragment\""));
+    }
+
+    #[test]
+    fn chemdraw_nickname_node_imports_as_label() {
+        let xml = r#"<CDXML><page><fragment><n id="1" p="0 0"/><n id="2" p="30 0" NodeType="Nickname"><fragment id="9"><n id="3" p="30 0"/><n id="4" p="45 -26"/><n id="5" p="75 -26"/><n id="6" p="90 0"/><n id="7" p="75 26"/><n id="8" p="45 26"/><n id="10" NodeType="ExternalConnectionPoint" p="0 0"/><b B="10" E="3"/><b B="3" E="4" Order="2"/><b B="4" E="5"/><b B="5" E="6" Order="2"/><b B="6" E="7"/><b B="7" E="8" Order="2"/><b B="8" E="3"/></fragment><t p="30 0"><s>Ph</s></t></n><b B="1" E="2"/></fragment></page></CDXML>"#;
+        let d = Doc::parse(xml, "cdxml").unwrap();
+        assert_eq!(d.atoms.len(), 2);
+        assert_eq!(d.atoms[1].e, "Ph");
+        assert_eq!(d.summary().0, "C7H8");
+    }
+}

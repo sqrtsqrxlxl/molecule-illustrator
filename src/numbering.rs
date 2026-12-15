@@ -44,6 +44,9 @@ pub enum Series {
     Upper,
     Lower,
     Roman,
+    /// α, β, γ … (WP-B atom number styles); after ω the letters repeat
+    /// with primes.
+    Greek,
 }
 impl Series {
     fn label(self, mut n: usize) -> String {
@@ -56,6 +59,18 @@ impl Series {
                     n -= 1;
                     s.insert(0, char::from(base + (n % 26) as u8));
                     n /= 26
+                }
+                s
+            }
+            Self::Greek => {
+                const GREEK: [char; 24] = [
+                    'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο',
+                    'π', 'ρ', 'σ', 'τ', 'υ', 'φ', 'χ', 'ψ', 'ω',
+                ];
+                let k = n.max(1) - 1;
+                let mut s = GREEK[k % 24].to_string();
+                for _ in 0..k / 24 {
+                    s.push('′')
                 }
                 s
             }
@@ -267,6 +282,7 @@ impl Doc {
         for (i, p) in self.label_positions(&items) {
             items.push(Mark::Text(p, self.atoms[i].number.text.clone(), 12., BLUE))
         }
+        items.extend(crate::textfmt::id_marks(self));
         items
     }
 }
@@ -329,6 +345,7 @@ impl Editor {
                         (Series::Upper, "A, B, C"),
                         (Series::Lower, "a, b, c"),
                         (Series::Roman, "I, II, III"),
+                        (Series::Greek, "α, β, γ"),
                     ] {
                         ui.selectable_value(&mut n.series, series, name);
                     }

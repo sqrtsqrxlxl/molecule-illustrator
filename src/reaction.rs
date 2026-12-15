@@ -189,7 +189,7 @@ impl Doc {
         Ok(Reaction {
             molecules: lhs,
             groups,
-            equilibrium: arrow.2 == crate::arrows::Kind::Equilibrium,
+            equilibrium: arrow.2.equilibrium(),
             left,
             coefficients,
         })
