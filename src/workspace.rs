@@ -1,0 +1,205 @@
+use crate::{editor::Editor, model::Doc};
+use eframe::egui::*;
+use rfd::FileDialog;
+use std::path::PathBuf;
+pub struct Workspace {
+    tabs: Vec<Editor>,
+    current: usize,
+    clip: Doc,
+}
+impl Workspace {
+    pub fn new() -> Self {
+        Self {
+            tabs: vec![Editor::default()],
+            current: 0,
+            clip: Doc::default(),
+        }
+    }
+    fn blank(&self) -> bool {
+        let e = &self.tabs[self.current];
+        e.source.is_none()
+            && e.path.is_none()
+            && e.doc == Doc::default()
+            && e.undo.is_empty()
+            && e.redo.is_empty()
+            && e.error.is_none()
+    }
+    fn activate(&mut self, id: usize) {
+        self.tabs[self.current].start = None;
+        self.tabs[self.current].hotspot = None;
+        self.current = id
+    }
+    fn insert(&mut self, doc: Editor) {
+        self.tabs.push(doc);
+        self.activate(self.tabs.len() - 1)
+    }
+    pub fn open(&mut self, p: PathBuf) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.path.as_ref() == Some(&p) || t.source.as_ref() == Some(&p))
+        {
+            self.activate(i);
+            return;
+        }
+        let mut e = Editor::default();
+        match e.load(p) {
+            Ok(()) => {
+                if self.blank() {
+                    self.tabs[self.current] = e
+                } else {
+                    self.insert(e)
+                }
+            }
+            Err(error) => self.tabs[self.current].error = Some(error),
+        }
+    }
+    fn close_tab(&mut self) {
+        self.tabs.remove(self.current);
+        if self.tabs.is_empty() {
+            self.tabs.push(Editor::default())
+        }
+        self.current = self.current.min(self.tabs.len() - 1)
+    }
+    fn next_dirty(&mut self, from: usize) -> bool {
+        if let Some(i) = (from..self.tabs.len()).find(|&i| self.tabs[i].doc != self.tabs[i].saved) {
+            self.activate(i);
+            self.tabs[i].pending = Some("Exit");
+            true
+        } else {
+            false
+        }
+    }
+    fn handle(&mut self, cmd: &str, ctx: &Context) {
+        match cmd {
+            "New" => self.insert(Editor::default()),
+            "Open" => {
+                if let Some(paths) = FileDialog::new()
+                    .add_filter(
+                        "Chemical drawing",
+                        &["bond", "cdx", "cdxml", "mol", "sdf", "smi"],
+                    )
+                    .pick_files()
+                {
+                    for p in paths {
+                        self.open(p);
+                        if self.tabs[self.current].error.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            "Close" => self.close_tab(),
+            "Exit" => {
+                if !self.next_dirty(self.current + 1) {
+                    for t in &mut self.tabs {
+                        t.saved = t.doc.clone()
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::Close)
+                }
+            }
+            _ => {}
+        }
+        ctx.request_repaint()
+    }
+}
+impl Editor {
+    pub fn filename(&self) -> String {
+        self.path
+            .as_ref()
+            .or(self.source.as_ref())
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+}
+impl eframe::App for Workspace {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.next_dirty(0) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose)
+        }
+        let e = &self.tabs[self.current];
+        let blocked = e.pending.is_some() || e.error.is_some() || e.smiles_input.is_some();
+        if !blocked {
+            for path in ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            }) {
+                self.open(path)
+            }
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Tab)) {
+                self.activate((self.current + 1) % self.tabs.len())
+            }
+        }
+        let mut switch = None;
+        let mut close = false;
+        if self.tabs.len() > 1 {
+            TopBottomPanel::top("tabs").show(ctx, |ui| {
+                ui.add_enabled_ui(!blocked, |ui| {
+                    ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, t) in self.tabs.iter().enumerate() {
+                                let name = format!(
+                                    "{}  {}{}",
+                                    i + 1,
+                                    t.filename(),
+                                    if t.doc != t.saved { " *" } else { "" }
+                                );
+                                if ui.selectable_label(i == self.current, name).clicked() {
+                                    switch = Some(i)
+                                }
+                                if i == self.current
+                                    && ui
+                                        .small_button("×")
+                                        .on_hover_text("Close drawing (Ctrl+W)")
+                                        .clicked()
+                                {
+                                    close = true
+                                }
+                                ui.separator();
+                            }
+                        });
+                    });
+                });
+            });
+        }
+        if let Some(i) = switch {
+            self.activate(i)
+        }
+        let editor = &mut self.tabs[self.current];
+        editor.clip = std::mem::take(&mut self.clip);
+        if close {
+            editor.request("Close", ctx)
+        }
+        editor.draw_ui(ctx);
+        self.clip = std::mem::take(&mut editor.clip);
+        if let Some(cmd) = editor.command.take() {
+            self.handle(cmd, ctx)
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unsaved_tabs() {
+        let mut w = Workspace::new();
+        w.tabs[0].doc.add(Vec2::ZERO, "C");
+        w.insert(Editor::default());
+        w.insert(Editor::default());
+        w.tabs[2].doc.add(Vec2::ZERO, "O");
+        assert!(w.next_dirty(0));
+        assert_eq!(w.current, 0);
+        assert!(w.next_dirty(1));
+        assert_eq!(w.current, 2);
+        assert!(!w.next_dirty(3));
+        w.close_tab();
+        w.close_tab();
+        assert_eq!(w.tabs[0].doc.atoms[0].e, "C");
+        w.close_tab();
+        assert!(w.blank())
+    }
+}

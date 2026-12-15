@@ -130,7 +130,14 @@ impl Doc {
                     left = f32::max(left, -dx)
                 }
             }
-            let sign = if right > left { -1. } else { 1. };
+            let sign = if right > left
+                || (vals[i] == 0
+                    && matches!(a.e.as_str(), "O" | "S" | "Se" | "F" | "Cl" | "Br" | "I"))
+            {
+                -1.
+            } else {
+                1.
+            };
             let spacing = if a.e.len() > 1 { 17. } else { 13. };
             if h > 0 {
                 let extra = if h > 1 && sign < 0. { 7. } else { 0. };

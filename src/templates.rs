@@ -4,7 +4,6 @@ use crate::{
     model::*,
 };
 use eframe::egui::*;
-use std::{fs, path::PathBuf};
 
 const BUILTINS: &[(&str, &str)] = &[
     ("Me", "*C"),
@@ -26,6 +25,41 @@ const BUILTINS: &[(&str, &str)] = &[
     ("Pyrrole", "[nH]1cccc1"),
     ("Piperidine", "N1CCCCC1"),
     ("Morpholine", "O1CCNCC1"),
+    ("nPr", "*CCC"),
+    ("nBu", "*CCCC"),
+    ("sBu", "*C(C)CC"),
+    ("iBu", "*CC(C)C"),
+    ("Allyl", "*CC=C"),
+    ("Vinyl", "*C=C"),
+    ("Ethynyl", "*C#C"),
+    ("Propargyl", "*CC#C"),
+    ("Formyl", "*C=O"),
+    ("Carboxyl", "*C(=O)O"),
+    ("Amide", "*C(=O)N"),
+    ("CO2Et", "*C(=O)OCC"),
+    ("NH2", "*N"),
+    ("NMe2", "*N(C)C"),
+    ("NEt2", "*N(CC)CC"),
+    ("OH", "*O"),
+    ("OBn", "*OCc1ccccc1"),
+    ("Boc", "*C(=O)OC(C)(C)C"),
+    ("Cbz", "*C(=O)OCc1ccccc1"),
+    ("TMS", "*[Si](C)(C)C"),
+    ("TBS", "*[Si](C)(C)C(C)(C)C"),
+    ("SMe", "*SC"),
+    ("SO2Me", "*S(=O)(=O)C"),
+    ("Oxirane", "C1CO1"),
+    ("Oxetane", "C1COC1"),
+    ("THF", "C1CCOC1"),
+    ("THP", "C1CCOCC1"),
+    ("1,4-Dioxane", "O1CCOCC1"),
+    ("Pyrrolidine", "N1CCCC1"),
+    ("Piperazine", "N1CCNCC1"),
+    ("Imidazole", "c1ncc[nH]1"),
+    ("Pyrazole", "c1cn[nH]c1"),
+    ("Pyrimidine", "n1cnccc1"),
+    ("Indole", "c1ccc2[nH]ccc2c1"),
+    ("Quinoline", "c1ccc2ncccc2c1"),
     ("Naphthalene", "c1ccc2ccccc2c1"),
 ];
 
@@ -33,25 +67,12 @@ const BUILTINS: &[(&str, &str)] = &[
 pub struct Library {
     pub open: bool,
     pub query: String,
-    pub files: Vec<PathBuf>,
+    pub custom: Vec<(String, Doc)>,
+    pub new_name: String,
     pub active: Doc,
     pub name: String,
 }
 impl Library {
-    pub fn refresh(&mut self) {
-        let folder=std::env::var_os("CHEMDRAW_NICKNAMES").map(PathBuf::from).unwrap_or_else(||PathBuf::from(r"C:\ProgramData\RevvitySignalsSoftware\ChemDrawApplications\ChemDraw\ChemDraw Items\Nicknames"));
-        self.files = fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("cdxml"))
-            })
-            .collect();
-        self.files.sort()
-    }
     pub fn builtin(name: &str) -> Result<Doc> {
         let s = BUILTINS
             .iter()
@@ -113,21 +134,99 @@ impl Editor {
             return;
         }
         let mut open = true;
-        Window::new("Structure templates").open(&mut open).default_width(330.).show(ctx,|ui|{
-ui.add(TextEdit::singleline(&mut self.library.query).hint_text("Find a fragment"));
-ui.small("Choose a template, then click to place it. Drag to rotate. Attach * to an existing atom.");
-let query=self.library.query.to_lowercase();let mut choice=None;
-ui.strong("Built in");
-ui.horizontal_wrapped(|ui|{for &(name,_) in BUILTINS{if name.to_lowercase().contains(&query)&&ui.button(name).clicked(){choice=Some((name.to_string(),Library::builtin(name)))}}});
-ui.separator();ui.strong(format!("Local CDXML nicknames ({})",self.library.files.len()));
-ScrollArea::vertical().max_height(220.).show(ui,|ui|{
-for path in &self.library.files{let Some(name)=path.file_stem().and_then(|s|s.to_str())else{continue};
-if name.to_lowercase().contains(&query)&&ui.selectable_label(false,name).clicked(){
-choice=Some((name.to_string(),fs::read_to_string(path).map_err(|e|e.to_string()).and_then(|s|Doc::parse(&s,"cdxml"))))}}
-});
-if let Some((name,res))=choice{match res{Ok(d) if !d.atoms.is_empty()&&d.notes.is_empty()&&d.arrows.is_empty()=>{self.library.name=name;self.library.active=d;self.tool=Tool::Template;self.library.open=false;self.selected.clear()},
-Ok(_)=>self.error=Some("Expected a molecular fragment".into()),Err(e)=>self.error=Some(e)}}
-});
+        Window::new("Structure templates")
+            .open(&mut open)
+            .default_width(390.)
+            .show(ctx, |ui| {
+                ui.add(TextEdit::singleline(&mut self.library.query).hint_text("Find a fragment"));
+                ui.small("Click to place, drag to rotate. A star connects to an existing atom.");
+                let query = self.library.query.to_lowercase();
+                let mut choice = None;
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.library.new_name)
+                            .hint_text("New template name")
+                            .desired_width(165.),
+                    );
+                    let name = self.library.new_name.trim().to_owned();
+                    if ui
+                        .add_enabled(
+                            !name.is_empty() && !self.doc.atoms.is_empty(),
+                            Button::new("Add from drawing"),
+                        )
+                        .clicked()
+                    {
+                        let d = if self.selected.is_empty() {
+                            self.doc
+                                .subset(&(0..self.doc.atoms.len()).collect::<Vec<_>>())
+                        } else {
+                            self.doc.subset(&self.selected)
+                        };
+                        self.library.custom.push((name, d));
+                        self.library.new_name.clear();
+                        self.library.query.clear()
+                    }
+                });
+                ui.small("Uses selected atoms or all atoms. Custom templates last for this tab.");
+                ScrollArea::vertical().max_height(335.).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, d) in &self.library.custom {
+                            if name.to_lowercase().contains(&query) && ui.button(name).clicked() {
+                                choice = Some((name.clone(), Ok(d.clone())))
+                            }
+                        }
+                    });
+                    ui.strong("Functional groups and ring systems");
+                    ui.horizontal_wrapped(|ui| {
+                        for &(name, _) in BUILTINS {
+                            if name.to_lowercase().contains(&query) && ui.button(name).clicked() {
+                                choice = Some((name.to_string(), Library::builtin(name)))
+                            }
+                        }
+                    });
+                    ui.strong("Regular rings");
+                    ui.horizontal_wrapped(|ui| {
+                        for n in 3..=16 {
+                            let name = format!("Cyclo C{n}");
+                            if name.to_lowercase().contains(&query) && ui.button(&name).clicked() {
+                                let mut d = Doc::default();
+                                d.ring(Vec2::ZERO, n, false);
+                                choice = Some((name, Ok(d)))
+                            }
+                        }
+                    });
+                });
+                if let Some((name, res)) = choice {
+                    match res {
+                        Ok(d) => {
+                            self.library.name = name;
+                            self.library.active = d;
+                            self.tool = Tool::Template;
+                            self.library.open = false;
+                            self.selected.clear()
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            });
         self.library.open &= open
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_generated_fragments() {
+        for &(name, _) in BUILTINS {
+            let d = Library::builtin(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                d.analyze()
+                    .warnings
+                    .iter()
+                    .all(|(i, _)| d.atoms[*i].e == "*"),
+                "{name}"
+            )
+        }
     }
 }

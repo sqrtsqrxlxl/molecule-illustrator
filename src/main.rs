@@ -9,6 +9,7 @@ mod reaction;
 mod render;
 mod smiles;
 mod templates;
+mod workspace;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::{Doc, ELEMENTS};
@@ -36,11 +37,9 @@ fn main() -> eframe::Result<()> {
             style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 245);
             style.spacing.button_padding = vec2(9., 6.);
             cc.egui_ctx.set_style(style);
-            let mut app = Editor::default();
-            if let Some(p) = std::env::args_os().nth(1) {
-                if let Err(e) = app.load(p.into()) {
-                    app.error = Some(e)
-                }
+            let mut app = workspace::Workspace::new();
+            for p in std::env::args_os().skip(1) {
+                app.open(p.into())
             }
             Ok(Box::new(app))
         }),
@@ -62,6 +61,7 @@ impl Editor {
             saved: d.clone(),
             doc: d,
             fit: true,
+            source: Some(path.clone()),
             path: (ext == "bond").then_some(path),
             status: if ext == "sdf" {
                 "2D only • SDF metadata omitted".into()
@@ -126,6 +126,7 @@ impl Editor {
         }
         self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
         if ext == "bond" {
+            self.source = None;
             self.path = Some(p);
             self.saved = self.doc.clone()
         }
@@ -140,36 +141,16 @@ impl Editor {
             }
         }
     }
-    fn request(&mut self, cmd: &'static str, ctx: &Context) {
-        if self.doc != self.saved {
+    fn request(&mut self, cmd: &'static str, _: &Context) {
+        if cmd == "Close" && self.doc != self.saved {
             self.pending = Some(cmd)
         } else {
-            self.run(cmd, ctx)
+            self.command = Some(cmd)
         }
     }
-    fn run(&mut self, cmd: &str, ctx: &Context) {
+    fn run(&mut self, cmd: &'static str, _: &Context) {
         self.pending = None;
-        match cmd {
-            "New" => *self = Self::default(),
-            "Open" => {
-                if let Some(p) = FileDialog::new()
-                    .add_filter(
-                        "Chemical drawing",
-                        &["bond", "mol", "cdxml", "cdx", "smi", "sdf"],
-                    )
-                    .pick_file()
-                {
-                    if let Err(e) = self.load(p) {
-                        self.error = Some(e)
-                    }
-                }
-            }
-            "Close" => {
-                self.saved = self.doc.clone();
-                ctx.send_viewport_cmd(ViewportCommand::Close)
-            }
-            _ => {}
-        }
+        self.command = Some(cmd)
     }
     fn keys(&mut self, c: &Context) {
         if c.wants_keyboard_input() {
@@ -177,6 +158,9 @@ impl Editor {
         }
         let key = |k| c.input(|i| i.key_pressed(k));
         if c.input(|i| i.modifiers.command) {
+            if key(Key::W) {
+                self.request("Close", c)
+            }
             if key(Key::S) {
                 self.save("bond", c.input(|i| i.modifiers.shift));
             }
@@ -402,22 +386,13 @@ impl Editor {
         }
     }
 }
-impl eframe::App for Editor {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+impl Editor {
+    fn draw_ui(&mut self, ctx: &Context) {
         let dirty = self.doc != self.saved;
-        if ctx.input(|i| i.viewport().close_requested()) && dirty {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.pending = Some("Close")
-        }
         if self.pending.is_none() && self.error.is_none() && self.smiles_input.is_none() {
             self.keys(ctx)
         }
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .unwrap_or("Untitled".as_ref())
-            .to_string_lossy();
+        let name = self.filename();
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
             "{}{}   —   Bondpaper",
             name,
@@ -536,7 +511,13 @@ impl eframe::App for Editor {
                     if ui.button("−").clicked() {
                         self.zoom = (self.zoom / 1.2).max(0.1)
                     }
-                    ui.toggle_value(&mut self.analysis_open, "Analyze");
+                    if ui
+                        .toggle_value(&mut self.analysis_open, "Analyze")
+                        .changed()
+                        && !self.doc.atoms.is_empty()
+                    {
+                        self.fit = true
+                    }
                     ui.checkbox(&mut self.grid, "Grid");
                     ui.checkbox(&mut self.snap, "Snap");
                     ui.checkbox(&mut self.colors, "Color");
@@ -569,7 +550,6 @@ impl eframe::App for Editor {
                     }
                 });
                 if ui.button("Templates").clicked() {
-                    self.library.refresh();
                     self.library.open = true
                 }
                 if self.tool == Template {
@@ -657,7 +637,7 @@ impl eframe::App for Editor {
             });
         } else if let Some(cmd) = self.pending {
             Modal::new(Id::new("save")).show(ctx, |ui| {
-                ui.heading("Save changes to this drawing?");
+                ui.heading(format!("Save changes to {}?", self.filename()));
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() && self.save("bond", false) {
                         self.run(cmd, ctx)

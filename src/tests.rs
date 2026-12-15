@@ -117,21 +117,6 @@ fn real_pointer_frames() {
     assert_eq!(app.doc.bonds.len(), 1);
 }
 #[test]
-#[ignore = "Requires a local ChemDraw installation"]
-fn installed_cdxml() {
-    let path = std::env::var("CHEMDRAW_NICKNAMES").unwrap();
-    for name in ["Ac", "Me", "Et", "Ph", "Bn", "1-Naph"] {
-        let file =
-            fs::read_to_string(std::path::Path::new(&path).join(format!("{name}.cdxml"))).unwrap();
-        let d = Doc::parse(&file, "cdxml").unwrap_or_else(|e| panic!("{name}: {e}"));
-        println!("{name}: {} atoms {} bonds", d.atoms.len(), d.bonds.len());
-        assert_eq!(d.atoms.iter().filter(|a| a.e == "*").count(), 1);
-        let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
-        assert_eq!(other.bonds.len(), d.bonds.len());
-        assert_eq!(other.atoms.len(), d.atoms.len())
-    }
-}
-#[test]
 fn cdx_roundtrip() {
     let mut d = benzene();
     d.atoms[0].e = "N".into();
@@ -142,19 +127,6 @@ fn cdx_roundtrip() {
     assert!(Doc::from_cdx(&bytes[..bytes.len() / 2]).is_err());
     for i in 0..bytes.len() {
         let _ = Doc::from_cdx(&bytes[..i]);
-    }
-}
-#[test]
-#[ignore = "Requires ChemScript examples"]
-fn installed_cdx() {
-    let dir = PathBuf::from(std::env::var("CHEMDRAW_NICKNAMES").unwrap())
-        .join("../../../ChemScript/Examples/Demo");
-    for (name, n, m) in [("demo", 6, 6), ("m", 15, 16), ("target", 9, 10)] {
-        let file = fs::read(dir.join(format!("{name}.cdx"))).unwrap();
-        let d = Doc::from_cdx(&file).unwrap();
-        assert_eq!((d.atoms.len(), d.bonds.len()), (n, m));
-        let copy = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
-        assert_eq!(copy.summary(), d.summary());
     }
 }
 #[test]
@@ -234,15 +206,6 @@ fn component_analysis() {
     assert_eq!(doc.summary(), d.summary())
 }
 #[test]
-#[ignore = "Requires local ChemScript examples"]
-fn installed_sdf() {
-    let dir = PathBuf::from(std::env::var("CHEMDRAW_NICKNAMES").unwrap())
-        .join("../../../ChemScript/Examples/Demo");
-    let s = fs::read_to_string(dir.join("input.sdf")).unwrap();
-    let d = Doc::parse(&s, "sdf").unwrap();
-    assert!(d.groups().len() >= 30);
-}
-#[test]
 fn fragments() {
     let mut d = benzene();
     for name in [
@@ -277,31 +240,6 @@ fn fragments() {
     let ids = d.stamp(&templates::Library::builtin("Me").unwrap(), p, p);
     assert_eq!(ids.len(), 1);
     assert_eq!(d.summary().0, "C7H8");
-}
-#[test]
-#[ignore = "Requires ChemDraw nickname folder"]
-fn nickname_inventory() {
-    let mut lib = templates::Library::default();
-    lib.refresh();
-    let mut count = 0;
-    for p in &lib.files {
-        if let Ok(s) = fs::read_to_string(p) {
-            if let Ok(d) = Doc::parse(&s, "cdxml").inspect_err(|e| println!("Skipped {p:?}: {e}")) {
-                if !d.atoms.is_empty() && d.notes.is_empty() && d.arrows.is_empty() {
-                    count += 1;
-                    let mut dest = benzene();
-                    dest.stamp(&d, vec2(0., -L), vec2(0., -L));
-                    dest.validate().unwrap();
-                    let round = Doc::parse(&d.cdxml(), "cdxml").unwrap();
-                    assert_eq!(round.atoms.len(), d.atoms.len());
-                    assert_eq!(round.bonds.len(), d.bonds.len());
-                    assert_eq!(round.analyze().counts, d.analyze().counts);
-                }
-            }
-        }
-    }
-    println!("{count} of {} templates parsed and placed", lib.files.len());
-    assert!(count > 0)
 }
 #[test]
 fn png_export() {
@@ -354,4 +292,41 @@ fn bundled_reaction() {
         d.reaction().unwrap().equation(),
         copy.reaction().unwrap().equation()
     );
+}
+#[test]
+fn generated_nested_fragment() {
+    let s = r#"<CDXML><page><fragment><n id="1" p="0 0"/><n id="2" p="30 0" NodeType="Fragment"><fragment><n id="3" Element="8" p="30 0"/><n id="4" p="60 0"/><n id="5" NodeType="ExternalConnectionPoint" p="0 0"/><b B="3" E="4"/><b B="5" E="3"/></fragment></n><b B="1" E="2"/></fragment></page></CDXML>"#;
+    let d = Doc::parse(s, "cdxml").unwrap();
+    assert_eq!(d.atoms.len(), 3);
+    assert_eq!(d.bonds.len(), 2);
+    assert_eq!(d.summary().0, "C2H6O");
+}
+#[test]
+fn synthetic_exchange_matrix() {
+    for n in 3..=16 {
+        let mut d = Doc::default();
+        d.ring(vec2(0., 0.), n, false);
+        d.atoms[0].e = "O".into();
+        for copy in [
+            Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+            Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+            Doc::parse(&d.to_mol().unwrap(), "mol").unwrap(),
+            Doc::parse(&d.to_sdf().unwrap(), "sdf").unwrap(),
+        ] {
+            assert_eq!(copy.summary(), d.summary());
+            assert_eq!(copy.groups().len(), 1);
+            assert_eq!(copy.bonds.len(), n);
+        }
+    }
+}
+#[test]
+fn synthetic_collection() {
+    let mut file = String::new();
+    for n in 0..30 {
+        let d = Doc::from_smiles(&"C".repeat(1 + n % 6)).unwrap();
+        file += &d.to_sdf().unwrap()
+    }
+    let d = Doc::parse(&file, "sdf").unwrap();
+    assert_eq!(d.groups().len(), 30);
+    assert_eq!(d.atoms.len(), 105);
 }

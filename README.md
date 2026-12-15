@@ -33,12 +33,7 @@ cargo test --release --locked
 cargo clippy --release --all-targets --locked -- -D warnings
 ```
 
-Optional local integration tests use an existing ChemDraw installation and its adjacent ChemScript examples.
-
-```powershell
-$env:CHEMDRAW_NICKNAMES = 'C:\ProgramData\RevvitySignalsSoftware\ChemDrawApplications\ChemDraw\ChemDraw Items\Nicknames'
-cargo test --release --locked -- --include-ignored
-```
+The build and tests use independently authored code, generated structures and original examples. No ChemDraw installation or native assets are required.
 
 ### Analysis and collections
 
@@ -48,7 +43,7 @@ SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, n
 
 ### Templates
 
-Choose Templates for built-in groups and ring systems. If the local ChemDraw Nicknames folder is available, its CDXML entries appear in the same search. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. The local library is optional and is never distributed with this repository.
+Choose Templates for built-in groups and ring systems. You can create temporary templates from the selection or current structure. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. All default templates are generated from chemical notation or geometry.
 
 The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for these special labels. Their presence disables mass estimates.
 
@@ -57,3 +52,7 @@ The importer expands single-port nested fragments. The More menu includes an R l
 Open [the example reaction](examples/reaction.cdxml) and select Analyze. For a single arrow, the panel assigns each molecule by its center relative to the endpoints, checks atom and formal-charge conservation and solves for a unique positive integer ratio. The mmol control scales theoretical amounts. This checks the algebra only. It cannot determine chemical feasibility, yield or conditions.
 
 Use Export for a transparent 3x PNG or Edit → Copy as image for a white background. The rasterizer uses system fonts.
+
+### Documents
+
+Open several files together or drop files onto the editor. Ctrl+N creates a tab. Ctrl+Tab switches tabs and Ctrl+W closes the current drawing. Each document has separate undo history. The internal clipboard is shared across tabs.

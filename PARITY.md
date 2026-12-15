@@ -4,12 +4,12 @@ Reference baseline is ChemDraw 23.0.1.10 on Windows and the installed 443-page U
 
 | Guide pages | Area | Implemented and tested in part | Remaining work |
 |---|---|---|---|
-| 13–33 | Documents and page layout | New, open, save, save as, dirty prompts, pan, zoom, fit | Multi-document workspace, pages, rulers, tables, print and page setup |
+| 13–33 | Documents and page layout | Multiple tabs, drag and drop, new, open, save, save as, dirty prompts, pan, zoom, fit | Pages, rulers, tables, print and page setup |
 | 34–68 | Settings | Grid, snapping, element colors | Persist settings, custom hotkeys and palettes, per-object styles and document presets |
 | 69–86 | Keyboard | Hover atom labels, charge and bond edits, ring fusion, selection | Nickname expansions, gesture parity, modified shortcuts and key configuration |
 | 87–131 | Structures | Nine bond styles, elements and charges, 3–8 member rings, chains, text, arrows, basic 2D relaxation and valence checks | Rich text, variable attachments, orbital and shape tools, advanced cleanup, warning explanations |
 | 132–182 | BioDraw and sequences | — | Biological drawing objects, peptide and nucleic acid sequences, monomer libraries and HELM |
-| 183–208 | Advanced drawing | Move, rotate, mirror, atom-number overlay, attachment markers, single-arrow balance and amount estimates, template stamping and local nicknames | Perspective, persistent atom numbering, fragmentation, custom template management, mapped reactions, full stoichiometry grid and yield tracking |
+| 183–208 | Advanced drawing | Move, rotate, mirror, atom-number overlay, attachment markers, single-arrow balance and amount estimates, generated fragments and session templates | Perspective, persistent atom numbering, fragmentation, custom template management, mapped reactions, full stoichiometry grid and yield tracking |
 | 209–219 | Nomenclature | — | Structure to name, reverse conversion and dictionary editing |
 | 220–253 | Chemical analysis | Formula, elemental percentages and average molar mass by component, wedge display | Stereochemical assignment, exact mass, isotope distributions, 3D, TLC, NMR and annotations |
 | 254–303 | Automation | — | Office integration, table synchronization, combinatorial libraries and scripting |
@@ -21,7 +21,7 @@ Reference baseline is ChemDraw 23.0.1.10 on Windows and the installed 443-page U
 
 ## Verification boundary
 
-* The local fixture tests import the installed CDXML nickname library (519 files in the reference installation), and three CDX demo structures and one 30-record SDF. They check the Rust reader and writer together. They do not establish that ChemDraw opens our files or preserves layout. No vendor fixtures are in Git.
+* Current tests use original synthetic examples only. No vendor artwork, binaries, templates or sample files are needed. File compatibility tests exercise the Rust reader and writer together. They do not prove that the reference application accepts every export.
 * The editor handles small 2D structures. Text styling, annotation semantics, stereochemical interpretation and non-default hydrogen counts can be lost in exchanges. Use a new export path and retain the original.
 * Formula and mass apply to the entire drawing, including both sides of an arrow. Review the diagram and implicit hydrogens independently.
 * Test new functionality against synthetic fixtures, then check the matching installed-app workflow with a disposable document. Record discrepancies before treating a feature as equivalent.
