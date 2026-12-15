@@ -11,11 +11,11 @@ Reference baseline is [Redacted] 23.0.1.10 on Windows and the installed 443-page
 | 132–182 | Biological illustration and sequences | — | Biological drawing objects, peptide and nucleic acid sequences, monomer libraries and HELM |
 | 183–208 | Advanced drawing | Move, rotate, mirror, atom-number overlay, attachment markers, single-arrow balance and amount estimates, generated fragments and session templates | Perspective, persistent atom numbering, fragmentation, custom template management, mapped reactions, full stoichiometry grid and yield tracking |
 | 209–219 | Nomenclature | — | Structure to name, reverse conversion and dictionary editing |
-| 220–253 | Chemical analysis | Formula, elemental percentages and average molar mass by component, wedge display | Stereochemical assignment, exact mass, isotope distributions, 3D, TLC, NMR and annotations |
+| 220–253 | Chemical analysis | Formula, elemental percentages and average molar mass by component, isotope labels, exact mass, nominal isotope distributions and wedge display | Stereochemical assignment, isotope fine structure, 3D, TLC, NMR and annotations |
 | 254–303 | Automation | — | Office integration, table synchronization, combinatorial libraries and scripting |
 | 304–348 | Queries | R and N/O list display | Atom and bond query attributes, lists, polymers, alternative groups, mapping and SDF expansion |
 | 349–365 | Exchange | Project JSON, limited CDX / CDXML / MOL / SDF / SMILES, SVG, PNG and PDF output, image copying, internal clipboard and SMILES text copy | Full-fidelity round trips, system clipboard formats, OLE, additional raster formats and more formats |
-| 366–381 | Interpretation | Limited implicit hydrogen rules | Database-specific rules, extended elements, radicals, isotopes and property models |
+| 366–381 | Interpretation | Limited implicit hydrogen rules | Database-specific rules, extended elements, radicals, extended isotope support and property models |
 | 382–426 | Integrations | — | Add-in interfaces and authorized service integrations |
 | 427–443 | Tutorials | — | Reproduce guide workflows as end-to-end acceptance tests |
 
@@ -25,3 +25,4 @@ Reference baseline is [Redacted] 23.0.1.10 on Windows and the installed 443-page
 * The editor handles small 2D structures. Text styling, annotation semantics, stereochemical interpretation and non-default hydrogen counts can be lost in exchanges. Use a new export path and retain the original.
 * Formula and mass apply to the entire drawing, including both sides of an arrow. Review the diagram and implicit hydrogens independently.
 * Test new functionality against synthetic fixtures, then check the matching installed-app workflow with a disposable document. Record discrepancies before treating a feature as equivalent.
+

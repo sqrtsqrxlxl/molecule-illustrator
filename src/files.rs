@@ -34,9 +34,12 @@ impl Doc {
         let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
         if !d.style.valid()
             || d.atoms.len() > 5000
-            || d.atoms
-                .iter()
-                .any(|a| element(&a.e).is_none() || !valid(a.p) || !(-8..=8).contains(&a.q))
+            || d.atoms.iter().any(|a| {
+                element(&a.e).is_none()
+                    || (a.isotope != 0 && crate::isotopes::isotope_mass(&a.e, a.isotope).is_none())
+                    || !valid(a.p)
+                    || !(-8..=8).contains(&a.q)
+            })
             || d.notes.iter().any(|(p, _)| !valid(*p))
             || d.arrows.iter().any(|(p, q)| !valid(*p) || !valid(*q))
         {
@@ -88,9 +91,7 @@ impl Doc {
                         nested.push(n);
                         continue;
                     }
-                    if n.has_attribute("Isotope") {
-                        return Err("Unsupported atom attributes".into());
-                    }
+
                     let e = match n.attribute("NodeType").unwrap_or("Element") {
                         "ExternalConnectionPoint" => "*",
                         "ElementList"
@@ -123,6 +124,11 @@ impl Doc {
                         point(n.attribute("p").ok_or("Missing position")?)? * scale,
                         e,
                     );
+                    d.atoms[i].isotope = n
+                        .attribute("Isotope")
+                        .unwrap_or("0")
+                        .parse()
+                        .map_err(|_| "Invalid isotope")?;
                     d.atoms[i].q = n
                         .attribute("Charge")
                         .unwrap_or("0")
@@ -272,6 +278,9 @@ impl Doc {
                     "C" => String::new(),
                     _ => format!("Element=\"{}\"", ELEMENTS[element(&a.e).unwrap()].1),
                 };
+                if a.isotope != 0 {
+                    attr += &format!(" Isotope=\"{}\"", a.isotope)
+                }
                 if a.q != 0 {
                     attr += &format!(" Charge=\"{}\"", a.q)
                 }
@@ -389,7 +398,19 @@ impl Doc {
             let p = point(line)? * vec2(32., -32.);
             let i = d.add(p, line.get(31..34).ok_or("Missing symbol")?.trim());
             if !matches!(line.get(34..36).unwrap_or("").trim(), "" | "0") {
-                return Err("Isotopes unsupported".into());
+                let diff = line
+                    .get(34..36)
+                    .unwrap_or("")
+                    .trim()
+                    .parse::<i16>()
+                    .map_err(|_| "Invalid mass difference")?;
+                let base = crate::isotopes::principal(&d.atoms[i].e)
+                    .ok_or("Unsupported element")?
+                    .0;
+                d.atoms[i].isotope = base
+                    .checked_add_signed(diff)
+                    .filter(|n| *n != 0)
+                    .ok_or("Invalid mass difference")?;
             }
             d.atoms[i].q = match num(line, 36).unwrap_or(0) {
                 0 => 0,
@@ -415,7 +436,8 @@ impl Doc {
             if l.starts_with("M  END") {
                 return Ok(d);
             }
-            if !l.starts_with("M  CHG") {
+            let isotope = l.starts_with("M  ISO");
+            if !isotope && !l.starts_with("M  CHG") {
                 return Err("Unsupported MOL property".into());
             }
             let mut fields = l[6..].split_whitespace();
@@ -427,10 +449,15 @@ impl Doc {
             };
             for _ in 0..value()? {
                 let i = value()?;
-                d.atoms
+                let atom = d
+                    .atoms
                     .get_mut((i as usize).wrapping_sub(1))
-                    .ok_or("Bad charge index")?
-                    .q = value()?
+                    .ok_or("Bad property index")?;
+                if isotope {
+                    atom.isotope = u16::try_from(value()?).map_err(|_| "Bad isotope")?
+                } else {
+                    atom.q = value()?
+                }
             }
         }
         Err("Missing M  END".into())
@@ -476,6 +503,9 @@ impl Doc {
             s += &format!("{:3}{:3}{ord:3}{st:3}  0  0  0\n", a + 1, b + 1)
         }
         for (i, a) in self.atoms.iter().enumerate() {
+            if a.isotope != 0 {
+                s += &format!("M  ISO  1{:4}{:4}\n", i + 1, a.isotope)
+            }
             if a.q != 0 {
                 s += &format!("M  CHG  1{:4}{:4}\n", i + 1, a.q)
             }

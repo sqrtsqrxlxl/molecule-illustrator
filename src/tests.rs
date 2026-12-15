@@ -78,7 +78,7 @@ fn invalid_inputs() {
     d.bonds[0].0 = 999;
     assert!(Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").is_err());
     assert!(Doc::parse(
-        "<CDXML><page><n id='1' p='1 2' Element='7' Isotope='15'/></page></CDXML>",
+        "<CDXML><page><n id='1' p='1 2' Element='7' Isotope='999'/></page></CDXML>",
         "cdxml"
     )
     .is_err());
@@ -385,4 +385,68 @@ fn select_move_and_copy_annotations() {
     assert_eq!(stretch.arrows[0], (tail, head + delta));
     e.history(true);
     assert_eq!(e.doc.arrows.len(), 2);
+}
+#[test]
+fn isotopes_round_trip() {
+    let d = Doc::from_smiles("[13CH3]C(=O)[18OH]").unwrap();
+    let a = d.analyze();
+    assert_eq!(a.formula(), "C[13C]H4O[18O]");
+    assert!(
+        (a.exact_mass().unwrap() - 63.0287292).abs() < 0.00001,
+        "{:?}",
+        a.exact_mass()
+    );
+    for copy in [
+        Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+        Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+        Doc::parse(&d.to_mol().unwrap(), "mol").unwrap(),
+        Doc::from_smiles(&d.smiles().unwrap()).unwrap(),
+        Doc::parse(&d.to_sdf().unwrap(), "sdf").unwrap(),
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+    ] {
+        assert_eq!(copy.analyze().counts, a.counts);
+        assert_eq!(copy.analyze().exact_mass(), a.exact_mass());
+    }
+    assert!(d.svg(false).contains(">13</text>"));
+    assert!(Doc::from_smiles("[99CH4]").is_err());
+}
+#[test]
+fn isotope_envelope() {
+    let a = Doc::from_smiles("ClCl").unwrap().analyze();
+    let peaks = a.peaks().unwrap();
+    assert_eq!(peaks.len(), 3);
+    assert!((peaks[1].fraction - 2. * 0.7576 * 0.2424).abs() < 1e-10);
+    assert!((peaks[1].mass - 71.934755284).abs() < 1e-8);
+    let heavy = Doc::from_smiles("[2H][18O][2H]").unwrap().analyze();
+    assert_eq!(heavy.peaks().unwrap().len(), 1);
+    assert!((heavy.mass - 22.02736317).abs() < 1e-7);
+    let water = Doc::from_smiles("O").unwrap().analyze();
+    assert!((water.exact_mass().unwrap() - 18.01056468403).abs() < 1e-9);
+    for (e, _, _, _) in model::ELEMENTS {
+        if model::special(e) || e == "*" {
+            continue;
+        }
+        let sum = crate::isotopes::nuclides(e)
+            .iter()
+            .map(|x| x.2)
+            .sum::<f64>();
+        assert!((sum - 1.).abs() < 1e-8, "{e}");
+    }
+}
+#[test]
+fn isotope_selection() {
+    let mut e = Editor {
+        doc: benzene(),
+        ..Default::default()
+    };
+    e.select_all();
+    e.set_isotope(13);
+    assert_eq!(e.doc.summary().0, "[13C]6H6");
+    e.history(true);
+    assert_eq!(e.doc.summary().0, "C6H6");
+    e.history(false);
+    let p = e.doc.atoms[0].p;
+    let (d, _) = e.gesture(Atom(3), p, p, false);
+    assert_eq!(d.atoms[0].isotope, 0);
+    assert_eq!(d.atoms[1].isotope, 13);
 }

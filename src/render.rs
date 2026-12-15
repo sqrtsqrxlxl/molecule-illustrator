@@ -55,7 +55,11 @@ impl Doc {
         let vals = self.valences();
         let style = self.style;
         let visible = |i: usize| {
-            style.show_c || self.atoms[i].e != "C" || self.atoms[i].q != 0 || vals[i] == 0
+            style.show_c
+                || self.atoms[i].isotope != 0
+                || self.atoms[i].e != "C"
+                || self.atoms[i].q != 0
+                || vals[i] == 0
         };
         for &Bond(i, j, k) in &self.bonds {
             let (mut a, mut b) = (self.atoms[i].p, self.atoms[j].p);
@@ -131,6 +135,9 @@ impl Doc {
             };
             let first = items.len();
             items.push(Text(a.p, a.e.clone(), 18., c));
+            if a.isotope != 0 {
+                items.push(Text(a.p + vec2(-12., -12.), a.isotope.to_string(), 11., c))
+            }
             let h = self.hydrogens(i, vals[i]);
             let mut right = 0.;
             let mut left = 0.;

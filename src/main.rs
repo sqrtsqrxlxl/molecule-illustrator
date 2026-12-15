@@ -3,6 +3,7 @@ mod analysis;
 mod cdx;
 mod editor;
 mod files;
+mod isotopes;
 mod layout;
 mod model;
 mod reaction;
@@ -566,6 +567,7 @@ impl Editor {
                         self.selection = Default::default()
                     }
                 }
+                ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
                 ui.menu_button("More", |ui| {
                     for (i, e) in ELEMENTS.iter().enumerate().skip(18) {
                         if ui.button(e.0).clicked() {

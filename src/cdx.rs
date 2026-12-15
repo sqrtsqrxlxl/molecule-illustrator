@@ -129,8 +129,9 @@ impl Doc {
                                 .0
                                 .into()
                         }
+                        0x420 => atom.isotope = short(s)?,
                         0x421 if n == 1 => atom.q = s[0] as i8 as i32,
-                        0x420..=0x422 => {
+                        0x421..=0x422 => {
                             return Err("Unsupported isotope, charge or radical".into())
                         }
                         _ => {}
@@ -198,6 +199,9 @@ impl Doc {
                         0x402,
                         &(ELEMENTS[element(&a.e).unwrap()].1 as u16).to_le_bytes(),
                     )
+                }
+                if a.isotope != 0 {
+                    prop(&mut out, 0x420, &a.isotope.to_le_bytes())
                 }
                 if a.q != 0 {
                     prop(&mut out, 0x421, &[a.q as u8])

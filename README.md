@@ -62,3 +62,9 @@ Open several files together or drop files onto the editor. Ctrl+N creates a tab.
 Style controls line width, multiple-bond spacing, ink, atom and caption sizes, visible carbons, and PNG scale. These options are saved in .bond. Export PDF creates a single vector page. Choose A4, US Letter, or drawing bounds. Fixed pages support orientation and margins in points. Larger drawings shrink to fit.
 
 Box-select atoms, captions and arrows together. Shift-click toggles individual objects. Drag a selection to move it, use arrow keys to nudge by one unit or Shift+arrows for ten, and press Ctrl+D to duplicate. Drag the end of a single arrow to resize or redirect it.
+
+### Isotope labels and analysis
+
+Select one or more atoms of the same element, then choose Isotope. Pick a mass number or restore natural abundance. Open [the labeled example](examples/isotopes.smi), choose Analyze, and expand Isotope distribution to view or copy the peak table.
+
+Exact mass uses the most abundant isotope of each unlabeled element and the assigned isotope for labeled atoms. The calculation uses neutral atomic masses without charge correction. The theoretical distribution includes implicit hydrogens, assumes independent natural abundances and groups peaks of the same nominal mass by weighted centroid. It supports up to 512 atoms. Display and copy omit peaks below 0.01% of the maximum. Data come from [NIST isotopic compositions](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=&ascii=ascii2&isotype=some). Binary isotope records use the [CDX property table](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm).

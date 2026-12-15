@@ -120,6 +120,7 @@ impl Doc {
             }
             let i = self.add(dest + emath::Rot2::from_angle(angle) * (a.p - origin), &a.e);
             self.atoms[i].q = a.q;
+            self.atoms[i].isotope = a.isotope;
             ids.push(i)
         }
         for &Bond(a, b, k) in &template.bonds {

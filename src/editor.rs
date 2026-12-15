@@ -271,7 +271,7 @@ impl Editor {
             Ring(n, arom) => d.ring(p, n, arom),
             Atom(i) => {
                 let j = d.vertex(a);
-                d.atoms[j].e = ELEMENTS[i].0.into()
+                d.atoms[j].relabel(ELEMENTS[i].0)
             }
             Charge(x) => {
                 if let Hit::Node(i) = h {
@@ -318,7 +318,8 @@ impl Editor {
                         return true;
                     }
                     Key::Backspace | Key::Delete if self.selection.len() == 0 => {
-                        a.e = "C".into();
+                        a.relabel("C");
+                        a.isotope = 0;
                         a.q = 0
                     }
                     _ => {
@@ -340,7 +341,7 @@ impl Editor {
                             (Key::Period, _) => "*",
                             _ => return false,
                         };
-                        a.e = s.into()
+                        a.relabel(s)
                     }
                 }
             }

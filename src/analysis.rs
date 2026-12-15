@@ -31,13 +31,13 @@ impl Doc {
                     .push((i, format!("{} exceeds simple valence by {}", atom.e, -h)))
             }
             a.charge += atom.q;
-            *a.counts.entry(atom.e.clone()).or_default() += 1;
+            *a.counts.entry(atom.composition_key()).or_default() += 1;
             if h > 0 {
                 *a.counts.entry("H".into()).or_default() += h as usize
             }
         }
         for (e, n) in &a.counts {
-            a.mass += ELEMENTS[element(e).unwrap()].3 * (*n as f64)
+            a.mass += crate::isotopes::weight(e) * (*n as f64)
         }
         a
     }
@@ -89,8 +89,8 @@ impl Analysis {
     pub fn formula(&self) -> String {
         let mut f = String::new();
         let mut keys: Vec<_> = self.counts.keys().collect();
-        if self.counts.contains_key("C") {
-            keys.sort_by_key(|s| match s.as_str() {
+        if keys.iter().any(|s| crate::isotopes::split_key(s).0 == "C") {
+            keys.sort_by_key(|s| match crate::isotopes::split_key(s).0 {
                 "C" => 0,
                 "H" => 1,
                 _ => 2,
@@ -114,8 +114,7 @@ impl Analysis {
             .map(|(s, n)| {
                 (
                     s.as_str(),
-                    100. * ELEMENTS[element(s).unwrap()].3 * (*n as f64)
-                        / self.mass.max(f64::EPSILON),
+                    100. * crate::isotopes::weight(s) * (*n as f64) / self.mass.max(f64::EPSILON),
                 )
             })
             .collect()
@@ -173,6 +172,7 @@ impl Editor {
             return;
         }
         ui.label(format!("{:.4} g/mol", a.mass));
+        a.spectrum_ui(ui);
         ui.label(format!("Formal charge   {:+}", a.charge));
         ui.separator();
         ui.strong("Mass composition");

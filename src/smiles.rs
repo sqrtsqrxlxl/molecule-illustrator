@@ -67,6 +67,18 @@ impl Doc {
                 }
                 '[' | 'A'..='Z' | 'c' | 'n' | 'o' | 's' | '*' => {
                     let bracket = ch == '[';
+                    let mut isotope = 0;
+                    if bracket && chars.peek().is_some_and(char::is_ascii_digit) {
+                        let mut digits = String::new();
+                        while let Some(c) = chars.next_if(char::is_ascii_digit) {
+                            digits.push(c)
+                        }
+                        isotope = digits
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|n| *n != 0)
+                            .ok_or("Invalid isotope")?;
+                    }
                     let first = if bracket {
                         chars.next().ok_or("Missing element")?
                     } else {
@@ -129,6 +141,7 @@ impl Doc {
                     };
                     let j = doc.add(p, &e);
                     doc.atoms[j].q = q;
+                    doc.atoms[j].isotope = isotope;
                     if let Some(i) = cur {
                         doc.link(i, j, pending.take().unwrap_or(1))
                     }
@@ -270,7 +283,10 @@ impl Doc {
                 return Err("Check valence before exporting SMILES".into());
             }
             let mut s = a.e.clone();
-            if a.q != 0 || matches!(s.as_str(), "H" | "Na" | "K" | "Si" | "Li" | "Mg") {
+            if a.isotope != 0
+                || a.q != 0
+                || matches!(s.as_str(), "H" | "Na" | "K" | "Si" | "Li" | "Mg")
+            {
                 if h > 0 {
                     s += "H";
                     if h > 1 {
@@ -282,6 +298,9 @@ impl Doc {
                     if a.q.abs() > 1 {
                         s += &a.q.abs().to_string()
                     }
+                }
+                if a.isotope != 0 {
+                    s = format!("{}{s}", a.isotope)
                 }
                 s = format!("[{s}]")
             }
