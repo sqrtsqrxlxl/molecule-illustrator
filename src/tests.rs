@@ -350,3 +350,39 @@ fn styled_pdf() {
     d.style.stroke = -1.;
     assert!(Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").is_err());
 }
+#[test]
+fn select_move_and_copy_annotations() {
+    let mut e = Editor::default();
+    let p = vec2(35., 100.);
+    let tail = vec2(80., 140.);
+    let head = vec2(190., 140.);
+    e.doc.add(Vec2::ZERO, "C");
+    e.doc.notes.push((p, "sample".into()));
+    e.doc.arrows.push((tail, head));
+    let (_, ids) = e.select_drag(vec2(-12., -12.), vec2(200., 170.), false);
+    assert_eq!(ids.len(), 3);
+    e.selection = ids;
+    let delta = vec2(24., 0.);
+    let (moved, ids) = e.select_drag(p, p + delta, false);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(moved.atoms[0].p, delta);
+    assert_eq!(moved.arrows[0].1, head + delta);
+    let (_, ids) = e.select_drag(p, p, true);
+    e.selection = ids;
+    assert!(e.selection.notes.is_empty());
+    e.copy();
+    assert_eq!(e.clip.arrows.len(), 1);
+    e.select_all();
+    e.copy();
+    e.paste();
+    assert_eq!(e.selection.len(), 3);
+    assert_eq!(e.doc.notes.len(), 2);
+    e.delete();
+    assert_eq!(e.doc.notes.len(), 1);
+    assert_eq!(e.doc.atoms.len(), 1);
+    assert_eq!(e.doc.arrows.len(), 1);
+    let (stretch, _) = e.select_drag(head, head + delta, false);
+    assert_eq!(stretch.arrows[0], (tail, head + delta));
+    e.history(true);
+    assert_eq!(e.doc.arrows.len(), 2);
+}

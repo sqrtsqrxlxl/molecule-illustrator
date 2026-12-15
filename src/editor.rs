@@ -1,3 +1,4 @@
+use crate::selection::Selection;
 use crate::{model::*, render::*};
 use eframe::egui::*;
 use emath::Vec2 as V;
@@ -50,14 +51,14 @@ impl Tool {
     }
 }
 #[derive(Clone, Copy)]
-enum Hit {
+pub(crate) enum Hit {
     Node(usize),
     Edge(usize),
     Note(usize),
     Arr(usize),
     Empty,
 }
-fn hit(d: &Doc, p: V) -> Hit {
+pub(crate) fn hit(d: &Doc, p: V) -> Hit {
     if let Some(i) = d.near(p, 12.) {
         Hit::Node(i)
     } else if let Some(i) = d.edge(p) {
@@ -82,7 +83,7 @@ pub struct Editor {
     pub undo: Vec<Doc>,
     pub redo: Vec<Doc>,
     pub tool: Tool,
-    pub selected: Vec<usize>,
+    pub selection: Selection,
     pub zoom: f32,
     pub pan: V,
     pub fit: bool,
@@ -113,7 +114,7 @@ impl Default for Editor {
             undo: vec![],
             redo: vec![],
             tool: Draw(1),
-            selected: vec![],
+            selection: Default::default(),
             zoom: 1.,
             pan: V::ZERO,
             fit: false,
@@ -152,28 +153,20 @@ impl Editor {
         };
         if let Some(d) = src.pop() {
             dst.push(std::mem::replace(&mut self.doc, d));
-            self.selected.clear();
+            self.selection = Default::default();
             self.start = None
         }
     }
     pub fn delete(&mut self) {
         let mut d = self.doc.clone();
-        d.remove(std::mem::take(&mut self.selected));
+        std::mem::take(&mut self.selection).delete(&mut d);
         self.change(d)
     }
     pub fn copy(&mut self) {
-        if self.selected.is_empty() {
-            self.clip = self.doc.clone()
+        self.clip = if self.selection.len() == 0 {
+            self.doc.clone()
         } else {
-            let mut d = self.doc.clone();
-            d.notes.clear();
-            d.arrows.clear();
-            d.remove(
-                (0..d.atoms.len())
-                    .filter(|i| !self.selected.contains(i))
-                    .collect(),
-            );
-            self.clip = d
+            self.selection.crop(&self.doc)
         }
     }
     pub fn paste(&mut self) {
@@ -196,37 +189,16 @@ impl Editor {
             *q += delta;
             d.arrows.push((*p, *q))
         }
-        self.selected = (offset..d.atoms.len()).collect();
+        self.selection = Default::default();
+        self.selection.atoms = (offset..d.atoms.len()).collect();
+        self.selection.notes = (self.doc.notes.len()..d.notes.len()).collect();
+        self.selection.arrows = (self.doc.arrows.len()..d.arrows.len()).collect();
         self.tool = Select;
         self.change(d)
     }
-    pub fn transform(&mut self, angle: f32, flip: bool) {
+    pub fn gesture(&self, tool: Tool, p: V, q: V, free: bool) -> (Doc, Selection) {
         let mut d = self.doc.clone();
-        let ids = if self.selected.is_empty() {
-            (0..d.atoms.len()).collect()
-        } else {
-            self.selected.clone()
-        };
-        if ids.is_empty() {
-            return;
-        }
-        let center = ids
-            .iter()
-            .map(|&i| d.atoms[i].p)
-            .fold(V::ZERO, |a, b| a + b)
-            / ids.len() as f32;
-        for i in ids {
-            let mut v = d.atoms[i].p - center;
-            if flip {
-                v.x *= -1.
-            }
-            d.atoms[i].p = center + emath::Rot2::from_angle(angle) * v
-        }
-        self.change(d)
-    }
-    pub fn gesture(&self, tool: Tool, p: V, q: V, free: bool) -> (Doc, Vec<usize>) {
-        let mut d = self.doc.clone();
-        let mut ids = vec![];
+        let mut ids = Selection::default();
         let h = hit(&d, p);
         let delta = q - p;
         let click = delta.length() < 5.;
@@ -236,38 +208,7 @@ impl Editor {
             p
         };
         match tool {
-            Select => {
-                match h {
-                    Hit::Node(i) => {
-                        ids = if self.selected.contains(&i) {
-                            self.selected.clone()
-                        } else {
-                            vec![i]
-                        }
-                    }
-                    Hit::Edge(i) => ids = vec![d.bonds[i].0, d.bonds[i].1],
-                    Hit::Note(i) => d.notes[i].0 += delta,
-                    Hit::Arr(i) => {
-                        d.arrows[i].0 += delta;
-                        d.arrows[i].1 += delta
-                    }
-                    Hit::Empty => {
-                        let r = Rect::from_two_pos(p.to_pos2(), q.to_pos2());
-                        ids = d
-                            .atoms
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, a)| r.contains(a.p.to_pos2()).then_some(i))
-                            .collect();
-                        return (d, ids);
-                    }
-                }
-                if !click {
-                    for &i in &ids {
-                        d.atoms[i].p += delta
-                    }
-                }
-            }
+            Select => return self.select_drag(p, q, false),
             Erase => match h {
                 Hit::Node(i) => d.remove(vec![i]),
                 Hit::Edge(i) => {
@@ -326,7 +267,7 @@ impl Editor {
                     prev = b
                 }
             }
-            Template => ids = d.stamp(&self.library.active, p, q),
+            Template => ids.atoms = d.stamp(&self.library.active, p, q),
             Ring(n, arom) => d.ring(p, n, arom),
             Atom(i) => {
                 let j = d.vertex(a);
@@ -372,10 +313,11 @@ impl Editor {
                     Key::Minus => a.q = (a.q - 1).max(-8),
                     Key::G => {
                         self.tool = Select;
-                        self.selected = vec![i];
+                        self.selection = Default::default();
+                        self.selection.atoms = vec![i];
                         return true;
                     }
-                    Key::Backspace | Key::Delete if self.selected.is_empty() => {
+                    Key::Backspace | Key::Delete if self.selection.len() == 0 => {
                         a.e = "C".into();
                         a.q = 0
                     }
@@ -415,7 +357,8 @@ impl Editor {
                     Key::Y => b.2 = 7,
                     Key::G => {
                         self.tool = Select;
-                        self.selected = vec![b.0, b.1];
+                        self.selection = Default::default();
+                        self.selection.atoms = vec![b.0, b.1];
                         return true;
                     }
                     Key::A => d.ring(p, 6, true),
@@ -500,22 +443,27 @@ impl Editor {
             }
             if response.secondary_clicked() {
                 let (d, _) = self.gesture(Erase, q, q, false);
-                self.selected.clear();
+                self.selection = Default::default();
                 self.change(d)
             }
             if self.tool == Select && response.double_clicked() {
                 if let Some(i) = self.doc.near(q, 12.) {
-                    self.selected = self.doc.component(i);
+                    self.selection = Default::default();
+                    self.selection.atoms = self.doc.component(i);
                     self.start = None
                 }
             }
         }
         let mut preview = None;
         if let Some(p) = self.start {
-            let (d, ids) = self.gesture(self.tool, p, q, free);
+            let (d, ids) = if self.tool == Select {
+                self.select_drag(p, q, ui.input(|i| i.modifiers.shift))
+            } else {
+                self.gesture(self.tool, p, q, free)
+            };
             if released {
                 if r.contains(pos) {
-                    self.selected = ids;
+                    self.selection = ids;
                     self.change(d)
                 }
                 self.start = None
@@ -533,7 +481,29 @@ impl Editor {
             preview = Some(self.gesture(self.tool, q, q, false).0)
         }
         let d = preview.as_ref().unwrap_or(&self.doc);
-        for &i in &self.selected {
+        for &i in &self.selection.notes {
+            if let Some((p, t)) = d.notes.get(i) {
+                let h = d.style.caption * z;
+                let w = h * 0.56 * t.chars().count() as f32;
+                painter.rect_filled(
+                    Rect::from_center_size(o + *p * z + vec2(w / 2., 0.), vec2(w + 8., h + 6.)),
+                    3.,
+                    BLUE.gamma_multiply(0.16),
+                );
+            }
+        }
+        for &i in &self.selection.arrows {
+            if let Some(&(a, b)) = d.arrows.get(i) {
+                for p in [a, b] {
+                    painter.circle_filled(o + p * z, 5., BLUE);
+                }
+                painter.line_segment(
+                    [o + a * z, o + b * z],
+                    Stroke::new(10. * z, BLUE.gamma_multiply(0.16)),
+                );
+            }
+        }
+        for &i in &self.selection.atoms {
             if let Some(a) = d.atoms.get(i) {
                 painter.circle_filled(o + a.p * z, 12. * z, Color32::from_rgb(191, 220, 255));
             }

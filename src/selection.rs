@@ -1,0 +1,159 @@
+use crate::{
+    editor::{hit, Editor, Hit, Tool},
+    model::Doc,
+};
+use emath::{Rect, Rot2, Vec2 as V};
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Selection {
+    pub atoms: Vec<usize>,
+    pub notes: Vec<usize>,
+    pub arrows: Vec<usize>,
+}
+impl Selection {
+    pub fn all(d: &Doc) -> Self {
+        Self {
+            atoms: (0..d.atoms.len()).collect(),
+            notes: (0..d.notes.len()).collect(),
+            arrows: (0..d.arrows.len()).collect(),
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.atoms.len() + self.notes.len() + self.arrows.len()
+    }
+    pub fn crop(&self, d: &Doc) -> Doc {
+        let mut out = d.subset(&self.atoms);
+        out.style = d.style;
+        out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
+        out.arrows = self.arrows.iter().map(|&i| d.arrows[i]).collect();
+        out
+    }
+    pub fn delete(&self, d: &mut Doc) {
+        d.remove(self.atoms.clone());
+        for &i in self.notes.iter().rev() {
+            d.notes.remove(i);
+        }
+        for &i in self.arrows.iter().rev() {
+            d.arrows.remove(i);
+        }
+    }
+    pub fn map(&self, d: &mut Doc, f: impl Fn(V) -> V) {
+        for &i in &self.atoms {
+            d.atoms[i].p = f(d.atoms[i].p)
+        }
+        for &i in &self.notes {
+            d.notes[i].0 = f(d.notes[i].0)
+        }
+        for &i in &self.arrows {
+            let (a, b) = d.arrows[i];
+            d.arrows[i] = (f(a), f(b))
+        }
+    }
+    fn toggle(&mut self, other: &Self) {
+        for (ids, add) in [
+            (&mut self.atoms, &other.atoms),
+            (&mut self.arrows, &other.arrows),
+            (&mut self.notes, &other.notes),
+        ] {
+            for i in add {
+                if ids.contains(i) {
+                    ids.retain(|j| j != i)
+                } else {
+                    ids.push(*i)
+                }
+            }
+            ids.sort_unstable()
+        }
+    }
+}
+impl Editor {
+    pub fn select_all(&mut self) {
+        self.tool = Tool::Select;
+        self.selection = Selection::all(&self.doc)
+    }
+    pub fn nudge(&mut self, delta: V) {
+        let mut d = self.doc.clone();
+        self.selection.map(&mut d, |p| p + delta);
+        self.change(d)
+    }
+    pub fn transform(&mut self, angle: f32, flip: bool) {
+        let mut d = self.doc.clone();
+        let ids = if self.selection.len() == 0 {
+            Selection::all(&d)
+        } else {
+            self.selection.clone()
+        };
+        let (lo, hi) = ids.crop(&d).bounds();
+        let center = (lo + hi) * 0.5;
+        ids.map(&mut d, |p| {
+            let mut v = p - center;
+            if flip {
+                v.x *= -1.
+            }
+            center + Rot2::from_angle(angle) * v
+        });
+        self.change(d)
+    }
+    pub fn select_drag(&self, p: V, q: V, shift: bool) -> (Doc, Selection) {
+        let mut d = self.doc.clone();
+        let mut ids = Selection::default();
+        let delta = q - p;
+        let click = delta.length() < 5.;
+        let target = hit(&d, p);
+        match target {
+            Hit::Node(i) => ids.atoms.push(i),
+            Hit::Edge(i) => {
+                let b = &d.bonds[i];
+                ids.atoms = vec![b.0, b.1];
+                ids.atoms.sort_unstable()
+            }
+            Hit::Note(i) => ids.notes.push(i),
+            Hit::Arr(i) => {
+                ids.arrows.push(i);
+                if !click && self.selection.len() <= 1 && !shift {
+                    let (a, b) = d.arrows[i];
+                    if (p - a).length() < 10. && (q - b).length() > 10. {
+                        d.arrows[i].0 = q;
+                        return (d, ids);
+                    }
+                    if (p - b).length() < 10. && (q - a).length() > 10. {
+                        d.arrows[i].1 = q;
+                        return (d, ids);
+                    }
+                }
+            }
+            Hit::Empty => {
+                let r = Rect::from_two_pos(p.to_pos2(), q.to_pos2());
+                for (i, a) in d.atoms.iter().enumerate() {
+                    if r.contains(a.p.to_pos2()) {
+                        ids.atoms.push(i)
+                    }
+                }
+                for (i, (a, _)) in d.notes.iter().enumerate() {
+                    if r.contains(a.to_pos2()) {
+                        ids.notes.push(i)
+                    }
+                }
+                for (i, (a, b)) in d.arrows.iter().enumerate() {
+                    if r.contains(a.to_pos2()) && r.contains(b.to_pos2()) {
+                        ids.arrows.push(i)
+                    }
+                }
+            }
+        }
+        if shift {
+            let mut combined = self.selection.clone();
+            combined.toggle(&ids);
+            return (d, combined);
+        }
+        if !matches!(target, Hit::Empty) && !click {
+            if ids.atoms.iter().all(|i| self.selection.atoms.contains(i))
+                && ids.notes.iter().all(|i| self.selection.notes.contains(i))
+                && ids.arrows.iter().all(|i| self.selection.arrows.contains(i))
+            {
+                ids = self.selection.clone()
+            }
+            ids.map(&mut d, |a| a + delta)
+        }
+        (d, ids)
+    }
+}

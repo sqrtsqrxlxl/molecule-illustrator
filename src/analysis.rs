@@ -140,15 +140,16 @@ impl Editor {
             let d = self.doc.subset(ids);
             let (f, _) = d.summary();
             if ui
-                .selectable_label(self.selected == *ids, format!("{}    {}", k + 1, f))
+                .selectable_label(self.selection.atoms == *ids, format!("{}    {}", k + 1, f))
                 .clicked()
             {
-                self.selected = ids.clone();
+                self.selection = Default::default();
+                self.selection.atoms = ids.clone();
                 self.tool = Tool::Select
             }
         }
         ui.separator();
-        let mut ids = self.selected.clone();
+        let mut ids = self.selection.atoms.clone();
         ids.sort_unstable();
         let d = if groups.contains(&ids) {
             ui.label("Selected molecule");
@@ -163,7 +164,8 @@ impl Editor {
         if !a.warnings.is_empty() {
             for (j, msg) in a.warnings {
                 if ui.button(format!("Atom {}   {msg}", ids[j] + 1)).clicked() {
-                    self.selected = vec![ids[j]];
+                    self.selection = Default::default();
+                    self.selection.atoms = vec![ids[j]];
                     self.pan = -self.doc.atoms[ids[j]].p;
                     self.tool = Tool::Select
                 }

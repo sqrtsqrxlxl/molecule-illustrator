@@ -7,6 +7,7 @@ mod layout;
 mod model;
 mod reaction;
 mod render;
+mod selection;
 mod smiles;
 mod style;
 mod templates;
@@ -161,6 +162,10 @@ impl Editor {
         }
         let key = |k| c.input(|i| i.key_pressed(k));
         if c.input(|i| i.modifiers.command) {
+            if key(Key::D) && self.selection.len() != 0 {
+                self.copy();
+                self.paste()
+            }
             if key(Key::W) {
                 self.request("Close", c)
             }
@@ -181,7 +186,7 @@ impl Editor {
             }
             if key(Key::A) {
                 self.tool = Select;
-                self.selected = (0..self.doc.atoms.len()).collect()
+                self.select_all()
             }
             if c.input(|i| {
                 i.events
@@ -237,7 +242,23 @@ impl Editor {
             ] {
                 if key(k) {
                     self.tool = t;
-                    self.selected.clear()
+                    self.selection = Default::default()
+                }
+            }
+            for (k, v) in [
+                (Key::ArrowUp, vec2(0., -1.)),
+                (Key::ArrowDown, vec2(0., 1.)),
+                (Key::ArrowLeft, vec2(-1., 0.)),
+                (Key::ArrowRight, vec2(1., 0.)),
+            ] {
+                if key(k) {
+                    self.nudge(
+                        v * if c.input(|i| i.modifiers.shift) {
+                            10.
+                        } else {
+                            1.
+                        },
+                    )
                 }
             }
             if key(Key::Delete) || key(Key::Backspace) {
@@ -381,7 +402,7 @@ impl Editor {
                         );
                         if resp.clicked() {
                             self.tool = t;
-                            self.selected.clear()
+                            self.selection = Default::default()
                         }
                     }
                 });
@@ -449,7 +470,7 @@ impl Editor {
                 ui.menu_button("Edit", |ui| {
                     if ui.button("Clean up structure").clicked() {
                         let mut d = self.doc.clone();
-                        match d.cleanup(&self.selected) {
+                        match d.cleanup(&self.selection.atoms) {
                             Ok(()) => self.change(d),
                             Err(e) => self.error = Some(e),
                         }
@@ -491,7 +512,7 @@ impl Editor {
                             match cmd {
                                 "Select all" => {
                                     self.tool = Select;
-                                    self.selected = (0..self.doc.atoms.len()).collect()
+                                    self.select_all()
                                 }
                                 "Copy" => self.copy(),
                                 "Paste" => self.paste(),
@@ -542,14 +563,14 @@ impl Editor {
                         .clicked()
                     {
                         self.tool = Atom(i);
-                        self.selected.clear()
+                        self.selection = Default::default()
                     }
                 }
                 ui.menu_button("More", |ui| {
                     for (i, e) in ELEMENTS.iter().enumerate().skip(18) {
                         if ui.button(e.0).clicked() {
                             self.tool = Atom(i);
-                            self.selected.clear();
+                            self.selection = Default::default();
                             ui.close_menu()
                         }
                     }
@@ -576,7 +597,7 @@ impl Editor {
                     "{} atoms   {} bonds   {} selected",
                     self.doc.atoms.len(),
                     self.doc.bonds.len(),
-                    self.selected.len()
+                    self.selection.len()
                 ));
                 ui.separator();
                 ui.label(&self.status);

@@ -61,3 +61,4 @@ Open several files together or drop files onto the editor. Ctrl+N creates a tab.
 
 Style controls line width, multiple-bond spacing, ink, atom and caption sizes, visible carbons, and PNG scale. These options are saved in .bond. Export PDF creates a single vector page. Choose A4, US Letter, or drawing bounds. Fixed pages support orientation and margins in points. Larger drawings shrink to fit.
 
+Box-select atoms, captions and arrows together. Shift-click toggles individual objects. Drag a selection to move it, use arrow keys to nudge by one unit or Shift+arrows for ten, and press Ctrl+D to duplicate. Drag the end of a single arrow to resize or redirect it.

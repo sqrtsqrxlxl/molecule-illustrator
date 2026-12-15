@@ -157,11 +157,11 @@ impl Editor {
                         )
                         .clicked()
                     {
-                        let d = if self.selected.is_empty() {
+                        let d = if self.selection.atoms.is_empty() {
                             self.doc
                                 .subset(&(0..self.doc.atoms.len()).collect::<Vec<_>>())
                         } else {
-                            self.doc.subset(&self.selected)
+                            self.doc.subset(&self.selection.atoms)
                         };
                         self.library.custom.push((name, d));
                         self.library.new_name.clear();
@@ -204,7 +204,7 @@ impl Editor {
                             self.library.active = d;
                             self.tool = Tool::Template;
                             self.library.open = false;
-                            self.selected.clear()
+                            self.selection = Default::default()
                         }
                         Err(e) => self.error = Some(e),
                     }
