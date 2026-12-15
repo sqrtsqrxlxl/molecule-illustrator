@@ -67,7 +67,7 @@ pub(crate) fn hit(d: &Doc, p: V) -> Hit {
         (p.y - a.y).abs() < 12. && p.x >= a.x - 4. && p.x <= a.x + 11. * s.chars().count() as f32
     }) {
         Hit::Note(i)
-    } else if let Some(i) = d.arrows.iter().position(|&(a, b)| segment(p, a, b) < 9.) {
+    } else if let Some(i) = d.arrows.iter().position(|arrow| arrow.touches(p)) {
         Hit::Arr(i)
     } else {
         Hit::Empty
@@ -83,6 +83,7 @@ pub struct Editor {
     pub undo: Vec<Doc>,
     pub redo: Vec<Doc>,
     pub tool: Tool,
+    pub arrow_kind: crate::arrows::Kind,
     pub selection: Selection,
     pub zoom: f32,
     pub pan: V,
@@ -114,6 +115,7 @@ impl Default for Editor {
             undo: vec![],
             redo: vec![],
             tool: Draw(1),
+            arrow_kind: Default::default(),
             selection: Default::default(),
             zoom: 1.,
             pan: V::ZERO,
@@ -184,10 +186,10 @@ impl Editor {
             *p += delta;
             d.notes.push((*p, t.clone()))
         }
-        for (p, q) in &mut self.clip.arrows {
-            *p += delta;
-            *q += delta;
-            d.arrows.push((*p, *q))
+        for arrow in &mut self.clip.arrows {
+            arrow.0 += delta;
+            arrow.1 += delta;
+            d.arrows.push(*arrow)
         }
         self.selection = Default::default();
         self.selection.atoms = (offset..d.atoms.len()).collect();
@@ -287,7 +289,7 @@ impl Editor {
                     }
                 }
             }
-            Arrow => d.arrows.push((
+            Arrow => d.arrows.push(crate::arrows::Shaft::new(
                 p,
                 if click {
                     p + vec2(120., 0.)
@@ -297,6 +299,7 @@ impl Editor {
                     let step = std::f32::consts::PI / 12.;
                     p + V::angled((delta.angle() / step).round() * step) * delta.length()
                 },
+                self.arrow_kind,
             )),
             Pan => {}
         }
@@ -494,14 +497,18 @@ impl Editor {
             }
         }
         for &i in &self.selection.arrows {
-            if let Some(&(a, b)) = d.arrows.get(i) {
+            if let Some(arrow) = d.arrows.get(i) {
+                let (a, b) = (arrow.0, arrow.1);
+                if arrow.2.curved() {
+                    painter.circle_stroke(o + arrow.middle() * z, 5., Stroke::new(2., BLUE));
+                }
                 for p in [a, b] {
                     painter.circle_filled(o + p * z, 5., BLUE);
                 }
-                painter.line_segment(
-                    [o + a * z, o + b * z],
+                painter.add(Shape::line(
+                    arrow.path().into_iter().map(|p| o + p * z).collect(),
                     Stroke::new(10. * z, BLUE.gamma_multiply(0.16)),
-                );
+                ));
             }
         }
         for &i in &self.selection.atoms {

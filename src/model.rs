@@ -45,7 +45,7 @@ pub struct Doc {
     pub atoms: Vec<Atom>,
     pub bonds: Vec<Bond>,
     pub notes: Vec<(V, String)>,
-    pub arrows: Vec<(V, V)>,
+    pub arrows: Vec<crate::arrows::Shaft>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;

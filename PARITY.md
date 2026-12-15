@@ -7,7 +7,7 @@ Reference baseline is [Redacted] 23.0.1.10 on Windows and the installed 443-page
 | 13–33 | Documents and page layout | Multiple tabs, drag and drop, new, open, save, save as, dirty prompts, pan, zoom, fit, single-page PDF layout | Pages, rulers, tables, print and page setup |
 | 34–68 | Settings | Grid, snapping, element colors, document style | Persist settings, custom hotkeys and palettes, per-object styles and document presets |
 | 69–86 | Keyboard | Hover atom labels, charge and bond edits, ring fusion, selection | Nickname expansions, gesture parity, modified shortcuts and key configuration |
-| 87–131 | Structures | Nine bond styles, elements and charges, 3–8 member rings, chains, text, arrows, basic 2D relaxation and valence checks | Rich text, variable attachments, orbital and shape tools, advanced cleanup, warning explanations |
+| 87–131 | Structures | Nine bond styles, elements and charges, 3–8 member rings, chains, text, nine arrow styles with editable arcs, basic 2D relaxation and valence checks | Rich text, variable attachments, orbital and shape tools, advanced cleanup, warning explanations |
 | 132–182 | Biological illustration and sequences | — | Biological drawing objects, peptide and nucleic acid sequences, monomer libraries and HELM |
 | 183–208 | Advanced drawing | Move, rotate, mirror, atom-number overlay, attachment markers, single-arrow balance and amount estimates, generated fragments and session templates | Perspective, persistent atom numbering, fragmentation, custom template management, mapped reactions, full stoichiometry grid and yield tracking |
 | 209–219 | Nomenclature | — | Structure to name, reverse conversion and dictionary editing |
@@ -25,4 +25,5 @@ Reference baseline is [Redacted] 23.0.1.10 on Windows and the installed 443-page
 * The editor handles small 2D structures. Text styling, annotation semantics, stereochemical interpretation and non-default hydrogen counts can be lost in exchanges. Use a new export path and retain the original.
 * Formula and mass apply to the entire drawing, including both sides of an arrow. Review the diagram and implicit hydrogens independently.
 * Test new functionality against synthetic fixtures, then check the matching installed-app workflow with a disposable document. Record discrepancies before treating a feature as equivalent.
+
 

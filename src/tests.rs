@@ -36,7 +36,7 @@ fn interchange() {
     assert_eq!(other.bonds, d.bonds);
     assert_eq!(other.summary(), d.summary());
     d.notes.push((Vec2::ZERO, "A < B & C".into()));
-    d.arrows.push((Vec2::ZERO, vec2(24., 0.)));
+    d.arrows.push((Vec2::ZERO, vec2(24., 0.)).into());
     assert!(d.to_mol().is_err());
     let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
     assert_eq!(other.summary(), d.summary());
@@ -257,7 +257,7 @@ fn png_export() {
 #[test]
 fn reaction_accounting() {
     let mut d = Doc::default();
-    d.arrows.push((vec2(0., 0.), vec2(100., 0.)));
+    d.arrows.push((vec2(0., 0.), vec2(100., 0.)).into());
     for (i, x) in [-180., -80., 170., 280.].into_iter().enumerate() {
         let s = ["CC(=O)O", "CCO", "CC(=O)OCC", "O"][i];
         let p = vec2(x, 0.);
@@ -265,7 +265,7 @@ fn reaction_accounting() {
     }
     assert_eq!(d.reaction().unwrap().coefficients, [1, 1, 1, 1]);
     let mut d = Doc::default();
-    d.arrows.push((vec2(0., 0.), vec2(100., 0.)));
+    d.arrows.push((vec2(0., 0.), vec2(100., 0.)).into());
     d.add(vec2(-80., 0.), "C");
     let i = d.add(vec2(-80., 80.), "O");
     let j = d.add(vec2(-80., 128.), "O");
@@ -358,7 +358,7 @@ fn select_move_and_copy_annotations() {
     let head = vec2(190., 140.);
     e.doc.add(Vec2::ZERO, "C");
     e.doc.notes.push((p, "sample".into()));
-    e.doc.arrows.push((tail, head));
+    e.doc.arrows.push((tail, head).into());
     let (_, ids) = e.select_drag(vec2(-12., -12.), vec2(200., 170.), false);
     assert_eq!(ids.len(), 3);
     e.selection = ids;
@@ -382,7 +382,7 @@ fn select_move_and_copy_annotations() {
     assert_eq!(e.doc.atoms.len(), 1);
     assert_eq!(e.doc.arrows.len(), 1);
     let (stretch, _) = e.select_drag(head, head + delta, false);
-    assert_eq!(stretch.arrows[0], (tail, head + delta));
+    assert_eq!(stretch.arrows[0], (tail, head + delta).into());
     e.history(true);
     assert_eq!(e.doc.arrows.len(), 2);
 }
@@ -449,4 +449,87 @@ fn isotope_selection() {
     let (d, _) = e.gesture(Atom(3), p, p, false);
     assert_eq!(d.atoms[0].isotope, 0);
     assert_eq!(d.atoms[1].isotope, 13);
+}
+
+#[test]
+fn arrow_kinds_and_legacy() {
+    use crate::arrows::*;
+    let tail = vec2(10., 20.);
+    let head = vec2(130., 20.);
+    let legacy = serde_json::json!({"atoms":[],"bonds":[],"notes":[],"arrows":[[tail,head]]});
+    let d = Doc::parse(&legacy.to_string(), "bond").unwrap();
+    assert_eq!(d.arrows[0], Shaft::new(tail, head, Kind::Forward));
+    let mut d = Doc::default();
+    for (i, k) in Kind::ALL.into_iter().enumerate() {
+        let offset = vec2(0., 85. * i as f32);
+        let arrow = Shaft::new(tail + offset, head + offset, k);
+        assert!(arrow.touches(arrow.middle()));
+        assert!(!arrow.marks().is_empty());
+        d.arrows.push(arrow)
+    }
+    let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(d.arrows.len(), other.arrows.len());
+    for (a, b) in d.arrows.iter().zip(&other.arrows) {
+        assert_eq!((a.2, a.3), (b.2, b.3));
+        assert!(((a.1 - a.0) - (b.1 - b.0)).length() < 0.01)
+    }
+    assert_eq!(
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        d
+    );
+    roxmltree::Document::parse(&d.svg(false)).unwrap();
+}
+#[test]
+fn curve_editing() {
+    use crate::arrows::*;
+    let mut e = Editor {
+        arrow_kind: Kind::Pair,
+        ..Default::default()
+    };
+    let p = vec2(0., 0.);
+    let q = vec2(120., 0.);
+    let (d, _) = e.gesture(Arrow, p, q, true);
+    e.change(d);
+    let mid = e.doc.arrows[0].middle();
+    assert!(mid.y < 0.);
+    let target = vec2(60., 50.);
+    let (d, ids) = e.select_drag(mid, target, false);
+    e.selection = ids;
+    e.change(d);
+    let mut arrow = e.doc.arrows[0];
+    assert!((arrow.middle() - target).length() < 0.01);
+    let path = arrow.path();
+    assert!((path[path.len() / 2] - target).length() < 0.01);
+    arrow.reverse();
+    assert!((arrow.middle() - target).length() < 0.01);
+    assert_eq!(arrow.0, q);
+    e.copy();
+    e.paste();
+    assert_eq!(e.doc.arrows[0].3, e.doc.arrows[1].3);
+    e.transform(0., true);
+    assert_eq!(e.doc.arrows[0].3, -e.doc.arrows[1].3);
+    e.history(true);
+    assert_eq!(e.doc.arrows[0].3, e.doc.arrows[1].3);
+}
+#[test]
+fn reaction_arrow_filter() {
+    use crate::arrows::*;
+    let mut d = Doc::parse(include_str!("../examples/reaction.cdxml"), "cdxml").unwrap();
+    d.arrows[0].set_kind(Kind::Equilibrium);
+    d.arrows
+        .push(Shaft::new(Vec2::ZERO, vec2(50., 80.), Kind::Fishhook));
+    assert!(d.reaction().unwrap().equation().contains("<=>"));
+    d.arrows[0].set_kind(Kind::Resonance);
+    assert!(d.reaction().is_err());
+}
+#[test]
+fn arrow_sheet() {
+    let d = Doc::parse(include_str!("../examples/arrows.bond"), "bond").unwrap();
+    assert_eq!(d.arrows.len(), 9);
+    assert_eq!(d.notes.len(), 9);
+    let img = d.raster(false, 1, true).unwrap();
+    assert!(img.width() > 600);
+    if let Some(path) = std::env::var_os("BONDPAPER_ARROW_SHEET") {
+        img.save_png(path).unwrap()
+    }
 }

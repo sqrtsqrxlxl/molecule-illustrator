@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 pub struct Reaction {
     pub molecules: Vec<Doc>,
     pub left: usize,
+    pub equilibrium: bool,
     pub coefficients: Vec<i64>,
 }
 fn gcd(mut a: i64, mut b: i64) -> i64 {
@@ -75,9 +76,11 @@ fn solve(mut rows: Vec<Vec<i64>>, cols: usize) -> Result<Vec<i64>> {
 }
 impl Doc {
     pub fn reaction(&self) -> Result<Reaction> {
-        let &[(a, b)] = self.arrows.as_slice() else {
+        let arrows: Vec<_> = self.arrows.iter().filter(|a| a.2.reaction()).collect();
+        let [arrow] = arrows.as_slice() else {
             return Err("Draw exactly one reaction arrow".into());
         };
+        let (a, b) = (arrow.0, arrow.1);
         let v = b - a;
         if v.length() < 10. {
             return Err("Arrow too short".into());
@@ -129,6 +132,7 @@ impl Doc {
         let coefficients = solve(rows, n)?;
         Ok(Reaction {
             molecules: lhs,
+            equilibrium: arrow.2 == crate::arrows::Kind::Equilibrium,
             left,
             coefficients,
         })
@@ -139,7 +143,7 @@ impl Reaction {
         let mut out = String::new();
         for (i, (d, k)) in self.molecules.iter().zip(&self.coefficients).enumerate() {
             if i == self.left {
-                out += " -> "
+                out += if self.equilibrium { " <=> " } else { " -> " }
             } else if i > 0 {
                 out += " + "
             }

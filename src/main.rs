@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod analysis;
+mod arrows;
 mod cdx;
 mod editor;
 mod files;
@@ -590,6 +591,14 @@ impl Editor {
             });
             ui.add_space(4.);
         });
+        if self.tool == Arrow || !self.selection.arrows.is_empty() {
+            TopBottomPanel::top("arrows").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Arrow");
+                    self.arrow_options(ui);
+                });
+            });
+        }
         TopBottomPanel::bottom("info").show(ctx, |ui| {
             ui.add_space(3.);
             ui.horizontal(|ui| {

@@ -44,8 +44,9 @@ impl Selection {
             d.notes[i].0 = f(d.notes[i].0)
         }
         for &i in &self.arrows {
-            let (a, b) = d.arrows[i];
-            d.arrows[i] = (f(a), f(b))
+            let arrow = &mut d.arrows[i];
+            arrow.0 = f(arrow.0);
+            arrow.1 = f(arrow.1)
         }
     }
     fn toggle(&mut self, other: &Self) {
@@ -91,6 +92,11 @@ impl Editor {
             }
             center + Rot2::from_angle(angle) * v
         });
+        if flip {
+            for i in ids.arrows {
+                d.arrows[i].3 *= -1.
+            }
+        }
         self.change(d)
     }
     pub fn select_drag(&self, p: V, q: V, shift: bool) -> (Doc, Selection) {
@@ -110,7 +116,12 @@ impl Editor {
             Hit::Arr(i) => {
                 ids.arrows.push(i);
                 if !click && self.selection.len() <= 1 && !shift {
-                    let (a, b) = d.arrows[i];
+                    let arrow = d.arrows[i];
+                    let (a, b) = (arrow.0, arrow.1);
+                    if arrow.2.curved() && (p - arrow.middle()).length() < 9. {
+                        d.arrows[i].bend(q);
+                        return (d, ids);
+                    }
                     if (p - a).length() < 10. && (q - b).length() > 10. {
                         d.arrows[i].0 = q;
                         return (d, ids);
@@ -133,7 +144,8 @@ impl Editor {
                         ids.notes.push(i)
                     }
                 }
-                for (i, (a, b)) in d.arrows.iter().enumerate() {
+                for (i, arrow) in d.arrows.iter().enumerate() {
+                    let (a, b) = (arrow.0, arrow.1);
                     if r.contains(a.to_pos2()) && r.contains(b.to_pos2()) {
                         ids.arrows.push(i)
                     }

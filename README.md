@@ -68,3 +68,7 @@ Box-select atoms, captions and arrows together. Shift-click toggles individual o
 Select one or more atoms of the same element, then choose Isotope. Pick a mass number or restore natural abundance. Open [the labeled example](examples/isotopes.smi), choose Analyze, and expand Isotope distribution to view or copy the peak table.
 
 Exact mass uses the most abundant isotope of each unlabeled element and the assigned isotope for labeled atoms. The calculation uses neutral atomic masses without charge correction. The theoretical distribution includes implicit hydrogens, assumes independent natural abundances and groups peaks of the same nominal mass by weighted centroid. It supports up to 512 atoms. Display and copy omit peaks below 0.01% of the maximum. Data come from [NIST isotopic compositions](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=&ascii=ascii2&isotype=some). Binary isotope records use the [CDX property table](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm).
+
+### Arrows
+
+Choose Arrow or press A over blank space. Use the style list to choose a reaction or annotation arrow. Select an existing arrow to change its style, reverse it or flip a curve. Drag a curved arrow's midpoint to adjust the bend. See [all nine styles](examples/arrows.bond). Project files preserve these controls. CDXML arrow exchange is experimental and follows the [property reference](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm). External applications may interpret curvature and head settings differently.

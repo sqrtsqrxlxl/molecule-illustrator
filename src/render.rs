@@ -190,11 +190,8 @@ impl Doc {
                 }
             }
         }
-        for &(a, b) in &self.arrows {
-            let d = (b - a).normalized();
-            let q = b - d * 13.;
-            items.push(Line(a, b - d * 6.));
-            items.push(Head(b, q + d.rot90() * 5., q - d.rot90() * 5.))
+        for arrow in &self.arrows {
+            items.extend(arrow.marks())
         }
         for (p, s) in &self.notes {
             items.push(Text(

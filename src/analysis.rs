@@ -125,7 +125,7 @@ impl Editor {
         ui.add_space(8.);
         ui.heading("Structure analysis");
         ui.checkbox(&mut self.numbering, "Show atom numbers");
-        if !self.doc.arrows.is_empty() {
+        if self.doc.arrows.iter().any(|a| a.2.reaction()) {
             self.reaction_panel(ui)
         }
         let groups = self.doc.groups();

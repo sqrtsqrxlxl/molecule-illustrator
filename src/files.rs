@@ -41,7 +41,9 @@ impl Doc {
                     || !(-8..=8).contains(&a.q)
             })
             || d.notes.iter().any(|(p, _)| !valid(*p))
-            || d.arrows.iter().any(|(p, q)| !valid(*p) || !valid(*q))
+            || d.arrows
+                .iter()
+                .any(|a| !a.valid() || !valid(a.0) || !valid(a.1))
         {
             return Err("Unsupported atom, charge, size or coordinate".into());
         }
@@ -148,10 +150,11 @@ impl Doc {
                         .filter_map(|x| x.text())
                         .collect(),
                 )),
-                "arrow" => d.arrows.push((
+                "arrow" => d.arrows.push(crate::arrows::Shaft::from_xml(
+                    n,
                     point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
                     point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale,
-                )),
+                )?),
                 "graphic"
                     if n.attribute("SymbolType") == Some("Electron")
                         && n.children().any(|x| {
@@ -311,11 +314,12 @@ impl Doc {
             );
             next += 1
         }
-        for (p, q) in &self.arrows {
+        for arrow in &self.arrows {
+            let props = arrow.attributes(&pos);
             s += &format!(
-                r#"<arrow id="{next}" Tail3D="{} 0" Head3D="{} 0" ArrowheadHead="Full" ArrowheadType="Solid"/>"#,
-                pos(*p),
-                pos(*q)
+                r#"<arrow id="{next}" Tail3D="{} 0" Head3D="{} 0" {props}/>"#,
+                pos(arrow.0),
+                pos(arrow.1)
             );
             next += 1
         }
@@ -519,7 +523,7 @@ impl Doc {
             .atoms
             .iter()
             .map(|a| a.p)
-            .chain(self.arrows.iter().flat_map(|&(a, b)| [a, b]))
+            .chain(self.arrows.iter().flat_map(|a| a.path()))
             .chain(self.notes.iter().flat_map(|(p, t)| {
                 [
                     *p,
