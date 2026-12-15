@@ -22,6 +22,7 @@ impl Doc {
         let d: Self = match ext {
             "cdxml" => Self::xml(s)?,
             "mol" => Self::mol(s)?,
+            "sdf" => Self::sdf(s)?,
             "smi" => Self::from_smiles(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
@@ -242,6 +243,66 @@ impl Doc {
             next += 1
         }
         s + "</page></CDXML>"
+    }
+    fn sdf(s: &str) -> Result<Self> {
+        let mut docs = vec![];
+        let mut lines = vec![];
+        let mut total = 0;
+        for line in s.lines().chain(std::iter::once("$$$$")) {
+            if line.trim() != "$$$$" {
+                lines.push(line);
+                continue;
+            }
+            if lines.iter().all(|l| l.trim().is_empty()) {
+                lines.clear();
+                continue;
+            }
+            let d = Self::parse(&lines.join("\n"), "mol")
+                .map_err(|e| format!("SDF record {}: {e}", docs.len() + 1))?;
+            total += d.atoms.len();
+            if total > 5000 || docs.len() >= 256 {
+                return Err("SDF exceeds 256 records or 5000 atoms".into());
+            }
+            if d.atoms.is_empty() {
+                return Err("Empty SDF molecule".into());
+            }
+            docs.push(d);
+            lines.clear()
+        }
+        if docs.is_empty() {
+            return Err("No SDF records".into());
+        }
+        let columns = (docs.len() as f32).sqrt().ceil() as usize;
+        let mut out = Self::default();
+        let mut size = V::ZERO;
+        for d in &docs {
+            let (a, b) = d.bounds();
+            size = size.max(b - a + V::splat(110.))
+        }
+        for (i, d) in docs.into_iter().enumerate() {
+            let (a, b) = d.bounds();
+            let delta = vec2((i % columns) as f32, (i / columns) as f32) * size - (a + b) * 0.5;
+            let offset = out.atoms.len();
+            for mut atom in d.atoms {
+                atom.p += delta;
+                out.atoms.push(atom)
+            }
+            for Bond(a, b, k) in d.bonds {
+                out.bonds.push(Bond(a + offset, b + offset, k))
+            }
+        }
+        Ok(out)
+    }
+    pub fn to_sdf(&self) -> Result<String> {
+        if !self.arrows.is_empty() || !self.notes.is_empty() || self.atoms.is_empty() {
+            return Err("SDF requires structures without annotations".into());
+        }
+        let mut out = String::new();
+        for group in self.groups() {
+            out += &self.subset(&group).to_mol()?;
+            out += "$$$$\n"
+        }
+        Ok(out)
     }
     fn mol(s: &str) -> Result<Self> {
         let mut lines = s.lines().skip(3);

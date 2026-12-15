@@ -1,6 +1,6 @@
 use eframe::egui::{vec2, Vec2 as V};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+
 pub const L: f32 = 48.;
 pub const ELEMENTS: [(&str, usize, i32, f64); 17] = [
     ("H", 1, 1, 1.008),
@@ -210,49 +210,16 @@ impl Doc {
         target - v
     }
     pub fn summary(&self) -> (String, String) {
-        let mut counts = BTreeMap::new();
-        let mut mass = 0.;
-        let mut bad = false;
-        let mut charge = 0;
-        for (i, v) in self.valences().into_iter().enumerate() {
-            let a = &self.atoms[i];
-            if a.e == "*" {
-                return ("Attachment point".into(), "Mass unavailable".into());
-            }
-            let h = self.hydrogens(i, v);
-            bad |= h < 0;
-            charge += a.q;
-            *counts.entry(a.e.as_str()).or_insert(0) += 1;
-            *counts.entry("H").or_insert(0) += h.max(0);
-            mass += ELEMENTS[element(&a.e).unwrap()].3 + h.max(0) as f64 * 1.008
-        }
-        let mut f = String::new();
-        let mut keys: Vec<_> = counts.keys().copied().collect();
-        if counts.contains_key("C") {
-            keys.sort_by_key(|&s| match s {
-                "C" => 0,
-                "H" => 1,
-                _ => 2,
-            })
-        }
-        for s in keys {
-            let n = counts[s];
-            if n > 0 {
-                f += s;
-                if n > 1 {
-                    f += &n.to_string()
-                }
-            }
-        }
-        if charge != 0 {
-            f += &format!(" ({charge:+})")
+        let a = self.analyze();
+        if a.counts.contains_key("*") {
+            return ("Attachment point".into(), "Mass unavailable".into());
         }
         (
-            f,
-            if bad {
-                "Check valence".into()
+            a.formula(),
+            if a.warnings.is_empty() {
+                format!("{:.3} g/mol", a.mass)
             } else {
-                format!("{mass:.3} g/mol")
+                "Check valence".into()
             },
         )
     }

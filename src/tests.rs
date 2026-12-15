@@ -219,3 +219,26 @@ fn hover_shortcuts() {
         assert_eq!(Doc::parse(&app.doc.cdxml(), "cdxml").unwrap().bonds[0].2, k);
     }
 }
+#[test]
+fn component_analysis() {
+    let doc = Doc::from_smiles("CC(=O)Oc1ccccc1C(=O)O.O").unwrap();
+    let groups = doc.groups();
+    assert_eq!(groups.len(), 2);
+    let a = doc.subset(&groups[0]).analyze();
+    assert_eq!(a.formula(), "C9H8O4");
+    assert!((a.mass - 180.159).abs() < 0.001);
+    assert!((a.percentages().iter().map(|e| e.1).sum::<f64>() - 100.).abs() < 0.0001);
+    let sdf = doc.to_sdf().unwrap();
+    let d = Doc::parse(&sdf, "sdf").unwrap();
+    assert_eq!(d.groups().len(), 2);
+    assert_eq!(doc.summary(), d.summary())
+}
+#[test]
+#[ignore = "Requires local ChemScript examples"]
+fn installed_sdf() {
+    let dir = PathBuf::from(std::env::var("CHEMDRAW_NICKNAMES").unwrap())
+        .join("../../../ChemScript/Examples/Demo");
+    let s = fs::read_to_string(dir.join("input.sdf")).unwrap();
+    let d = Doc::parse(&s, "sdf").unwrap();
+    assert!(d.groups().len() >= 30);
+}

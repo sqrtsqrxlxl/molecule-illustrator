@@ -81,6 +81,8 @@ pub struct Editor {
     pub zoom: f32,
     pub pan: V,
     pub fit: bool,
+    pub analysis_open: bool,
+    pub numbering: bool,
     pub grid: bool,
     pub colors: bool,
     pub snap: bool,
@@ -106,6 +108,8 @@ impl Default for Editor {
             zoom: 1.,
             pan: V::ZERO,
             fit: false,
+            analysis_open: false,
+            numbering: false,
             grid: true,
             colors: true,
             snap: true,
@@ -526,6 +530,17 @@ impl Editor {
         if response.hovered() {
             if let Some(i) = d.near(q, 12.) {
                 painter.circle_stroke(o + d.atoms[i].p * z, 12. * z, Stroke::new(1.4, BLUE));
+            }
+        }
+        if self.numbering {
+            for (i, a) in d.atoms.iter().enumerate() {
+                painter.text(
+                    o + (a.p + vec2(-10., -15.)) * z,
+                    Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    FontId::proportional((10. * z).max(8.)),
+                    BLUE,
+                );
             }
         }
         for m in d.marks(self.colors) {

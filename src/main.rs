@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod analysis;
 mod cdx;
 mod editor;
 mod files;
@@ -15,7 +16,7 @@ use std::{fs, path::PathBuf};
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 800.])
+            .with_inner_size([1220., 745.])
             .with_min_inner_size([980., 680.]),
         ..Default::default()
     };
@@ -60,7 +61,9 @@ impl Editor {
             doc: d,
             fit: true,
             path: (ext == "bond").then_some(path),
-            status: if ext == "bond" {
+            status: if ext == "sdf" {
+                "2D only • SDF metadata omitted".into()
+            } else if ext == "bond" {
                 "Opened project".into()
             } else {
                 "Imported geometry • Check labels and valences".into()
@@ -76,6 +79,7 @@ impl Editor {
             match ext {
                 "svg" => self.doc.svg(self.colors),
                 "mol" => self.doc.to_mol()?,
+                "sdf" => self.doc.to_sdf()?,
                 "smi" => self.doc.smiles()?,
                 "cdxml" => self.doc.cdxml(),
                 _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
@@ -142,7 +146,10 @@ impl Editor {
             "New" => *self = Self::default(),
             "Open" => {
                 if let Some(p) = FileDialog::new()
-                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml", "cdx", "smi"])
+                    .add_filter(
+                        "Chemical drawing",
+                        &["bond", "mol", "cdxml", "cdx", "smi", "sdf"],
+                    )
                     .pick_file()
                 {
                     if let Err(e) = self.load(p) {
@@ -334,6 +341,15 @@ impl Editor {
                                     m.draw(p, o, 0.69, active)
                                 }
                             }
+                            Arrow => {
+                                p.arrow(o - vec2(15., 0.), vec2(30., 0.), Stroke::new(1.6, color));
+                            }
+                            Pan => {
+                                for v in [vec2(12., 0.), vec2(0., 11.)] {
+                                    p.arrow(o, v, Stroke::new(1.5, color));
+                                    p.arrow(o, -v, Stroke::new(1.5, color));
+                                }
+                            }
                             Chain => {
                                 p.add(Shape::line(
                                     vec![
@@ -353,8 +369,7 @@ impl Editor {
                                         Select => "↖",
                                         Erase => "×",
                                         Text => "T",
-                                        Pan => "✥",
-                                        Arrow => "⟶",
+
                                         Charge(1) => "+",
                                         _ => "−",
                                     },
@@ -414,12 +429,13 @@ impl eframe::App for Editor {
                 if ui.button("Save").clicked() {
                     self.save("bond", false);
                 }
-                ui.menu_button("Export ▾", |ui| {
+                ui.menu_button("Export", |ui| {
                     for (label, ext) in [
                         ("Save project as…", "bond"),
                         ("ChemDraw XML", "cdxml"),
                         ("ChemDraw binary", "cdx"),
                         ("MDL Molfile", "mol"),
+                        ("SDF by molecule", "sdf"),
                         ("SMILES", "smi"),
                         ("SVG drawing", "svg"),
                     ] {
@@ -442,7 +458,7 @@ impl eframe::App for Editor {
                 {
                     self.history(false)
                 }
-                ui.menu_button("Edit ▾", |ui| {
+                ui.menu_button("Edit", |ui| {
                     if ui.button("Clean up structure").clicked() {
                         let mut d = self.doc.clone();
                         match d.cleanup(&self.selected) {
@@ -499,6 +515,7 @@ impl eframe::App for Editor {
                     if ui.button("−").clicked() {
                         self.zoom = (self.zoom / 1.2).max(0.1)
                     }
+                    ui.toggle_value(&mut self.analysis_open, "Analyze");
                     ui.checkbox(&mut self.grid, "Grid");
                     ui.checkbox(&mut self.snap, "Snap");
                     ui.checkbox(&mut self.colors, "Color");
@@ -552,6 +569,14 @@ impl eframe::App for Editor {
             ui.add_space(3.);
         });
         SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Pan\nRight click   Erase\nEsc   Select\nHome   Fit drawing");});});
+        if self.analysis_open {
+            SidePanel::right("analysis")
+                .default_width(225.)
+                .width_range(195.0..=330.)
+                .show(ctx, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| self.inspect(ui));
+                });
+        }
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));

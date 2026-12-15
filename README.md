@@ -39,3 +39,9 @@ Optional local integration tests use an existing ChemDraw installation and its a
 $env:CHEMDRAW_NICKNAMES = 'C:\ProgramData\RevvitySignalsSoftware\ChemDrawApplications\ChemDraw\ChemDraw Items\Nicknames'
 cargo test --release --locked -- --include-ignored
 ```
+
+### Analysis and collections
+
+Analyze lists disconnected molecules. Choose one to see inferred formula, approximate molar mass, formal charge and mass percentages. Enable atom numbers to match warnings to the drawing. The bottom strip summarizes everything on the canvas.
+
+SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, names, 3D coordinates and original record boundaries are omitted. SDF export writes each connected component as a separate record, so a salt can split across records.
