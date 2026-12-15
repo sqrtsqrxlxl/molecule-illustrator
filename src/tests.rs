@@ -849,12 +849,12 @@ fn resize_and_transform_shapes() {
         e.change(d);
         e.select_all();
         e.transform(0.4, true);
-        let f = e.doc.figures[0];
+        let f = e.doc.figures[0].clone();
         let p = f.corners()[0];
         let q = p + vec2(18., -14.);
         let (d, ids) = e.select_drag(p, q, false);
         assert_eq!(ids.figures, [0]);
-        let g = d.figures[0];
+        let g = d.figures[0].clone();
         assert!(g.valid());
         assert!((g.corners()[0] - q).length() < 0.001);
         assert!((g.corners()[2] - f.corners()[2]).length() < 0.001);
@@ -863,7 +863,7 @@ fn resize_and_transform_shapes() {
         e.paste();
         assert_eq!(e.doc.figures.len(), 2);
         e.delete();
-        assert_eq!(e.doc.figures, [g]);
+        assert_eq!(e.doc.figures.as_slice(), std::slice::from_ref(&g));
         e.history(true);
         assert_eq!(e.doc.figures.len(), 2);
         let edge = g.paths()[0][0];
@@ -952,7 +952,7 @@ fn shape_and_lasso_pointer_frames() {
         &[pos2(350., 250.), pos2(390., 260.), pos2(450., 300.)],
         Modifiers::SHIFT,
     );
-    let f = e.doc.figures[0];
+    let f = &e.doc.figures[0];
     assert_eq!(f.x.length(), f.y.length());
     e.tool = Lasso;
     let path = [
@@ -968,6 +968,30 @@ fn shape_and_lasso_pointer_frames() {
     assert_eq!(e.selection.len(), 0);
     e.history(true);
     assert!(e.doc.figures.is_empty());
+    e.tool = Figure(figures::FigureKind::Polygon);
+    e.sides = 4;
+    e.pen.filled = true;
+    drag(
+        &mut e,
+        &[pos2(300., 200.), pos2(500., 400.)],
+        Modifiers::NONE,
+    );
+    e.select_all();
+    e.edit_points = true;
+    drag(
+        &mut e,
+        &[pos2(400., 200.), pos2(390., 310.)],
+        Modifiers::NONE,
+    );
+    let polygon = &mut e.doc.figures[0];
+    assert!((polygon.world_vertices()[0] - vec2(-10., 10.)).length() < 0.1);
+    polygon.regularize(5);
+    let edges: Vec<_> = polygon.paths()[0]
+        .windows(2)
+        .map(|w| (w[0] - w[1]).length())
+        .collect();
+    assert_eq!(edges.len(), 5);
+    assert!(edges.iter().all(|x| (x - edges[0]).abs() < 0.001));
 }
 
 #[test]
@@ -1470,4 +1494,120 @@ fn numbered_example() {
     if let Ok(path) = std::env::var("BONDPAPER_NUMBER_SHEET") {
         d.raster(false, 2, true).unwrap().save_png(path).unwrap()
     }
+}
+
+#[test]
+fn illustrated_fills() {
+    let d = Doc::parse(include_str!("../examples/fills.bond"), "bond").unwrap();
+    assert_eq!(
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        d
+    );
+    let svg = d.svg(false);
+    assert_eq!(svg.matches("fill-opacity=").count(), 13);
+    assert_eq!(svg.matches(r##"fill="#f79268""##).count(), 4);
+    assert!(svg.contains(r#"stroke="none""#));
+    assert!(d.pdf(false).unwrap().starts_with(b"%PDF"));
+    let img = d.raster(false, 2, true).unwrap();
+    if let Ok(path) = std::env::var("BONDPAPER_FILL_SHEET") {
+        img.save_png(path).unwrap()
+    }
+    for figure in &d.figures {
+        for line in figure.paths() {
+            let mut points = line.iter().map(|v| v.to_pos2()).collect::<Vec<_>>();
+            *points.last_mut().unwrap() = points[0];
+            let mesh = figures::fill_mesh(&points, Color32::BLUE);
+            let area = |a: Vec2, b: Vec2| (a.x * b.y - a.y * b.x) * 0.5;
+            let polygon = points
+                .windows(2)
+                .map(|p| area(p[0].to_vec2(), p[1].to_vec2()))
+                .sum::<f32>()
+                .abs();
+            let triangles = mesh
+                .indices
+                .chunks_exact(3)
+                .map(|tri| {
+                    let p = |i: usize| mesh.vertices[tri[i] as usize].pos;
+                    area(p(1) - p(0), p(2) - p(0)).abs()
+                })
+                .sum::<f32>();
+            assert!(
+                (triangles - polygon).abs() < 0.15,
+                "{triangles} vs {polygon}"
+            )
+        }
+    }
+}
+#[test]
+fn polygon_vertex_gestures() {
+    let mut e = Editor {
+        edit_points: true,
+        sides: 5,
+        ..Default::default()
+    };
+    let (d, _) = e.gesture(
+        Figure(figures::FigureKind::Polygon),
+        vec2(-60., -60.),
+        vec2(60., 60.),
+        false,
+    );
+    e.change(d);
+    e.select_all();
+    e.transform(0.57, true);
+    let original = e.doc.figures[0].world_vertices();
+    assert_eq!(original.len(), 5);
+    let p = (original[0] + original[1]) * 0.5;
+    let (d, _) = e.select_drag(p, p, false);
+    assert_eq!(d.figures[0].vertices.len(), 6);
+    e.change(d);
+    let (d, _) = e.select_drag(p, Vec2::ZERO, false);
+    assert!(d.figures[0].world_vertices()[1].length() < 0.001);
+    e.change(d);
+    let (d, _) = e.select_drag(Vec2::ZERO, Vec2::ZERO, true);
+    for (a, b) in d.figures[0].world_vertices().iter().zip(original) {
+        assert!((*a - b).length() < 0.001)
+    }
+    e.change(d);
+    e.history(true);
+    assert_eq!(e.doc.figures[0].vertices.len(), 6);
+    let mut invalid = e.doc;
+    invalid.figures[0].vertices = vec![vec2(-1., -1.), vec2(1., 1.), vec2(1., -1.), vec2(-1., 1.)];
+    assert!(invalid.validate().is_err());
+}
+#[test]
+fn fills_and_order() {
+    use figures::{Figure as Graphic, FigureKind::*, Pen};
+    let mut e = Editor::default();
+    for rgb in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
+        e.doc.figures.push(Graphic::new(
+            Rectangle,
+            vec2(-40., -40.),
+            vec2(40., 40.),
+            Pen {
+                fill: rgb,
+                filled: true,
+                opacity: 100,
+                ..Default::default()
+            },
+        ));
+    }
+    let pixel = |d: &Doc| d.raster(false, 1, true).unwrap().pixel(100, 100).unwrap();
+    assert_eq!(pixel(&e.doc).blue(), 255);
+    e.selection.figures = vec![0, 1];
+    e.stack_figures(true);
+    assert_eq!(e.selection.figures, [1, 2]);
+    assert_eq!(pixel(&e.doc).green(), 255);
+    assert!(matches!(
+        editor::hit(&e.doc, Vec2::ZERO),
+        editor::Hit::Graphic(2)
+    ));
+    e.stack_figures(false);
+    assert_eq!(pixel(&e.doc).blue(), 255);
+    e.doc.add(vec2(-20., 0.), "C");
+    e.doc.add(vec2(20., 0.), "C");
+    e.doc.link(0, 1, 1);
+    assert!(pixel(&e.doc).blue() < 110);
+    let legacy = Doc::parse(include_str!("../examples/illustrations.bond"), "bond").unwrap();
+    assert!(!legacy.svg(false).contains("fill-opacity"));
+    assert!(!legacy.figures[1].touches(legacy.figures[1].center))
 }

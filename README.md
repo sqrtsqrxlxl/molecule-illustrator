@@ -87,6 +87,10 @@ See [the caption example](examples/captions.bond). Editable captions are stored 
 
 Choose **Shapes** beside Lasso, then select the shape in the Illustration toolbar. The [illustration gallery](examples/illustrations.bond) includes lines, plain and rounded rectangles, ellipses, three bracket styles and three orbital diagrams. Drag to size a shape or click to place one at the default size. Hold Shift for equal sides or 45° line increments. Each object stores a pen color, width and dash setting.
 
+In **Polygon**, set 3–64 sides. Click to place a regular polygon or drag to stretch it. With one polygon selected, enable **Edit points** to drag vertices, click an edge to insert a point or Shift-click a point to remove it. Edits that cross edges are ignored. **Regularize** restores equal sides and angles.
+
+Choose **Fill** for closed shapes. Adjust color, opacity and outline, or enable **Two phases** for alternating orbital colors. See [examples/fills.bond](examples/fills.bond). Click inside a filled shape to select it. **To front** and **To back** change the order among illustrations. Molecular structures, arrows and captions remain above this layer.
+
 Click an outline with **Select**. Drag it to move, or drag a blue corner to resize a single shape. Use **Edit → Enclose selection** to frame a molecule or group of objects. The frame joins the selection so you can move everything together. It remains a separate object after deselection.
 
 Press **L** to activate Lasso and draw from empty space around the objects you want. Hold Shift to toggle membership. Captions use their anchor, arrows use both endpoints and shapes require their outlines inside the selection. Press Esc to return to rectangular selection.

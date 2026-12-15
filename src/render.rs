@@ -41,6 +41,21 @@ impl Mark {
                     },
                 );
                 let points: Vec<_> = path.iter().copied().map(at).collect();
+                if pen.filled {
+                    let [r, g, b] = pen.fill;
+                    let color = Color32::from_rgba_unmultiplied(
+                        r,
+                        g,
+                        b,
+                        (pen.opacity as f32 * 2.55).round() as u8,
+                    );
+                    let mut closed = points.clone();
+                    *closed.last_mut().unwrap() = points[0];
+                    p.add(Shape::mesh(crate::figures::fill_mesh(&closed, color)));
+                }
+                if !pen.outline {
+                    return;
+                }
                 if pen.dashed {
                     p.extend(Shape::dashed_line(&points, stroke, 7. * z, 4. * z))
                 } else {
@@ -75,7 +90,7 @@ impl Mark {
 impl Doc {
     pub fn base_marks(&self, colored: bool) -> Vec<Mark> {
         use Mark::*;
-        let mut items = vec![];
+        let mut items: Vec<_> = self.figures.iter().flat_map(|f| f.marks()).collect();
         let vals = self.valences();
         let style = self.style;
         let visible = |i: usize| {
@@ -285,9 +300,6 @@ impl Doc {
                 }
             }
         }
-        for f in &self.figures {
-            items.extend(f.marks())
-        }
         for arrow in &self.arrows {
             items.extend(arrow.marks())
         }
@@ -351,8 +363,22 @@ impl Doc {
                     } else {
                         ""
                     };
+                    let fill = if pen.filled {
+                        let [r, g, b] = pen.fill;
+                        format!(
+                            r##"fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{}""##,
+                            pen.opacity as f32 / 100.
+                        )
+                    } else {
+                        r#"fill="none""#.into()
+                    };
+                    let stroke = if pen.outline {
+                        format!("#{r:02x}{g:02x}{b:02x}")
+                    } else {
+                        "none".into()
+                    };
                     format!(
-                        r##"<polyline points="{points}" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
+                        r##"<polyline points="{points}" {fill} stroke="{stroke}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
                         pen.width
                     )
                 }

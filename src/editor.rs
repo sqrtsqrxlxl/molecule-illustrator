@@ -99,6 +99,8 @@ pub struct Editor {
     pub arrow_kind: crate::arrows::Kind,
     pub selection: Selection,
     pub pen: crate::figures::Pen,
+    pub sides: usize,
+    pub edit_points: bool,
     pub lasso: Vec<V>,
     pub zoom: f32,
     pub pan: V,
@@ -136,6 +138,8 @@ impl Default for Editor {
             arrow_kind: Default::default(),
             selection: Default::default(),
             pen: Default::default(),
+            sides: 6,
+            edit_points: false,
             lasso: vec![],
             zoom: 1.,
             pan: V::ZERO,
@@ -210,7 +214,7 @@ impl Editor {
         }
         for f in &mut self.clip.figures {
             f.center += delta;
-            d.figures.push(*f)
+            d.figures.push(f.clone())
         }
         for arrow in &mut self.clip.arrows {
             arrow.0 += delta;
@@ -241,17 +245,20 @@ impl Editor {
                 let end = if click {
                     p + vec2(
                         96.,
-                        if k == crate::figures::FigureKind::Line {
-                            0.
-                        } else {
-                            64.
+                        match k {
+                            crate::figures::FigureKind::Line => 0.,
+                            crate::figures::FigureKind::Polygon => 96.,
+                            _ => 64.,
                         },
                     )
                 } else {
                     q
                 };
-                d.figures
-                    .push(crate::figures::Figure::new(k, p, end, self.pen));
+                let mut figure = crate::figures::Figure::new(k, p, end, self.pen);
+                if k == crate::figures::FigureKind::Polygon {
+                    figure.vertices = crate::figures::regular(self.sides)
+                }
+                d.figures.push(figure);
             }
             Select | Lasso => return self.select_drag(p, q, false),
             Erase => match h {
@@ -579,9 +586,21 @@ impl Editor {
             preview = Some(self.gesture(self.tool, q, q, false).0)
         }
         let d = preview.as_ref().unwrap_or(&self.doc);
+        let marks = d.marks(self.colors);
+        for m in &marks {
+            if matches!(m, Mark::Path(..)) {
+                m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
+            }
+        }
         for &i in &self.selection.figures {
             if let Some(f) = d.figures.get(i) {
-                crate::figures::preview_handles(f, &painter, o, z)
+                if self.edit_points && self.selection.len() == 1 && !f.vertices.is_empty() {
+                    for v in f.world_vertices() {
+                        painter.circle_filled(o + v * z, 4., BLUE);
+                    }
+                } else {
+                    crate::figures::preview_handles(f, &painter, o, z)
+                }
             }
         }
         for &i in &self.selection.notes {
@@ -631,8 +650,10 @@ impl Editor {
                 );
             }
         }
-        for m in d.marks(self.colors) {
-            m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
+        for m in marks {
+            if !matches!(m, Mark::Path(..)) {
+                m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
+            }
         }
         if self.doc.atoms.is_empty()
             && self.doc.notes.is_empty()

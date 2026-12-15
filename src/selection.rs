@@ -80,7 +80,7 @@ impl Selection {
     pub fn crop(&self, d: &Doc) -> Doc {
         let mut out = d.subset(&self.atoms);
         out.style = d.style;
-        out.figures = self.figures.iter().map(|&i| d.figures[i]).collect();
+        out.figures = self.figures.iter().map(|&i| d.figures[i].clone()).collect();
         out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
         out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
         out
@@ -174,16 +174,25 @@ impl Editor {
         let mut ids = Selection::default();
         let delta = q - p;
         let click = delta.length() < 5.;
+        if self.edit_points && self.selection.len() == 1 {
+            if let Some(&i) = self.selection.figures.first() {
+                if d.figures[i].edit_vertex(p, q, shift, self.zoom) {
+                    return (d, self.selection.clone());
+                }
+            }
+        }
         if !shift && !click && self.selection.len() == 1 {
             if let Some(&i) = self.selection.figures.first() {
                 let figure = &mut d.figures[i];
-                if let Some(j) = figure
-                    .corners()
-                    .iter()
-                    .position(|&c| (c - p).length() * self.zoom <= 8.)
-                {
-                    figure.resize(j, q);
-                    return (d, self.selection.clone());
+                if !self.edit_points || figure.vertices.is_empty() {
+                    if let Some(j) = figure
+                        .corners()
+                        .iter()
+                        .position(|&c| (c - p).length() * self.zoom <= 8.)
+                    {
+                        figure.resize(j, q);
+                        return (d, self.selection.clone());
+                    }
                 }
             }
         }
