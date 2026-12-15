@@ -496,7 +496,7 @@ fn curve_editing() {
     let (d, ids) = e.select_drag(mid, target, false);
     e.selection = ids;
     e.change(d);
-    let mut arrow = e.doc.arrows[0];
+    let mut arrow = e.doc.arrows[0].clone();
     assert!((arrow.middle() - target).length() < 0.01);
     let path = arrow.path();
     assert!((path[path.len() / 2] - target).length() < 0.01);
@@ -695,4 +695,118 @@ fn mapped_bond_and_charge_changes() {
         .unwrap()
         .map_changes(0)
         .is_err());
+}
+
+fn linked_doc() -> Doc {
+    Doc::parse(include_str!("../examples/linked.bond"), "bond").unwrap()
+}
+#[test]
+fn limiting_reagent_and_yield() {
+    use crate::amounts::Unit;
+    let mut d = linked_doc();
+    let r = d.step(0).unwrap();
+    let b = d.batch(0).unwrap();
+    assert_eq!(b.limiting, [0]);
+    assert!((b.excess(&r, 1) - 2.).abs() < 1e-9);
+    assert_eq!(b.extent, 4.);
+    assert_eq!(r.amounts(2, b.extent, b.yield_percent).0, 3.2);
+    let b = d.batch(1).unwrap();
+    assert_eq!(b.sources, [Some(0)]);
+    assert_eq!(b.supplied, [3.2]);
+    assert_eq!(b.extent, 1.6);
+    assert!(b
+        .table(&d.step(1).unwrap())
+        .contains("1.60000000\t1.20000000"));
+    let water = &mut d.arrows[0].4.inputs[1];
+    water.unit = Unit::Solution;
+    water.value = 8.;
+    water.molarity = 0.5;
+    assert_eq!(d.batch(0).unwrap().limiting, [0, 1]);
+    d.arrows[0].4.inputs[1].purity = 50.;
+    assert_eq!(d.batch(0).unwrap().limiting, [1]);
+    assert_eq!(d.batch(1).unwrap().extent, 0.8);
+    d.arrows[0].4.yield_percent = 0.;
+    assert_eq!(d.batch(1).unwrap().extent, 0.);
+}
+#[test]
+fn links_follow_components_and_survive_edits() {
+    let mut d = linked_doc();
+    d.arrows.swap(0, 1);
+    assert_eq!(d.batch(0).unwrap().sources, [Some(1)]);
+    assert_eq!(d.batch(0).unwrap().extent, 1.6);
+    d.arrows[1].4.inputs.clear();
+    d.arrows[1].4.extent = 10.;
+    assert_eq!(d.batch(0).unwrap().extent, 4.);
+    let mut e = Editor {
+        doc: d.clone(),
+        ..Default::default()
+    };
+    e.select_all();
+    e.copy();
+    e.paste();
+    e.nudge(vec2(-32., 280.));
+    e.doc.arrows[3].4.extent = 2.;
+    assert_eq!(e.doc.batch(2).unwrap().sources, [Some(3)]);
+    assert_eq!(e.doc.batch(2).unwrap().extent, 0.8);
+    assert_eq!(e.doc.batch(0).unwrap().extent, 4.);
+    let copy = Doc::parse(&serde_json::to_string(&e.doc).unwrap(), "bond").unwrap();
+    assert_eq!(copy.batch(2).unwrap().extent, 0.8);
+    d.arrows.remove(1);
+    // Removing the upstream step must not silently switch a link to a fixed input.
+    assert!(d.batch(0).is_err());
+}
+#[test]
+fn batch_project_guards() {
+    let mut d = linked_doc();
+    d.arrows[0].4.inputs.swap(0, 1);
+    assert!(d.batch(1).is_err());
+    d.arrows[0].4.inputs[0].purity = 101.;
+    assert!(d.validate().is_err());
+    let mut d = linked_doc();
+    d.arrows[0].4.inputs[0].molarity = 0.;
+    assert!(d.validate().is_err());
+    let mut d = linked_doc();
+    d.arrows[0].reverse();
+    assert!(d.arrows[0].4.inputs.is_empty());
+    assert!(d.batch(1).is_err());
+}
+#[test]
+fn linked_three_steps() {
+    let mut d = Doc::default();
+    for x in [0., 200., 400., 600.] {
+        d.add(vec2(x, 0.), "O");
+    }
+    for x in [70., 270., 470.] {
+        d.arrows.push((vec2(x, 0.), vec2(x + 60., 0.)).into())
+    }
+    d.arrows[0].4.extent = 8.;
+    for i in 0..3 {
+        d.arrows[i].4.yield_percent = 50.;
+        if i > 0 {
+            let mut v = d.step(i).unwrap().default_inputs(1.);
+            v[0].unit = crate::amounts::Unit::Linked;
+            d.arrows[i].4.inputs = v;
+        }
+    }
+    assert_eq!(d.batch(2).unwrap().supplied, [2.]);
+    d.arrows[0].4.extent = 6.;
+    assert_eq!(d.batch(2).unwrap().supplied, [1.5]);
+}
+
+#[test]
+fn pathway_export_and_basis_toggle() {
+    let mut d = linked_doc();
+    let t = d.pathway_table().unwrap();
+    assert_eq!(t.lines().count(), 7);
+    assert!(t.lines().all(|s| s.split('\t').count() == 12));
+    assert!(t.contains("Limiting\tC2H6O\t2\t1\t3.20000000"));
+    d.arrows[0].4.use_basis = true;
+    let copy = Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap();
+    assert_eq!(copy.batch(1).unwrap().extent, 0.4);
+    assert!(copy
+        .pathway_table()
+        .unwrap()
+        .contains("Balanced input\tC2H4"));
+    d.arrows[0].4.use_basis = false;
+    assert_eq!(d.pathway_table().unwrap(), t);
 }

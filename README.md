@@ -77,7 +77,15 @@ Choose Arrow or press A over blank space. Use the style list to choose a reactio
 
 Open [the two-step example](examples/steps.bond) and choose Analyze. Pick a step or select a reaction arrow on the drawing. The panel uses forward, equilibrium and dashed arrows in drawing order. Arrange parallel steps end to end with intermediates between arrows. Rows are separated by their centerlines. Nonparallel steps, overlapping shafts or ambiguous molecule placement can prevent analysis.
 
-Choose an input species and enter its amount in mmol or mg. The yield slider scales all predicted product amounts. Copy table provides tab-separated values. Each arrow retains its settings in .bond projects and undo history. Amounts are independent between steps. The editor does not infer limiting reagents or carry intermediate yields into later steps.
+Choose an input species and enter its amount in mmol or mg. The yield slider scales all predicted product amounts. Copy table provides tab-separated values. Each arrow retains its settings in .bond projects and undo history. By default, each step scales independently from one reactant.
+
+### Limiting reagents and linked yields
+
+Open [the linked example](examples/linked.bond) and choose **Analyze**. Step 1 has 4 mmol available after purity correction and 6 mmol of the second reactant. The first reactant limits the balanced amount to 4 mmol. At 80% yield, step 2 receives 3.2 mmol. Its 2-to-1 ratio and 75% yield give 1.2 mmol of each product.
+
+Enable **Individual reactant amounts** for a step to enter mmol, mg, or mL with concentration in mol/L. Purity scales the available amount in all three cases. The smallest available amount divided by its coefficient sets the reaction extent. Ties are marked together. Excess assumes full conversion of the limiting reactant. The yield slider scales all products equally. These are estimates from the entered balance and assumptions.
+
+Choose **From step** in a reactant's unit list to use the entire estimated output of a shared intermediate. Draw that molecule once between two arrows. The link follows the drawing, even when steps are created out of order. Splitting a product across branches is unsupported. Use **Copy all step amounts** for a tab-separated table. Switching back to a single basis keeps individual entries in the project. Reversing an arrow clears its individual entries. After editing a structure, check the formula and reactant order and reset entries as needed. Equal-formula isomers cannot be distinguished by the input validation.
 
 ### Atom maps and reaction exchange
 

@@ -191,7 +191,7 @@ impl Editor {
         for arrow in &mut self.clip.arrows {
             arrow.0 += delta;
             arrow.1 += delta;
-            d.arrows.push(*arrow)
+            d.arrows.push(arrow.clone())
         }
         self.selection = Default::default();
         self.selection.atoms = (offset..d.atoms.len()).collect();

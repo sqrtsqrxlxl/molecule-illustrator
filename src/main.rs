@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod amounts;
 mod analysis;
 mod arrows;
 mod cdx;
@@ -633,7 +634,7 @@ impl Editor {
         SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Pan\nRight click   Erase\nEsc   Select\nHome   Fit drawing");});});
         if self.analysis_open {
             SidePanel::right("analysis")
-                .default_width(225.)
+                .default_width(270.)
                 .width_range(195.0..=330.)
                 .show(ctx, |ui| {
                     ScrollArea::vertical().show(ui, |ui| self.inspect(ui));

@@ -24,7 +24,7 @@ impl Selection {
         let mut out = d.subset(&self.atoms);
         out.style = d.style;
         out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
-        out.arrows = self.arrows.iter().map(|&i| d.arrows[i]).collect();
+        out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
         out
     }
     pub fn delete(&self, d: &mut Doc) {
@@ -116,7 +116,7 @@ impl Editor {
             Hit::Arr(i) => {
                 ids.arrows.push(i);
                 if !click && self.selection.len() <= 1 && !shift {
-                    let arrow = d.arrows[i];
+                    let arrow = &d.arrows[i];
                     let (a, b) = (arrow.0, arrow.1);
                     if arrow.2.curved() && (p - arrow.middle()).length() < 9. {
                         d.arrows[i].bend(q);

@@ -4,6 +4,7 @@ use eframe::egui::*;
 use std::collections::BTreeSet;
 pub struct Reaction {
     pub molecules: Vec<Doc>,
+    pub groups: Vec<Vec<usize>>,
     pub left: usize,
     pub equilibrium: bool,
     pub coefficients: Vec<i64>,
@@ -187,6 +188,7 @@ impl Doc {
         let coefficients = solve(rows, n)?;
         Ok(Reaction {
             molecules: lhs,
+            groups,
             equilibrium: arrow.2 == crate::arrows::Kind::Equilibrium,
             left,
             coefficients,
@@ -219,7 +221,7 @@ impl Reaction {
         };
         amount / (factor * self.coefficients[i] as f64)
     }
-    fn amounts(&self, i: usize, scale: f64, yield_percent: f64) -> (f64, f64) {
+    pub fn amounts(&self, i: usize, scale: f64, yield_percent: f64) -> (f64, f64) {
         let amount = self.coefficients[i] as f64
             * scale
             * if i >= self.left {
@@ -287,6 +289,12 @@ impl Editor {
                     }
                 });
         }
+        if steps.len() > 1 && ui.button("Copy all step amounts").clicked() {
+            match self.doc.pathway_table() {
+                Ok(text) => ui.ctx().copy_text(text),
+                Err(e) => self.error = Some(e),
+            }
+        }
         self.map_report(ui);
         let result = if steps.len() == 1 {
             self.doc.reaction()
@@ -301,72 +309,96 @@ impl Editor {
                 let equation = r.equation();
                 ui.label(&equation);
                 let id = steps[self.reaction_step];
-                let mut params = self.doc.arrows[id].4;
+                let mut params = self.doc.arrows[id].4.clone();
                 params.basis = params.basis.min(r.left - 1);
-                let before = params;
-                let label = |i: usize| format!("{}  {}", i + 1, r.molecules[i].analyze().formula());
-                ui.small("Reactant basis");
-                ComboBox::from_id_salt("basis")
-                    .selected_text(label(params.basis))
-                    .show_ui(ui, |ui| {
-                        for i in 0..r.left {
-                            ui.selectable_value(&mut params.basis, i, label(i));
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    let (mol, mg) = r.amounts(params.basis, params.extent, 100.);
-                    let mut value = if params.basis_mass { mg } else { mol };
-                    if ui
-                        .add(
-                            DragValue::new(&mut value)
-                                .speed(0.1)
-                                .range(0.000001..=1e9)
-                                .max_decimals(6),
-                        )
-                        .changed()
-                    {
-                        params.extent = r.scale_for(params.basis, value, params.basis_mass);
+                let before = params.clone();
+                let mut individual = params.individual();
+                if ui
+                    .checkbox(&mut individual, "Individual reactant amounts")
+                    .changed()
+                {
+                    params.use_basis = !individual;
+                    if individual && params.inputs.is_empty() {
+                        params.inputs = r.default_inputs(params.extent)
                     }
-                    ui.selectable_value(&mut params.basis_mass, false, "mmol");
-                    ui.selectable_value(&mut params.basis_mass, true, "mg");
-                });
+                }
+                if individual {
+                    r.edit_inputs(ui, &mut params)
+                } else {
+                    let label =
+                        |i: usize| format!("{}  {}", i + 1, r.molecules[i].analyze().formula());
+                    ui.small("Reactant basis");
+                    ComboBox::from_id_salt("basis")
+                        .selected_text(label(params.basis))
+                        .show_ui(ui, |ui| {
+                            for i in 0..r.left {
+                                ui.selectable_value(&mut params.basis, i, label(i));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        let (mol, mg) = r.amounts(params.basis, params.extent, 100.);
+                        let mut value = if params.basis_mass { mg } else { mol };
+                        if ui
+                            .add(
+                                DragValue::new(&mut value)
+                                    .speed(0.1)
+                                    .range(0.000001..=1e9)
+                                    .max_decimals(6),
+                            )
+                            .changed()
+                        {
+                            params.extent = r.scale_for(params.basis, value, params.basis_mass);
+                        }
+                        ui.selectable_value(&mut params.basis_mass, false, "mmol");
+                        ui.selectable_value(&mut params.basis_mass, true, "mg");
+                    });
+                }
                 ui.add(
                     Slider::new(&mut params.yield_percent, 0.0..=100.)
                         .suffix("%")
                         .text("Yield"),
                 );
-                Grid::new("stoich").striped(true).show(ui, |ui| {
-                    ui.small("Species");
-                    ui.small("mmol");
-                    ui.small("mg");
-                    ui.end_row();
-                    for (i, d) in r.molecules.iter().enumerate() {
-                        let (amount, mass) = r.amounts(i, params.extent, params.yield_percent);
-                        ui.label(format!(
-                            "{} {}",
-                            if i < r.left { "In" } else { "Out" },
-                            d.analyze().formula()
-                        ));
-                        ui.label(format!("{amount:.3}"));
-                        ui.label(format!("{mass:.2}"));
-                        ui.end_row()
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Copy equation").clicked() {
-                        ui.ctx().copy_text(equation)
-                    }
-                    if ui.button("Copy table").clicked() {
-                        ui.ctx()
-                            .copy_text(r.table(params.extent, params.yield_percent))
-                    }
-                });
                 if params != before && params.valid() {
                     let mut doc = self.doc.clone();
-                    doc.arrows[id].4 = params;
+                    doc.arrows[id].4 = params.clone();
                     self.change(doc)
                 }
-                ui.small("Assumed yield scales all products. Reactant amounts use the balanced ratio. Settings apply to the displayed step.");
+                if individual {
+                    match self.doc.batch(self.reaction_step) {
+                        Ok(batch) => batch.show(ui, &r, &equation),
+                        Err(e) => {
+                            ui.label(e);
+                        }
+                    }
+                } else {
+                    Grid::new("stoich").striped(true).show(ui, |ui| {
+                        ui.small("Species");
+                        ui.small("mmol");
+                        ui.small("mg");
+                        ui.end_row();
+                        for (i, d) in r.molecules.iter().enumerate() {
+                            let (amount, mass) = r.amounts(i, params.extent, params.yield_percent);
+                            ui.label(format!(
+                                "{} {}",
+                                if i < r.left { "In" } else { "Out" },
+                                d.analyze().formula()
+                            ));
+                            ui.label(format!("{amount:.3}"));
+                            ui.label(format!("{mass:.2}"));
+                            ui.end_row()
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Copy equation").clicked() {
+                            ui.ctx().copy_text(equation)
+                        }
+                        if ui.button("Copy table").clicked() {
+                            ui.ctx()
+                                .copy_text(r.table(params.extent, params.yield_percent))
+                        }
+                    });
+                    ui.small("Assumed yield scales all products. Reactant amounts use the balanced ratio. Settings apply to the displayed step.");
+                }
             }
         }
         ui.separator();

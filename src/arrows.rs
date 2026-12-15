@@ -54,13 +54,16 @@ impl Kind {
         matches!(self, Forward | Equilibrium | Dashed)
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Quantities {
     pub extent: f64,
     pub yield_percent: f64,
     pub basis: usize,
     pub basis_mass: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<crate::amounts::Input>,
+    pub use_basis: bool,
 }
 impl Default for Quantities {
     fn default() -> Self {
@@ -69,19 +72,26 @@ impl Default for Quantities {
             yield_percent: 100.,
             basis: 0,
             basis_mass: false,
+            inputs: vec![],
+            use_basis: false,
         }
     }
 }
 impl Quantities {
-    pub fn valid(self) -> bool {
-        self.extent.is_finite()
+    pub fn individual(&self) -> bool {
+        !self.use_basis && !self.inputs.is_empty()
+    }
+    pub fn valid(&self) -> bool {
+        self.inputs.len() <= 32
+            && self.inputs.iter().all(|i| i.valid())
+            && self.extent.is_finite()
             && self.extent > 0.
             && self.extent <= 1e9
             && (0.0..=100.).contains(&self.yield_percent)
     }
 }
 // Leading coordinates retain the original two-item project representation.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shaft(
     pub V,
     pub V,
@@ -112,19 +122,20 @@ impl Shaft {
     }
     pub fn reverse(&mut self) {
         std::mem::swap(&mut self.0, &mut self.1);
+        self.4.inputs.clear();
         self.3 = -self.3
     }
-    pub fn valid(self) -> bool {
+    pub fn valid(&self) -> bool {
         self.4.valid()
             && self.3.is_finite()
             && self.3.abs() <= 300.
             && (self.2.curved() || self.3 == 0.)
     }
-    fn normal(self) -> V {
+    fn normal(&self) -> V {
         let v = self.1 - self.0;
         vec2(v.y, -v.x).normalized()
     }
-    pub fn middle(self) -> V {
+    pub fn middle(&self) -> V {
         (self.0 + self.1) * 0.5
             + self.normal() * (self.1 - self.0).length() * 0.5 * (self.3.to_radians() / 4.).tan()
     }
@@ -136,11 +147,11 @@ impl Shaft {
                 .to_degrees())
         .clamp(-300., 300.);
     }
-    fn center(self) -> V {
+    fn center(&self) -> V {
         (self.0 + self.1) * 0.5
             - self.normal() * ((self.1 - self.0).length() * 0.5 / (self.3.to_radians() * 0.5).tan())
     }
-    pub fn path(self) -> Vec<V> {
+    pub fn path(&self) -> Vec<V> {
         if !self.2.curved() || self.3.abs() < 0.1 {
             return vec![self.0, self.1];
         }
@@ -156,12 +167,12 @@ impl Shaft {
         pts.push(self.1);
         pts
     }
-    pub fn touches(self, p: V) -> bool {
+    pub fn touches(&self, p: V) -> bool {
         self.path().windows(2).any(|w| segment(p, w[0], w[1]) < 9.)
     }
-    pub fn marks(self) -> Vec<Mark> {
+    pub fn marks(&self) -> Vec<Mark> {
         use Mark::{Head, Line};
-        let Self(a, b, kind, angle, _) = self;
+        let Self(a, b, kind, angle, _) = *self;
         let u = (b - a).normalized();
         let len = (b - a).length();
         let n = self.normal();
@@ -275,7 +286,7 @@ impl Shaft {
         }
         Ok(arrow)
     }
-    pub fn attributes(self, pos: &impl Fn(V) -> String) -> String {
+    pub fn attributes(&self, pos: &impl Fn(V) -> String) -> String {
         let mut attrs=match self.2{
 Forward=>r#"ArrowheadHead="Full" ArrowheadType="Solid""#,
 Resonance=>r#"ArrowheadHead="Full" ArrowheadTail="Full" ArrowheadType="Solid""#,
