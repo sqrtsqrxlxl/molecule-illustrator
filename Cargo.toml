@@ -17,3 +17,7 @@ features=["serde"]
 version="0.45"
 default-features=false
 features=["text","system-fonts"]
+[dependencies.svg2pdf]
+version="0.13"
+default-features=false
+features=["text"]

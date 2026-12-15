@@ -555,9 +555,13 @@ impl Editor {
             }
         }
         for m in d.marks(self.colors) {
-            m.draw(&painter, o, z, false)
+            m.paint(&painter, o, z, d.style.color(), d.style.stroke, false)
         }
-        if self.doc == Doc::default() && preview.is_none() {
+        if self.doc.atoms.is_empty()
+            && self.doc.notes.is_empty()
+            && self.doc.arrows.is_empty()
+            && preview.is_none()
+        {
             painter.text(
                 c - vec2(0., 18.),
                 Align2::CENTER_CENTER,

@@ -20,11 +20,14 @@ pub enum Mark {
 }
 impl Mark {
     pub fn draw(&self, p: &Painter, o: Pos2, z: f32, preview: bool) {
+        self.paint(p, o, z, if preview { BLUE } else { INK }, 1.8, preview)
+    }
+    pub fn paint(&self, p: &Painter, o: Pos2, z: f32, ink: Color32, width: f32, preview: bool) {
         let at = |v: V| o + v * z;
-        let ink = if preview { BLUE } else { INK };
+
         match self {
             Self::Line(a, b) => {
-                p.line_segment([at(*a), at(*b)], Stroke::new(1.8 * z, ink));
+                p.line_segment([at(*a), at(*b)], Stroke::new(width * z, ink));
             }
             Self::Head(a, b, c) => {
                 p.add(Shape::convex_polygon(
@@ -50,16 +53,19 @@ impl Doc {
         use Mark::*;
         let mut items = vec![];
         let vals = self.valences();
-        let visible = |i: usize| self.atoms[i].e != "C" || self.atoms[i].q != 0 || vals[i] == 0;
+        let style = self.style;
+        let visible = |i: usize| {
+            style.show_c || self.atoms[i].e != "C" || self.atoms[i].q != 0 || vals[i] == 0
+        };
         for &Bond(i, j, k) in &self.bonds {
             let (mut a, mut b) = (self.atoms[i].p, self.atoms[j].p);
             let d = (b - a).normalized();
             let n = d.rot90();
             if visible(i) {
-                a += d * 10.
+                a += d * (style.label * 0.55)
             }
             if visible(j) {
-                b -= d * 10.
+                b -= d * (style.label * 0.55)
             }
             match k {
                 6 => {
@@ -102,13 +108,13 @@ impl Doc {
                             side += (self.atoms[e.0 + e.1 - i].p - a).dot(n)
                         }
                     }
-                    let offset = n * if side < 0. { -6. } else { 6. };
+                    let offset = n * style.spacing * if side < 0. { -1.2 } else { 1.2 };
                     items.push(Line(a, b));
                     items.push(Line(a + d * 4. + offset, b - d * 4. + offset))
                 }
                 _ => {
                     for m in 0..k {
-                        let offset = n * (m as f32 - (k - 1) as f32 / 2.) * 5.;
+                        let offset = n * (m as f32 - (k - 1) as f32 / 2.) * style.spacing;
                         items.push(Line(a + offset, b + offset))
                     }
                 }
@@ -118,7 +124,12 @@ impl Doc {
             if !visible(i) {
                 continue;
             }
-            let c = if colored { color(&a.e) } else { INK };
+            let c = if colored && color(&a.e) != INK {
+                color(&a.e)
+            } else {
+                style.color()
+            };
+            let first = items.len();
             items.push(Text(a.p, a.e.clone(), 18., c));
             let h = self.hydrogens(i, vals[i]);
             let mut right = 0.;
@@ -165,6 +176,12 @@ impl Doc {
                 q += if a.q > 0 { "+" } else { "−" };
                 items.push(Text(a.p + vec2(spacing - 2., -12.), q, 13., c))
             }
+            for item in &mut items[first..] {
+                if let Text(p, _, size, _) = item {
+                    *p = a.p + (*p - a.p) * (style.label / 18.);
+                    *size *= style.label / 18.
+                }
+            }
         }
         for &(a, b) in &self.arrows {
             let d = (b - a).normalized();
@@ -174,10 +191,10 @@ impl Doc {
         }
         for (p, s) in &self.notes {
             items.push(Text(
-                *p + vec2(5. * s.chars().count() as f32, 0.),
+                *p + vec2(style.caption * 0.28 * s.chars().count() as f32, 0.),
                 s.clone(),
-                18.,
-                INK,
+                style.caption,
+                style.color(),
             ))
         }
         items
@@ -188,10 +205,8 @@ impl Doc {
         scale: u32,
         white: bool,
     ) -> crate::files::Result<resvg::tiny_skia::Pixmap> {
-        use resvg::{tiny_skia, usvg};
-        let mut options = usvg::Options::default();
-        options.fontdb_mut().load_system_fonts();
-        let tree = usvg::Tree::from_str(&self.svg(colored), &options).map_err(|e| e.to_string())?;
+        use resvg::tiny_skia;
+        let tree = crate::style::parse_svg(&self.svg(colored))?;
         let size = tree.size();
         let w = (size.width() * scale as f32).ceil() as u32;
         let h = (size.height() * scale as f32).ceil() as u32;
@@ -212,8 +227,11 @@ impl Doc {
     pub fn svg(&self, colored: bool) -> String {
         let (lo, hi) = self.bounds();
         let size = hi - lo + V::splat(120.);
+        let [r, g, b] = self.style.ink;
+        let ink = format!("#{r:02x}{g:02x}{b:02x}");
+        let width = self.style.stroke;
         let mut s = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}" height="{}" fill="#182436" font-family="Arial,sans-serif">"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}" height="{}" fill="{ink}" font-family="Arial,sans-serif">"##,
             lo.x - 60.,
             lo.y - 60.,
             size.x,
@@ -224,7 +242,7 @@ impl Doc {
         for mark in self.marks(colored) {
             s += &match mark {
                 Mark::Line(a, b) => format!(
-                    r##"<path d="M{} {} L{} {}" stroke="#182436" stroke-width="1.8" stroke-linecap="round"/>"##,
+                    r##"<path d="M{} {} L{} {}" stroke="{ink}" stroke-width="{width}" stroke-linecap="round"/>"##,
                     a.x, a.y, b.x, b.y
                 ),
                 Mark::Head(a, b, c) => format!(

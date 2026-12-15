@@ -38,6 +38,8 @@ pub struct Atom {
 pub struct Bond(pub usize, pub usize, pub u8);
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Doc {
+    #[serde(default)]
+    pub style: crate::style::DrawingStyle,
     pub atoms: Vec<Atom>,
     pub bonds: Vec<Bond>,
     pub notes: Vec<(V, String)>,

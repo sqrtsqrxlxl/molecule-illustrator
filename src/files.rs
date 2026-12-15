@@ -32,7 +32,8 @@ impl Doc {
     pub fn validate(self) -> Result<Self> {
         let d = self;
         let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
-        if d.atoms.len() > 5000
+        if !d.style.valid()
+            || d.atoms.len() > 5000
             || d.atoms
                 .iter()
                 .any(|a| element(&a.e).is_none() || !valid(a.p) || !(-8..=8).contains(&a.q))
@@ -489,11 +490,15 @@ impl Doc {
             .iter()
             .map(|a| a.p)
             .chain(self.arrows.iter().flat_map(|&(a, b)| [a, b]))
-            .chain(
-                self.notes
-                    .iter()
-                    .flat_map(|(p, t)| [*p, *p + vec2(12. * t.chars().count() as f32, 18.)]),
-            )
+            .chain(self.notes.iter().flat_map(|(p, t)| {
+                [
+                    *p,
+                    *p + vec2(
+                        self.style.caption * 0.7 * t.chars().count() as f32,
+                        self.style.caption,
+                    ),
+                ]
+            }))
         {
             lo = lo.min(p);
             hi = hi.max(p)

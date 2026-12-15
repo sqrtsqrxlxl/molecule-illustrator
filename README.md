@@ -56,3 +56,7 @@ Use Export for a transparent 3x PNG or Edit → Copy as image for a white backgr
 ### Documents
 
 Open several files together or drop files onto the editor. Ctrl+N creates a tab. Ctrl+Tab switches tabs and Ctrl+W closes the current drawing. Each document has separate undo history. The internal clipboard is shared across tabs.
+
+### Drawing style and print layout
+
+Style controls line width, multiple-bond spacing, ink, atom and caption sizes, visible carbons, and PNG scale. These options are saved in .bond. Export PDF creates a single vector page. Choose A4, US Letter, or drawing bounds. Fixed pages support orientation and margins in points. Larger drawings shrink to fit.

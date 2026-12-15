@@ -4,8 +4,8 @@ Reference baseline is ChemDraw 23.0.1.10 on Windows and the installed 443-page U
 
 | Guide pages | Area | Implemented and tested in part | Remaining work |
 |---|---|---|---|
-| 13–33 | Documents and page layout | Multiple tabs, drag and drop, new, open, save, save as, dirty prompts, pan, zoom, fit | Pages, rulers, tables, print and page setup |
-| 34–68 | Settings | Grid, snapping, element colors | Persist settings, custom hotkeys and palettes, per-object styles and document presets |
+| 13–33 | Documents and page layout | Multiple tabs, drag and drop, new, open, save, save as, dirty prompts, pan, zoom, fit, single-page PDF layout | Pages, rulers, tables, print and page setup |
+| 34–68 | Settings | Grid, snapping, element colors, document style | Persist settings, custom hotkeys and palettes, per-object styles and document presets |
 | 69–86 | Keyboard | Hover atom labels, charge and bond edits, ring fusion, selection | Nickname expansions, gesture parity, modified shortcuts and key configuration |
 | 87–131 | Structures | Nine bond styles, elements and charges, 3–8 member rings, chains, text, arrows, basic 2D relaxation and valence checks | Rich text, variable attachments, orbital and shape tools, advanced cleanup, warning explanations |
 | 132–182 | BioDraw and sequences | — | Biological drawing objects, peptide and nucleic acid sequences, monomer libraries and HELM |
@@ -14,7 +14,7 @@ Reference baseline is ChemDraw 23.0.1.10 on Windows and the installed 443-page U
 | 220–253 | Chemical analysis | Formula, elemental percentages and average molar mass by component, wedge display | Stereochemical assignment, exact mass, isotope distributions, 3D, TLC, NMR and annotations |
 | 254–303 | Automation | — | Office integration, table synchronization, combinatorial libraries and scripting |
 | 304–348 | Queries | R and N/O list display | Atom and bond query attributes, lists, polymers, alternative groups, mapping and SDF expansion |
-| 349–365 | Exchange | Project JSON, limited CDX / CDXML / MOL / SDF / SMILES, SVG and PNG output, image copying, internal clipboard and SMILES text copy | Full-fidelity round trips, system clipboard formats, OLE, configurable raster resolution and more formats |
+| 349–365 | Exchange | Project JSON, limited CDX / CDXML / MOL / SDF / SMILES, SVG, PNG and PDF output, image copying, internal clipboard and SMILES text copy | Full-fidelity round trips, system clipboard formats, OLE, additional raster formats and more formats |
 | 366–381 | Interpretation | Limited implicit hydrogen rules | Database-specific rules, extended elements, radicals, isotopes and property models |
 | 382–426 | Integrations | — | Add-in interfaces and authorized service integrations |
 | 427–443 | Tutorials | — | Reproduce guide workflows as end-to-end acceptance tests |
@@ -25,6 +25,7 @@ Reference baseline is ChemDraw 23.0.1.10 on Windows and the installed 443-page U
 * The editor handles small 2D structures. Text styling, annotation semantics, stereochemical interpretation and non-default hydrogen counts can be lost in exchanges. Use a new export path and retain the original.
 * Formula and mass apply to the entire drawing, including both sides of an arrow. Review the diagram and implicit hydrogens independently.
 * Test new functionality against synthetic fixtures, then check the matching installed-app workflow with a disposable document. Record discrepancies before treating a feature as equivalent.
+
 
 
 

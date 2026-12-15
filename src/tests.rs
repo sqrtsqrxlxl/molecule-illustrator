@@ -330,3 +330,23 @@ fn synthetic_collection() {
     assert_eq!(d.groups().len(), 30);
     assert_eq!(d.atoms.len(), 105);
 }
+#[test]
+fn styled_pdf() {
+    let mut d = Doc::parse(include_str!("../examples/reaction.cdxml"), "cdxml").unwrap();
+    d.style.landscape = true;
+    d.style.ink = [33, 55, 99];
+    d.style.stroke = 2.5;
+    let svg = d.svg(false);
+    assert!(svg.contains("#213763"));
+    assert!(svg.contains("stroke-width=\"2.5\""));
+    let project = serde_json::to_string(&d).unwrap();
+    assert_eq!(Doc::parse(&project, "bond").unwrap().style, d.style);
+    let bytes = d.pdf(true).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(bytes.len() > 1000);
+    if let Some(file) = std::env::var_os("BONDPAPER_TEST_PDF") {
+        fs::write(file, bytes).unwrap()
+    }
+    d.style.stroke = -1.;
+    assert!(Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").is_err());
+}

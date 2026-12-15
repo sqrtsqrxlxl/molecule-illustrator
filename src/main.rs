@@ -8,6 +8,7 @@ mod model;
 mod reaction;
 mod render;
 mod smiles;
+mod style;
 mod templates;
 mod workspace;
 use editor::{Editor, Tool::*};
@@ -75,9 +76,11 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
-        let bytes = if ext == "png" {
+        let bytes = if ext == "pdf" {
+            self.doc.pdf(self.colors)?
+        } else if ext == "png" {
             self.doc
-                .raster(self.colors, 3, false)?
+                .raster(self.colors, self.doc.style.png_scale, false)?
                 .encode_png()
                 .map_err(|e| e.to_string())?
         } else if ext == "cdx" {
@@ -420,7 +423,8 @@ impl Editor {
                         ("SDF by molecule", "sdf"),
                         ("SMILES", "smi"),
                         ("SVG drawing", "svg"),
-                        ("Transparent PNG (3x)", "png"),
+                        ("Transparent PNG", "png"),
+                        ("PDF page", "pdf"),
                     ] {
                         if ui.button(label).clicked() {
                             ui.close_menu();
@@ -441,6 +445,7 @@ impl Editor {
                 {
                     self.history(false)
                 }
+                ui.menu_button("Style", |ui| self.style_menu(ui));
                 ui.menu_button("Edit", |ui| {
                     if ui.button("Clean up structure").clicked() {
                         let mut d = self.doc.clone();
