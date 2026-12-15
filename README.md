@@ -2,3 +2,40 @@
 I rewrote ChemDraw in Rust because why not
 
 Thank you, Codex.
+
+## Bondpaper for Windows
+
+Bondpaper is the working name of this independent Rust chemical drawing editor. Development is ongoing. See [feature coverage and known gaps](PARITY.md).
+
+### Build and launch
+
+Install Rust through rustup and the MSVC C++ build tools. The project pins its Rust toolchain.
+
+```powershell
+cargo build --release --locked
+.\target\release\bondpaper.exe
+```
+
+The executable accepts a file path as its first argument. It runs without ChemDraw. For an example, open [aspirin.smi](examples/aspirin.smi).
+
+### Using the editor
+
+- Click or drag to draw bonds. Hold Alt for free length and angle. Click near the outside of a bond with a ring tool to fuse a ring.
+- Press Esc for selection. Drag a box around atoms, double-click an atom for its component, or drag a selection to move it. Right-click to erase. Hold Space to pan. Scroll to zoom and press Home to fit.
+- Hover an atom and press O, N, C, S, H, B for bromine, Shift+B for boron, or L for chlorine. Plus and minus adjust charge. Over a bond, use 1–3 for order, W or H for wedges, D for dashed, Y for wavy, B for bold, A for benzene, or 4–8 for other rings.
+- Use Edit for cleanup, rotation, mirroring, SMILES insertion and copying. Structure copy and paste use an in-app buffer. Copy as SMILES writes system clipboard text.
+- Save as .bond to keep editable objects. Import or export subsets of .cdx, .cdxml, .mol (V2000) and .smi (one SMILES string). Export .svg for vector illustrations. Keep original files, especially those with stereo, annotations or advanced data.
+
+### Test
+
+```powershell
+cargo test --release --locked
+cargo clippy --release --all-targets --locked -- -D warnings
+```
+
+Optional local integration tests use an existing ChemDraw installation and its adjacent ChemScript examples.
+
+```powershell
+$env:CHEMDRAW_NICKNAMES = 'C:\ProgramData\RevvitySignalsSoftware\ChemDrawApplications\ChemDraw\ChemDraw Items\Nicknames'
+cargo test --release --locked -- --include-ignored
+```

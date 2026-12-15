@@ -157,3 +157,65 @@ fn installed_cdx() {
         assert_eq!(copy.summary(), d.summary());
     }
 }
+#[test]
+fn smiles_exchange() {
+    for (s, f) in [
+        ("CCO", "C2H6O"),
+        ("c1ccccc1", "C6H6"),
+        ("CC(=O)Oc1ccccc1C(=O)O", "C9H8O4"),
+        ("N#CC(Cl)Br", "C2HBrClN"),
+        ("c1cc[nH]c1", "C4H5N"),
+        ("[Na+].[Cl-]", "ClNa"),
+        ("C1CC2CCC1C2", "C7H12"),
+    ] {
+        let d = Doc::from_smiles(s).unwrap();
+        assert_eq!(d.summary().0, f, "{s}");
+        let result = d.smiles().unwrap();
+        let other = Doc::from_smiles(&result).unwrap();
+        assert_eq!(other.summary(), d.summary(), "{s} -> {result}");
+        assert_eq!(d.bonds.len(), other.bonds.len());
+    }
+    for s in ["C=", "C(", "C1CC", "C[C@H](N)O", "[13C]", "C.C.", "cc"] {
+        assert!(Doc::from_smiles(s).is_err(), "{s}")
+    }
+}
+#[test]
+fn cleanup_anchors() {
+    let mut d = Doc::default();
+    d.add(Vec2::ZERO, "C");
+    d.add(vec2(180., 0.), "O");
+    d.link(0, 1, 1);
+    d.cleanup(&[1]).unwrap();
+    assert_eq!(d.atoms[0].p, Vec2::ZERO);
+    assert!((d.atoms[1].p.length() - L).abs() < 0.01);
+}
+#[test]
+fn hover_shortcuts() {
+    let mut app = Editor::default();
+    app.doc.add(Vec2::ZERO, "C");
+    app.doc.add(vec2(L, 0.), "C");
+    app.doc.link(0, 1, 1);
+    app.hotspot = Some(Vec2::ZERO);
+    assert!(app.hotkey(Key::C, true));
+    assert_eq!(app.doc.atoms[0].e, "Cl");
+    app.hotspot = Some(vec2(L / 2., 0.));
+    for (key, shift, k) in [
+        (Key::Num1, false, 1),
+        (Key::Num2, false, 2),
+        (Key::Num3, false, 3),
+        (Key::W, false, 4),
+        (Key::H, false, 5),
+        (Key::D, false, 6),
+        (Key::Y, false, 7),
+        (Key::B, false, 8),
+        (Key::H, true, 9),
+    ] {
+        assert!(app.hotkey(key, shift));
+        assert_eq!(app.doc.bonds[0].2, k);
+        assert_eq!(
+            Doc::from_cdx(&app.doc.to_cdx().unwrap()).unwrap().bonds[0].2,
+            k
+        );
+        assert_eq!(Doc::parse(&app.doc.cdxml(), "cdxml").unwrap().bonds[0].2, k);
+    }
+}

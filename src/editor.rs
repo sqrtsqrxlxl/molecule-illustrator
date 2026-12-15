@@ -21,7 +21,18 @@ impl Tool {
         match self {
             Select => "Select",
             Erase => "Erase",
-            Draw(k) => ["", "Single", "Double", "Triple", "Wedge", "Hashed"][k as usize],
+            Draw(k) => [
+                "",
+                "Single",
+                "Double",
+                "Triple",
+                "Wedge",
+                "Hash wedge",
+                "Dashed",
+                "Wavy",
+                "Bold",
+                "Hash",
+            ][k as usize],
             Ring(_, true) => "Benzene",
             Ring(n, _) => [
                 "", "", "", "Triangle", "Square", "Pentagon", "Hexagon", "Heptagon", "Octagon",
@@ -75,8 +86,10 @@ pub struct Editor {
     pub snap: bool,
     pub status: String,
     pub label: String,
+    pub smiles_input: Option<String>,
     pub clip: Doc,
     pub start: Option<V>,
+    pub hotspot: Option<V>,
     pub pending: Option<&'static str>,
     pub error: Option<String>,
 }
@@ -98,8 +111,10 @@ impl Default for Editor {
             snap: true,
             status: "Ready".into(),
             label: "R".into(),
+            smiles_input: None,
             clip: Doc::default(),
             start: None,
+            hotspot: None,
             pending: None,
             error: None,
         }
@@ -331,6 +346,77 @@ impl Editor {
         }
         (d, ids)
     }
+    pub fn hotkey(&mut self, key: Key, shift: bool) -> bool {
+        let Some(p) = self.hotspot else { return false };
+        let mut d = self.doc.clone();
+        match hit(&d, p) {
+            Hit::Node(i) => {
+                let a = &mut d.atoms[i];
+                match key {
+                    Key::Plus => a.q = (a.q + 1).min(8),
+                    Key::Minus => a.q = (a.q - 1).max(-8),
+                    Key::G => {
+                        self.tool = Select;
+                        self.selected = vec![i];
+                        return true;
+                    }
+                    Key::Backspace | Key::Delete if self.selected.is_empty() => {
+                        a.e = "C".into();
+                        a.q = 0
+                    }
+                    _ => {
+                        let s = match (key, shift) {
+                            (Key::C, true) | (Key::L, false) => "Cl",
+                            (Key::L, true) => "Li",
+                            (Key::S, true) => "Si",
+                            (Key::B, true) => "B",
+                            (Key::B, false) => "Br",
+                            (Key::H, false) => "H",
+                            (Key::P, false) => "P",
+                            (Key::I, false) => "I",
+                            (Key::K, false) => "K",
+                            (Key::C, false) => "C",
+                            (Key::N | Key::W, false) => "N",
+                            (Key::O | Key::Q, false) => "O",
+                            (Key::F, false) => "F",
+                            (Key::S, false) => "S",
+                            (Key::Period, _) => "*",
+                            _ => return false,
+                        };
+                        a.e = s.into()
+                    }
+                }
+            }
+            Hit::Edge(i) => {
+                let b = &mut d.bonds[i];
+                match key {
+                    Key::Num1 => b.2 = 1,
+                    Key::Num2 => b.2 = 2,
+                    Key::Num3 => b.2 = 3,
+                    Key::W => b.2 = 4,
+                    Key::H => b.2 = if shift { 9 } else { 5 },
+                    Key::B => b.2 = 8,
+                    Key::D => b.2 = 6,
+                    Key::Y => b.2 = 7,
+                    Key::G => {
+                        self.tool = Select;
+                        self.selected = vec![b.0, b.1];
+                        return true;
+                    }
+                    Key::A => d.ring(p, 6, true),
+                    Key::Num4 => d.ring(p, 4, false),
+                    Key::Num5 => d.ring(p, 5, false),
+                    Key::Num6 => d.ring(p, 6, false),
+                    Key::Num7 => d.ring(p, 7, false),
+                    Key::Num8 => d.ring(p, 8, false),
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+        self.change(d);
+        true
+    }
     pub fn canvas(&mut self, ui: &mut Ui) {
         let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(r);
@@ -369,6 +455,7 @@ impl Editor {
         let z = self.zoom;
         let o = c + self.pan * z;
         let q = (pos - o) / z;
+        self.hotspot = response.hovered().then_some(q);
         painter.rect_filled(r, 0., Color32::WHITE);
         if self.grid {
             let mut gap = 24. * z;

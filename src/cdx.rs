@@ -57,6 +57,10 @@ impl Doc {
                             (2, 0) => 2,
                             (4, 0) => 3,
                             (1, 6 | 7) => 4,
+                            (1, 1) => 6,
+                            (1, 8) => 7,
+                            (1, 5) => 8,
+                            (1, 2) => 9,
                             (1, 3 | 4) => 5,
                             _ => return Err("Unsupported CDX bond".into()),
                         };
@@ -126,7 +130,7 @@ impl Doc {
                                 .into()
                         }
                         0x421 if n == 1 => atom.q = s[0] as i8 as i32,
-                        0x420 | 0x421 | 0x422 => {
+                        0x420..=0x422 => {
                             return Err("Unsupported isotope, charge or radical".into())
                         }
                         _ => {}
@@ -207,6 +211,11 @@ impl Doc {
                 prop(&mut out, 0x605, &((b + 2) as u32).to_le_bytes());
                 match k {
                     2 | 3 => prop(&mut out, 0x600, &(1u16 << (k - 1)).to_le_bytes()),
+                    6..=9 => prop(
+                        &mut out,
+                        0x601,
+                        &[1u16, 8, 5, 2][(k - 6) as usize].to_le_bytes(),
+                    ),
                     4 | 5 => prop(
                         &mut out,
                         0x601,

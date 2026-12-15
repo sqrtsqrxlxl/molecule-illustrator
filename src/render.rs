@@ -62,6 +62,31 @@ impl Doc {
                 b -= d * 10.
             }
             match k {
+                6 => {
+                    for i in 0..6 {
+                        let x = a + (b - a) * (i as f32 / 6.);
+                        items.push(Line(x, x + (b - a) / 10.))
+                    }
+                }
+                7 => {
+                    let mut prev = a;
+                    for i in 1..=48 {
+                        let t = i as f32 / 48.;
+                        let pt = a + (b - a) * t + n * 3. * (t * std::f32::consts::TAU * 4.).sin();
+                        items.push(Line(prev, pt));
+                        prev = pt
+                    }
+                }
+                8 => {
+                    items.push(Head(a + n * 2.5, b + n * 2.5, b - n * 2.5));
+                    items.push(Head(a + n * 2.5, a - n * 2.5, b - n * 2.5))
+                }
+                9 => {
+                    for i in 0..=6 {
+                        let x = a + (b - a) * (i as f32 / 6.);
+                        items.push(Line(x + n * 4., x - n * 4.))
+                    }
+                }
                 4 => items.push(Head(a, b + n * 5., b - n * 5.)),
                 5 => {
                     for x in 1..=7 {

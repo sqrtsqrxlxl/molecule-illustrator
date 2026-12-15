@@ -1,0 +1,308 @@
+//! Conservative SMILES subset for single and disconnected structure exchange.
+use crate::{files::Result, model::*};
+use emath::{vec2, Vec2};
+use std::collections::HashMap;
+impl Doc {
+    pub fn from_smiles(input: &str) -> Result<Self> {
+        let input = input.trim();
+        if !input.is_ascii() || input.is_empty() || input.len() > 4096 {
+            return Err("Expected a short ASCII SMILES string".into());
+        }
+        let mut chars = input.chars().peekable();
+        let mut doc = Self::default();
+        let mut cur: Option<usize> = None;
+        let mut branches = vec![];
+        let mut rings: HashMap<u32, (usize, Option<u8>)> = HashMap::new();
+        let mut pending = None;
+        let mut aromatic = vec![];
+        let mut required = vec![];
+        let mut explicit = vec![];
+        let mut last = '.';
+        while let Some(ch) = chars.next() {
+            match ch {
+                '(' if pending.is_none() && last != '(' => {
+                    branches.push(cur.ok_or("Missing branch point")?)
+                }
+                ')' if pending.is_none() && last != '(' && cur.is_some() => {
+                    cur = Some(branches.pop().ok_or("Unexpected closing parenthesis")?)
+                }
+                '.' if pending.is_none()
+                    && cur.is_some()
+                    && branches.is_empty()
+                    && rings.is_empty() =>
+                {
+                    cur = None
+                }
+                '-' | '=' | '#' if cur.is_some() && pending.is_none() => {
+                    pending = Some(match ch {
+                        '=' => 2,
+                        '#' => 3,
+                        _ => 1,
+                    })
+                }
+                '0'..='9' | '%' => {
+                    let i = cur.ok_or("Ring before atom")?;
+                    let key = if ch == '%' {
+                        let mut digit = || {
+                            chars
+                                .next()
+                                .and_then(|c| c.to_digit(10))
+                                .ok_or("Missing ring digit")
+                        };
+                        10 * digit()? + digit()?
+                    } else {
+                        ch.to_digit(10).unwrap()
+                    };
+                    if let Some((j, k)) = rings.remove(&key) {
+                        if i == j
+                            || doc.find(i, j).is_some()
+                            || pending.is_some() && k.is_some() && k != pending
+                        {
+                            return Err("Invalid ring closure".into());
+                        }
+                        doc.link(j, i, pending.take().or(k).unwrap_or(1))
+                    } else {
+                        rings.insert(key, (i, pending.take()));
+                    }
+                }
+                '[' | 'A'..='Z' | 'c' | 'n' | 'o' | 's' | '*' => {
+                    let bracket = ch == '[';
+                    let first = if bracket {
+                        chars.next().ok_or("Missing element")?
+                    } else {
+                        ch
+                    };
+                    let ar = first.is_ascii_lowercase();
+                    if ar && !matches!(first, 'c' | 'n' | 'o' | 's') {
+                        return Err("Unsupported aromatic atom".into());
+                    }
+                    let mut e = first.to_ascii_uppercase().to_string();
+                    if matches!((first, chars.peek()), ('B', Some('r')) | ('C', Some('l')))
+                        || (bracket && chars.peek().is_some_and(char::is_ascii_lowercase))
+                    {
+                        e.push(chars.next().unwrap())
+                    }
+                    if element(&e).is_none()
+                        || !bracket
+                            && !matches!(
+                                e.as_str(),
+                                "B" | "C" | "N" | "O" | "P" | "S" | "Cl" | "Br" | "I" | "F" | "*"
+                            )
+                    {
+                        return Err(format!("Unsupported SMILES atom {e}"));
+                    }
+                    let mut q = 0;
+                    let mut h = 0;
+                    if bracket {
+                        if chars.next_if_eq(&'H').is_some() {
+                            h = chars
+                                .next_if(char::is_ascii_digit)
+                                .map_or(1, |c| c as i32 - 48)
+                        }
+                        if let Some(sign) = chars.next_if(|c| matches!(c, '+' | '-')) {
+                            let amount = chars
+                                .next_if(char::is_ascii_digit)
+                                .map_or(1, |c| c as i32 - 48);
+                            q = if sign == '+' { amount } else { -amount }
+                        }
+                        if chars.next() != Some(']') {
+                            return Err("Unsupported bracket, isotope or stereochemistry".into());
+                        }
+                    }
+                    let p = if let Some(i) = cur {
+                        let origin = doc.atoms[i].p;
+                        let mut p = doc.extend(origin);
+                        if let Some(b) = doc.bonds.iter().find(|b| b.1 == i) {
+                            let axis = (origin - doc.atoms[b.0].p).angle();
+                            for t in [1., -1.] {
+                                let candidate = origin
+                                    + Vec2::angled(axis + t * std::f32::consts::FRAC_PI_3) * L;
+                                if doc.near(candidate, L * 0.8).is_none() {
+                                    p = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                        p
+                    } else {
+                        vec2(doc.bounds().1.x + L * 2., 0.)
+                    };
+                    let j = doc.add(p, &e);
+                    doc.atoms[j].q = q;
+                    if let Some(i) = cur {
+                        doc.link(i, j, pending.take().unwrap_or(1))
+                    }
+                    aromatic.push(ar);
+                    required.push(ar && !(e == "O" || e == "S" || e == "N" && h > 0));
+                    if bracket {
+                        explicit.push((j, h))
+                    }
+                    cur = Some(j);
+                    if j >= 400 {
+                        return Err("SMILES import supports 400 atoms".into());
+                    }
+                }
+                _ => return Err(format!("Unexpected or unsupported SMILES character {ch}")),
+            }
+            last = ch;
+        }
+        if !branches.is_empty() || !rings.is_empty() || pending.is_some() || cur.is_none() {
+            return Err("Incomplete SMILES".into());
+        }
+        for (i, ar) in aromatic.iter().enumerate() {
+            if *ar
+                && doc
+                    .bonds
+                    .iter()
+                    .filter(|b| (b.0 == i && aromatic[b.1]) || (b.1 == i && aromatic[b.0]))
+                    .count()
+                    < 2
+            {
+                return Err("Incomplete aromatic ring".into());
+            }
+        }
+        fn pair(d: &mut Doc, need: &mut [bool], budget: &mut usize) -> bool {
+            let Some(i) = need.iter().position(|x| *x) else {
+                return true;
+            };
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            need[i] = false;
+            for k in 0..d.bonds.len() {
+                let Bond(a, b, v) = d.bonds[k];
+                if v != 1 || a != i && b != i {
+                    continue;
+                }
+                let j = a + b - i;
+                if !need[j] {
+                    continue;
+                }
+                need[j] = false;
+                d.bonds[k].2 = 2;
+                if pair(d, need, budget) {
+                    return true;
+                }
+                d.bonds[k].2 = 1;
+                need[j] = true
+            }
+            need[i] = true;
+            false
+        }
+        if !pair(&mut doc, &mut required, &mut 10000) {
+            return Err("Cannot assign aromatic bond orders".into());
+        }
+        let vals = doc.valences();
+        for (i, h) in explicit {
+            if doc.hydrogens(i, vals[i]) != h {
+                return Err("Explicit hydrogen count cannot be preserved".into());
+            }
+        }
+        doc.cleanup(&[])?;
+        doc.validate()
+    }
+    pub fn smiles(&self) -> Result<String> {
+        if self.atoms.is_empty()
+            || self.atoms.len() > 400
+            || !self.notes.is_empty()
+            || !self.arrows.is_empty()
+            || self.bonds.iter().any(|b| b.2 > 3)
+        {
+            return Err(
+                "SMILES export supports up to 400 atoms without annotations or stereo bonds".into(),
+            );
+        }
+        let mut children = vec![vec![]; self.atoms.len()];
+        let mut tags = vec![String::new(); self.atoms.len()];
+        let mut seen = vec![false; self.atoms.len()];
+        let mut roots = vec![];
+        let mut ring = 0;
+        let symbol = |k| match k {
+            2 => "=",
+            3 => "#",
+            _ => "",
+        };
+        for i in 0..self.atoms.len() {
+            if seen[i] {
+                continue;
+            }
+            roots.push(i);
+            seen[i] = true;
+            let mut stack = vec![i];
+            while let Some(j) = stack.pop() {
+                for &Bond(a, b, k) in &self.bonds {
+                    if a != j && b != j {
+                        continue;
+                    }
+                    let x = a + b - j;
+                    if !seen[x] {
+                        seen[x] = true;
+                        children[j].push((x, symbol(k)));
+                        stack.push(x)
+                    } else if a == j
+                        && !children[j].iter().any(|&(v, _)| v == x)
+                        && !children[x].iter().any(|&(v, _)| v == j)
+                    {
+                        ring += 1;
+                        if ring > 99 {
+                            return Err("Too many ring closures".into());
+                        }
+                        let label = if ring < 10 {
+                            ring.to_string()
+                        } else {
+                            format!("%{ring}")
+                        };
+                        tags[j] += symbol(k);
+                        tags[j] += &label;
+                        tags[x] += &label
+                    }
+                }
+            }
+        }
+        let vals = self.valences();
+        for (i, a) in self.atoms.iter().enumerate() {
+            let h = self.hydrogens(i, vals[i]);
+            if h < 0 {
+                return Err("Check valence before exporting SMILES".into());
+            }
+            let mut s = a.e.clone();
+            if a.q != 0 || matches!(s.as_str(), "H" | "Na" | "K" | "Si" | "Li" | "Mg") {
+                if h > 0 {
+                    s += "H";
+                    if h > 1 {
+                        s += &h.to_string()
+                    }
+                }
+                if a.q != 0 {
+                    s += if a.q > 0 { "+" } else { "-" };
+                    if a.q.abs() > 1 {
+                        s += &a.q.abs().to_string()
+                    }
+                }
+                s = format!("[{s}]")
+            }
+            tags[i] = s + &tags[i]
+        }
+        fn walk(i: usize, children: &[Vec<(usize, &str)>], tags: &[String]) -> String {
+            let mut out = tags[i].clone();
+            for (k, &(x, sym)) in children[i].iter().enumerate() {
+                let branch = k + 1 < children[i].len();
+                if branch {
+                    out += "("
+                }
+                out += sym;
+                out += &walk(x, children, tags);
+                if branch {
+                    out += ")"
+                }
+            }
+            out
+        }
+        Ok(roots
+            .into_iter()
+            .map(|i| walk(i, &children, &tags))
+            .collect::<Vec<_>>()
+            .join("."))
+    }
+}

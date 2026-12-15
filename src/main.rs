@@ -2,8 +2,10 @@
 mod cdx;
 mod editor;
 mod files;
+mod layout;
 mod model;
 mod render;
+mod smiles;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::{Doc, ELEMENTS};
@@ -74,6 +76,7 @@ impl Editor {
             match ext {
                 "svg" => self.doc.svg(self.colors),
                 "mol" => self.doc.to_mol()?,
+                "smi" => self.doc.smiles()?,
                 "cdxml" => self.doc.cdxml(),
                 _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
             }
@@ -139,7 +142,7 @@ impl Editor {
             "New" => *self = Self::default(),
             "Open" => {
                 if let Some(p) = FileDialog::new()
-                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml", "cdx"])
+                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml", "cdx", "smi"])
                     .pick_file()
                 {
                     if let Err(e) = self.load(p) {
@@ -195,6 +198,26 @@ impl Editor {
                 self.paste()
             }
         } else {
+            let pressed = c.input(|i| {
+                i.events.iter().find_map(|e| {
+                    if let Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = e
+                    {
+                        Some((*key, modifiers.shift))
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some((k, shift)) = pressed {
+                if self.hotkey(k, shift) {
+                    return;
+                }
+            }
             for (k, t) in [
                 (Key::Escape, Select),
                 (Key::Num1, Draw(1)),
@@ -230,7 +253,18 @@ impl Editor {
             ("EDIT", vec![Select, Erase, Pan, Text]),
             (
                 "BONDS",
-                vec![Draw(1), Draw(2), Draw(3), Chain, Draw(4), Draw(5)],
+                vec![
+                    Draw(1),
+                    Draw(2),
+                    Draw(3),
+                    Chain,
+                    Draw(4),
+                    Draw(5),
+                    Draw(6),
+                    Draw(7),
+                    Draw(8),
+                    Draw(9),
+                ],
             ),
             (
                 "RINGS",
@@ -353,7 +387,7 @@ impl eframe::App for Editor {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.pending = Some("Close")
         }
-        if self.pending.is_none() && self.error.is_none() {
+        if self.pending.is_none() && self.error.is_none() && self.smiles_input.is_none() {
             self.keys(ctx)
         }
         let name = self
@@ -386,6 +420,7 @@ impl eframe::App for Editor {
                         ("ChemDraw XML", "cdxml"),
                         ("ChemDraw binary", "cdx"),
                         ("MDL Molfile", "mol"),
+                        ("SMILES", "smi"),
                         ("SVG drawing", "svg"),
                     ] {
                         if ui.button(label).clicked() {
@@ -408,6 +443,25 @@ impl eframe::App for Editor {
                     self.history(false)
                 }
                 ui.menu_button("Edit ▾", |ui| {
+                    if ui.button("Clean up structure").clicked() {
+                        let mut d = self.doc.clone();
+                        match d.cleanup(&self.selected) {
+                            Ok(()) => self.change(d),
+                            Err(e) => self.error = Some(e),
+                        }
+                        ui.close_menu()
+                    }
+                    if ui.button("Copy as SMILES").clicked() {
+                        match self.doc.smiles() {
+                            Ok(s) => ctx.copy_text(s),
+                            Err(e) => self.error = Some(e),
+                        }
+                        ui.close_menu()
+                    }
+                    if ui.button("Insert SMILES…").clicked() {
+                        self.smiles_input = Some(String::new());
+                        ui.close_menu()
+                    }
                     for cmd in [
                         "Select all",
                         "Copy",
@@ -501,6 +555,35 @@ impl eframe::App for Editor {
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));
+        if self.error.is_none() && self.smiles_input.is_some() {
+            Modal::new(Id::new("smi")).show(ctx, |ui| {
+                ui.heading("Insert SMILES");
+                let text = self.smiles_input.as_mut().unwrap();
+                ui.add(TextEdit::singleline(text).desired_width(380.));
+                ui.label("Example   CC(=O)Oc1ccccc1C(=O)O");
+                ui.horizontal(|ui| {
+                    if ui.button("Insert").clicked() {
+                        match Doc::from_smiles(self.smiles_input.as_ref().unwrap()) {
+                            Ok(mut d) => {
+                                let delta = self.doc.bounds().1.x - d.bounds().0.x + 60.;
+                                for atom in &mut d.atoms {
+                                    atom.p.x += delta
+                                }
+                                let saved = std::mem::replace(&mut self.clip, d);
+                                self.paste();
+                                self.clip = saved;
+                                self.fit = true;
+                                self.smiles_input = None
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.smiles_input = None
+                    }
+                });
+            });
+        }
         if let Some(e) = self.error.clone() {
             Modal::new(Id::new("error")).show(ctx, |ui| {
                 ui.heading("File error");

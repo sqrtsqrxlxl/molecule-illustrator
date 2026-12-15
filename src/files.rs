@@ -22,6 +22,7 @@ impl Doc {
         let d: Self = match ext {
             "cdxml" => Self::xml(s)?,
             "mol" => Self::mol(s)?,
+            "smi" => Self::from_smiles(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
         };
@@ -43,7 +44,7 @@ impl Doc {
         for &Bond(a, b, k) in &d.bonds {
             if a == b
                 || a.max(b) >= d.atoms.len()
-                || !(1..=5).contains(&k)
+                || !(1..=9).contains(&k)
                 || !pairs.insert((a.min(b), a.max(b)))
             {
                 return Err("Invalid bond".into());
@@ -155,6 +156,10 @@ impl Doc {
             let k = match disp {
                 "Solid" => order,
                 "WedgeBegin" | "WedgeEnd" if order == 1 => 4,
+                "Dash" if order == 1 => 6,
+                "Wavy" if order == 1 => 7,
+                "Bold" if order == 1 => 8,
+                "Hash" if order == 1 => 9,
                 "WedgedHashBegin" | "WedgedHashEnd" if order == 1 => 5,
                 _ => return Err("Unsupported bond style".into()),
             };
@@ -208,6 +213,10 @@ impl Doc {
                     let style = match k {
                         4 => "Display=\"WedgeBegin\"".into(),
                         5 => "Display=\"WedgedHashBegin\"".into(),
+                        6..=9 => format!(
+                            "Display=\"{}\"",
+                            ["Dash", "Wavy", "Bold", "Hash"][(k - 6) as usize]
+                        ),
                         _ => format!("Order=\"{k}\""),
                     };
                     s += &format!(r#"<b id="{next}" B="{}" E="{}" {style}/>"#, a + 2, b + 2);
@@ -327,6 +336,9 @@ impl Doc {
             )
         }
         for &Bond(a, b, k) in &self.bonds {
+            if k > 5 {
+                return Err("MOL cannot retain this bond style".into());
+            }
             let (ord, st) = match k {
                 4 => (1, 1),
                 5 => (1, 6),
