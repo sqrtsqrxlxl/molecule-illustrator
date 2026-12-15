@@ -81,11 +81,19 @@ Press **L** to activate Lasso and draw from empty space around the objects you w
 
 Use .bond for editable illustrations or SVG, PNG and PDF for presentation. Chemical exports currently require removing illustrations. Brackets and orbital diagrams are visual annotations and do not change the molecular graph or analysis.
 
+### Periodic table
+
+Click **Table** or use Ctrl+P. Search by element name, symbol or atomic number. Enter an isotope as 65Cu or Cu-65, or choose one from the list. The picker covers 118 elements and 3,352 isotope records. **Draw element** activates a placement tool. **Replace selected** changes the selected atoms in one undo step, retaining bonds, charges and map numbers. Check their valences and mappings after replacement.
+
+Open [the element example](examples/elements.smi) to inspect charged and isotope-labeled atoms. The editor uses [CIAAW 2024 abridged atomic weights](https://ciaaw.org/abridged-atomic-weights.htm) for unlabeled elements. Different tables can produce small differences in molar mass. Where there is no standard weight, specify an isotope to calculate mass. Asterisks in the isotope list flag estimated masses. The picker indicates which elements need explicitly drawn hydrogens. The editor does not infer coordination chemistry.
+
+The numeric tables ship inside the executable. To rebuild them from the public sources, run `python tools/periodic_data.py` from the project root. This optional script caches downloaded source pages under target.
+
 ### Isotope labels and analysis
 
 Select one or more atoms of the same element, then choose Isotope. Pick a mass number or restore natural abundance. Open [the labeled example](examples/isotopes.smi), choose Analyze, and expand Isotope distribution to view or copy the peak table.
 
-Exact mass uses the most abundant isotope of each unlabeled element and the assigned isotope for labeled atoms. The calculation uses neutral atomic masses without charge correction. The theoretical distribution includes implicit hydrogens, assumes independent natural abundances and groups peaks of the same nominal mass by weighted centroid. It supports up to 512 atoms. Display and copy omit peaks below 0.01% of the maximum. Data come from [NIST isotopic compositions](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=&ascii=ascii2&isotype=some). Binary isotope records use the [CDX property table](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm).
+Exact mass uses the most abundant isotope of each unlabeled element and the assigned isotope for labeled atoms. The calculation uses neutral atomic masses without charge correction. The theoretical distribution includes implicit hydrogens, assumes independent natural abundances and groups peaks of the same nominal mass by weighted centroid. It supports up to 512 atoms. Display and copy omit peaks below 0.01% of the maximum. Data come from [NIST isotopic compositions](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=&ascii=ascii2&isotype=all). Binary isotope records use the [CDX property table](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm).
 
 ### Arrows
 

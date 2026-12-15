@@ -15,7 +15,7 @@ Reference baseline is [Redacted] 23.0.1.10 on Windows and the installed 443-page
 | 254–303 | Automation | — | Office integration, table synchronization, combinatorial libraries and scripting |
 | 304–348 | Queries | R and N/O list display | Atom and bond query attributes, lists, polymers, alternative groups, query mapping and SDF expansion |
 | 349–365 | Exchange | Project JSON, limited CDX / CDXML / MOL / SDF / RXN / reaction SMILES, SVG, PNG and PDF output, image copying, internal clipboard and SMILES text copy | Full-fidelity round trips, system clipboard formats, OLE, additional raster formats and more formats |
-| 366–381 | Interpretation | Limited implicit hydrogen rules | Database-specific rules, extended elements, radicals, extended isotope support and property models |
+| 366–381 | Interpretation | Searchable periodic table with all 118 elements, 3,352 isotope entries and limited implicit hydrogen rules | Database-specific rules, coordination chemistry, radicals, isotope uncertainties and property models |
 | 382–426 | Integrations | — | Add-in interfaces and authorized service integrations |
 | 427–443 | Tutorials | — | Reproduce guide workflows as end-to-end acceptance tests |
 

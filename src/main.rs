@@ -5,12 +5,14 @@ mod arrows;
 mod captions;
 mod cdx;
 mod editor;
+mod elements;
 mod figures;
 mod files;
 mod isotopes;
 mod layout;
 mod mapping;
 mod model;
+mod periodic;
 mod reaction;
 mod render;
 mod rxn;
@@ -182,6 +184,10 @@ impl Editor {
             if key(Key::D) && self.selection.len() != 0 {
                 self.copy();
                 self.paste()
+            }
+            if key(Key::P) {
+                self.open_table();
+                return;
             }
             if key(Key::W) {
                 self.request("Close", c)
@@ -487,6 +493,7 @@ impl Editor {
             && self.error.is_none()
             && self.smiles_input.is_none()
             && self.caption.is_none()
+            && !self.periodic.open
         {
             self.keys(ctx)
         }
@@ -636,7 +643,7 @@ impl Editor {
             });
             ui.add_space(4.);
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.strong("Atoms");
                 for (i, e) in ELEMENTS.iter().take(18).enumerate() {
                     if ui
@@ -651,10 +658,17 @@ impl Editor {
                         self.selection = Default::default()
                     }
                 }
+                if ui
+                    .button("Table")
+                    .on_hover_text("Periodic table (Ctrl+P)")
+                    .clicked()
+                {
+                    self.open_table()
+                }
                 ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
                 ui.menu_button("Map", |ui| self.map_menu(ui));
                 ui.menu_button("More", |ui| {
-                    for (i, e) in ELEMENTS.iter().enumerate().skip(18) {
+                    for (i, e) in ELEMENTS.iter().enumerate().skip(18).take(3) {
                         if ui.button(e.0).clicked() {
                             self.tool = Atom(i);
                             self.selection = Default::default();
@@ -688,7 +702,11 @@ impl Editor {
         TopBottomPanel::bottom("info").show(ctx, |ui| {
             ui.add_space(3.);
             ui.horizontal(|ui| {
-                ui.colored_label(BLUE, self.tool.name());
+                if let Labeled(i, n) = self.tool {
+                    ui.colored_label(BLUE, format!("{n}{}", ELEMENTS[i].0));
+                } else {
+                    ui.colored_label(BLUE, self.tool.name());
+                }
                 ui.separator();
                 ui.label(format!(
                     "{} atoms   {} bonds   {} selected",
@@ -722,6 +740,7 @@ impl Editor {
             .show(ctx, |ui| self.canvas(ui));
         self.library_ui(ctx);
         self.caption_ui(ctx);
+        self.periodic_ui(ctx);
         if self.error.is_none() && self.smiles_input.is_some() {
             Modal::new(Id::new("smi")).show(ctx, |ui| {
                 ui.heading("Insert SMILES");

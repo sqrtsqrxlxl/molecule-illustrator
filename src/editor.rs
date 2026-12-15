@@ -13,6 +13,7 @@ pub enum Tool {
     Draw(u8),
     Ring(usize, bool),
     Atom(usize),
+    Labeled(usize, u16),
     Charge(i32),
     Text,
     Arrow,
@@ -44,7 +45,7 @@ impl Tool {
             Ring(n, _) => [
                 "", "", "", "Triangle", "Square", "Pentagon", "Hexagon", "Heptagon", "Octagon",
             ][n],
-            Atom(i) => ELEMENTS[i].0,
+            Atom(i) | Labeled(i, _) => ELEMENTS[i].0,
             Charge(1) => "Charge +",
             Charge(_) => "Charge −",
             Text => "Text",
@@ -83,6 +84,7 @@ pub(crate) fn hit(d: &Doc, p: V) -> Hit {
     }
 }
 pub struct Editor {
+    pub periodic: crate::periodic::Picker,
     pub library: crate::templates::Library,
     pub doc: Doc,
     pub saved: Doc,
@@ -118,6 +120,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            periodic: Default::default(),
             library: Default::default(),
             doc: Doc::default(),
             saved: Doc::default(),
@@ -310,9 +313,12 @@ impl Editor {
             }
             Template => ids.atoms = d.stamp(&self.library.active, p, q),
             Ring(n, arom) => d.ring(p, n, arom),
-            Atom(i) => {
+            Atom(i) | Labeled(i, _) => {
                 let j = d.vertex(a);
-                d.atoms[j].relabel(ELEMENTS[i].0)
+                d.atoms[j].relabel(ELEMENTS[i].0);
+                if let Labeled(_, n) = tool {
+                    d.atoms[j].isotope = n
+                }
             }
             Charge(x) => {
                 if let Hit::Node(i) = h {

@@ -23,6 +23,15 @@ impl Doc {
                 a.warnings
                     .push((i, "Query or radical — verify manually".into()))
             }
+            if atom.needs_isotope() {
+                a.warnings.push((
+                    i,
+                    format!(
+                        "{} has no standard atomic weight. Select an isotope.",
+                        atom.e
+                    ),
+                ))
+            }
             if atom.e == "*" {
                 a.warnings.push((i, "Unresolved attachment point".into()))
             }
@@ -89,13 +98,16 @@ impl Analysis {
     pub fn formula(&self) -> String {
         let mut f = String::new();
         let mut keys: Vec<_> = self.counts.keys().collect();
-        if keys.iter().any(|s| crate::isotopes::split_key(s).0 == "C") {
-            keys.sort_by_key(|s| match crate::isotopes::split_key(s).0 {
-                "C" => 0,
-                "H" => 1,
+        let organic = keys.iter().any(|s| crate::isotopes::split_key(s).0 == "C");
+        keys.sort_by_key(|&s| {
+            let (symbol, n) = crate::isotopes::split_key(s);
+            let order = match (organic, symbol) {
+                (true, "C") => 0,
+                (true, "H") => 1,
                 _ => 2,
-            })
-        }
+            };
+            (order, symbol, n)
+        });
         for s in keys {
             let n = self.counts[s];
             f += s;
@@ -190,7 +202,15 @@ impl Editor {
             );
         }
         ui.separator();
-        ui.small("Estimates use inferred hydrogens and average atomic weights.");
+        ui.small("Estimates use simple valence rules and abridged atomic weights.");
+        if d.atoms
+            .iter()
+            .any(|a| element(&a.e).is_some_and(|i| ELEMENTS[i].2 == 0))
+        {
+            ui.small(
+                "No hydrogens inferred for metals or extended elements. Check explicit bonds.",
+            );
+        }
         if let Ok(smiles) = d.smiles() {
             if ui.button("Copy SMILES").clicked() {
                 ui.ctx().copy_text(smiles)

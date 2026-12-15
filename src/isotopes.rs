@@ -1,82 +1,41 @@
-//! Isotopic masses and representative abundances from NIST SRD 144.
-//! https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=&ascii=ascii2&isotype=some
+//! NIST SRD 144 numeric data. See tools/periodic_data.py.
 use crate::{analysis::Analysis, editor::Editor, model::*, render::BLUE};
 use eframe::egui::*;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-// Mass number, relative atomic mass, and representative natural fraction.
-pub fn nuclides(symbol: &str) -> &'static [(u16, f64, f64)] {
-    match symbol {
-        "H" => &[
-            (1, 1.00782503223f64, 0.999885f64),
-            (2, 2.01410177812f64, 0.000115f64),
-            (3, 3.0160492779f64, 0f64),
-        ],
-        "Li" => &[
-            (6, 6.0151228874f64, 0.0759f64),
-            (7, 7.0160034366f64, 0.9241f64),
-        ],
-        "B" => &[
-            (10, 10.01293695f64, 0.199f64),
-            (11, 11.00930536f64, 0.801f64),
-        ],
-        "C" => &[
-            (12, 12f64, 0.9893f64),
-            (13, 13.00335483507f64, 0.0107f64),
-            (14, 14.0032419884f64, 0f64),
-        ],
-        "N" => &[
-            (14, 14.00307400443f64, 0.99636f64),
-            (15, 15.00010889888f64, 0.00364f64),
-        ],
-        "O" => &[
-            (16, 15.99491461957f64, 0.99757f64),
-            (17, 16.9991317565f64, 0.00038f64),
-            (18, 17.99915961286f64, 0.00205f64),
-        ],
-        "F" => &[(19, 18.99840316273f64, 1f64)],
-        "Na" => &[(23, 22.989769282f64, 1f64)],
-        "Mg" => &[
-            (24, 23.985041697f64, 0.7899f64),
-            (25, 24.985836976f64, 0.1f64),
-            (26, 25.982592968f64, 0.1101f64),
-        ],
-        "Si" => &[
-            (28, 27.97692653465f64, 0.92223f64),
-            (29, 28.9764946649f64, 0.04685f64),
-            (30, 29.973770136f64, 0.03092f64),
-        ],
-        "P" => &[(31, 30.97376199842f64, 1f64)],
-        "S" => &[
-            (32, 31.9720711744f64, 0.9499f64),
-            (33, 32.9714589098f64, 0.0075f64),
-            (34, 33.967867004f64, 0.0425f64),
-            (36, 35.96708071f64, 0.0001f64),
-        ],
-        "Cl" => &[
-            (35, 34.968852682f64, 0.7576f64),
-            (37, 36.965902602f64, 0.2424f64),
-        ],
-        "K" => &[
-            (39, 38.9637064864f64, 0.932581f64),
-            (40, 39.963998166f64, 0.000117f64),
-            (41, 40.9618252579f64, 0.067302f64),
-        ],
-        "Se" => &[
-            (74, 73.922475934f64, 0.0089f64),
-            (76, 75.919213704f64, 0.0937f64),
-            (77, 76.919914154f64, 0.0763f64),
-            (78, 77.91730928f64, 0.2377f64),
-            (80, 79.9165218f64, 0.4961f64),
-            (82, 81.9166995f64, 0.0873f64),
-        ],
-        "Br" => &[
-            (79, 78.9183376f64, 0.5069f64),
-            (81, 80.9162897f64, 0.4931f64),
-        ],
-        "I" => &[(127, 126.9044719f64, 1f64)],
-        _ => &[],
-    }
+type Nuclide = (u16, f64, f64);
+#[derive(Default)]
+struct Table {
+    rows: Vec<Vec<Nuclide>>,
+    estimates: std::collections::BTreeSet<(usize, u16)>,
+}
+fn table() -> &'static Table {
+    static DATA: OnceLock<Table> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let mut t = Table {
+            rows: vec![vec![]; 119],
+            ..Default::default()
+        };
+        for line in include_str!("isotopes.tsv").lines().skip(1) {
+            let mut fields = line.split_whitespace();
+            let z: usize = fields.next().unwrap().parse().unwrap();
+            let n = fields.next().unwrap().parse().unwrap();
+            let mass = fields.next().unwrap().parse().unwrap();
+            let fraction = fields.next().unwrap().parse().unwrap();
+            if fields.next() == Some("1") {
+                t.estimates.insert((z, n));
+            }
+            t.rows[z].push((n, mass, fraction));
+        }
+        t
+    })
+}
+pub fn estimated(symbol: &str, n: u16) -> bool {
+    element(symbol).is_some_and(|i| table().estimates.contains(&(ELEMENTS[i].1, n)))
+}
+pub fn nuclides(symbol: &str) -> &'static [Nuclide] {
+    element(symbol).map_or(&[], |i| table().rows[ELEMENTS[i].1].as_slice())
 }
 pub fn isotope_mass(e: &str, n: u16) -> Option<f64> {
     nuclides(e).iter().find(|x| x.0 == n).map(|x| x.1)
@@ -84,10 +43,15 @@ pub fn isotope_mass(e: &str, n: u16) -> Option<f64> {
 pub fn principal(e: &str) -> Option<(u16, f64)> {
     nuclides(e)
         .iter()
+        .filter(|x| x.2 > 0.)
         .max_by(|a, b| a.2.total_cmp(&b.2))
         .map(|x| (x.0, x.1))
 }
 impl Atom {
+    pub fn needs_isotope(&self) -> bool {
+        self.isotope == 0
+            && element(&self.e).is_some_and(|i| ELEMENTS[i].1 > 0 && ELEMENTS[i].3 == 0.)
+    }
     pub fn composition_key(&self) -> String {
         if self.isotope == 0 {
             self.e.clone()
@@ -185,6 +149,12 @@ impl Analysis {
     }
     pub fn spectrum_ui(&self, ui: &mut Ui) {
         let Some(m) = self.exact_mass() else { return };
+        if self.counts.keys().any(|key| {
+            let (e, n) = split_key(key);
+            n != 0 && estimated(e, n)
+        }) {
+            ui.small("Includes estimated isotope masses.");
+        }
         ui.label(format!("Exact mass   {m:.6} Da")).on_hover_text("Most abundant isotope per element, with explicit labels fixed. Atomic masses, without ion charge correction.");
         ui.collapsing("Isotope distribution", |ui| {
             let Some(peaks) = self.peaks() else {
@@ -268,19 +238,12 @@ impl Editor {
         }
         let mut edit = None;
         if ui
-            .selectable_label(a.isotope == 0, "Natural abundance")
+            .selectable_label(a.isotope == 0, "No isotope label")
             .clicked()
         {
             edit = Some(0)
         }
-        for &(n, m, _) in nuclides(&a.e) {
-            if ui
-                .selectable_label(a.isotope == n, format!("{n}{}    {m:.6}", a.e))
-                .clicked()
-            {
-                edit = Some(n)
-            }
-        }
+        crate::periodic::isotope_list(ui, &a.e, a.isotope, &mut edit);
         if let Some(n) = edit {
             self.set_isotope(n);
             ui.close_menu()

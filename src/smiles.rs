@@ -102,6 +102,7 @@ impl Doc {
                         e.push(chars.next().unwrap())
                     }
                     if element(&e).is_none()
+                        || special(&e)
                         || !bracket
                             && !matches!(
                                 e.as_str(),
@@ -244,7 +245,7 @@ impl Doc {
             }
             return Ok(out);
         }
-        if self.atoms.iter().any(|a| special(&a.e) || a.e == "Se") {
+        if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());
         }
         if self.atoms.is_empty()
@@ -315,7 +316,10 @@ impl Doc {
             if a.map != 0
                 || a.isotope != 0
                 || a.q != 0
-                || matches!(s.as_str(), "H" | "Na" | "K" | "Si" | "Li" | "Mg")
+                || !matches!(
+                    s.as_str(),
+                    "B" | "C" | "N" | "O" | "P" | "S" | "Cl" | "Br" | "I" | "F" | "*"
+                )
             {
                 if h > 0 {
                     s += "H";

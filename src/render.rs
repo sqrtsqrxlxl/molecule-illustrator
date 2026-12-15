@@ -86,10 +86,22 @@ impl Doc {
             let d = (b - a).normalized();
             let n = d.rot90();
             if visible(i) {
-                a += d * (style.label * 0.55)
+                a += d
+                    * (style.label
+                        * if self.atoms[i].e.len() > 1 {
+                            0.78
+                        } else {
+                            0.55
+                        })
             }
             if visible(j) {
-                b -= d * (style.label * 0.55)
+                b -= d
+                    * (style.label
+                        * if self.atoms[j].e.len() > 1 {
+                            0.78
+                        } else {
+                            0.55
+                        })
             }
             match k {
                 6 => {
@@ -184,7 +196,16 @@ impl Doc {
             let first = items.len();
             items.push(Text(a.p, a.e.clone(), 18., c));
             if a.isotope != 0 {
-                items.push(Text(a.p + vec2(-12., -12.), a.isotope.to_string(), 11., c))
+                items.push(Text(
+                    a.p + vec2(
+                        -12. - if a.e.len() > 1 { 5. } else { 0. }
+                            - if a.isotope >= 100 { 3. } else { 0. },
+                        -12.,
+                    ),
+                    a.isotope.to_string(),
+                    11.,
+                    c,
+                ))
             }
             let h = self.hydrogens(i, vals[i]);
             let mut right = 0.;

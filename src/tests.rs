@@ -433,7 +433,12 @@ fn isotope_envelope() {
             .iter()
             .map(|x| x.2)
             .sum::<f64>();
-        assert!((sum - 1.).abs() < 1e-8, "{e}");
+        let expected = if crate::isotopes::weight(e) > 0. {
+            1.
+        } else {
+            0.
+        };
+        assert!((sum - expected).abs() < 1e-8, "{e}");
     }
 }
 #[test]
@@ -1082,4 +1087,120 @@ fn caption_typing_and_keyboard_commit() {
         e.caption.as_ref().map(|d| &d.caption.1)
     );
     assert_eq!(e.doc.notes[0].1, "A ⇌ B");
+}
+
+#[test]
+fn periodic_table_exchange() {
+    let mut placed = std::collections::HashSet::new();
+    let mut count = 0;
+    for (i, &(s, z, _, weight)) in ELEMENTS.iter().enumerate() {
+        if z == 0 {
+            continue;
+        }
+        assert_eq!(model::element(s), Some(i));
+        assert!(!elements::NAMES[z].is_empty());
+        let (col, row) = periodic::cell(z);
+        assert!((1..=18).contains(&col) && (1..=9).contains(&row));
+        assert!(placed.insert((col, row)));
+        let entries = isotopes::nuclides(s);
+        assert!(!entries.is_empty());
+        count += entries.len();
+        assert!(entries.windows(2).all(|w| w[0].0 < w[1].0));
+        let mut d = Doc::default();
+        d.add(Vec2::ZERO, s);
+        assert_eq!(d.analyze().exact_mass().is_some(), weight > 0., "{s}");
+        if weight == 0. {
+            assert!(d.summary().1.contains("isotope"));
+            assert!(d.analyze().peaks().is_none());
+        }
+        let mass_no = isotopes::principal(s).map_or(entries[0].0, |m| m.0);
+        d.atoms[0].isotope = mass_no;
+        assert!(d.analyze().exact_mass().is_some(), "{s}");
+        let smi = d.smiles().unwrap();
+        for copy in [
+            Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+            Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+            Doc::parse(&d.to_mol().unwrap(), "mol").unwrap(),
+            Doc::parse(&d.to_sdf().unwrap(), "sdf").unwrap(),
+            Doc::from_smiles(&smi).unwrap(),
+            Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        ] {
+            assert_eq!(copy.atoms[0].e, s);
+            assert_eq!(copy.atoms[0].isotope, mass_no);
+            assert_eq!(copy.summary(), d.summary(), "{s}");
+        }
+    }
+    assert_eq!(placed.len(), 118);
+    assert_eq!(count, 3352);
+}
+#[test]
+fn periodic_picker() {
+    let mut e = Editor {
+        doc: benzene(),
+        ..Default::default()
+    };
+    e.selection.atoms = vec![0, 2];
+    e.open_table();
+    for (query, expected) in [
+        ("fe", "Fe"),
+        ("6", "C"),
+        ("Co", "Co"),
+        ("aluminum", "Al"),
+        ("gold", "Au"),
+        ("118", "Og"),
+        ("cop", "Cu"),
+    ] {
+        e.periodic.query = query.into();
+        assert!(e.periodic.search());
+        assert_eq!(ELEMENTS[e.periodic.chosen].0, expected)
+    }
+    e.periodic.query = "NotAnElement".into();
+    assert!(!e.periodic.search());
+    for query in ["65Cu", "Cu-65", "copper-65"] {
+        e.periodic.query = query.into();
+        assert!(e.periodic.search());
+        assert_eq!(e.periodic.isotope, 65);
+        assert_eq!(ELEMENTS[e.periodic.chosen].0, "Cu");
+    }
+    for query in ["999Cu", "Cu-0", "65", "銅"] {
+        e.periodic.query = query.into();
+        assert_eq!(e.periodic.search(), query == "65");
+    }
+    e.periodic.query = "65Cu".into();
+    assert!(e.periodic.search());
+    e.use_element(true);
+    assert_eq!(e.doc.atoms[0].isotope, 65);
+    assert_eq!(e.doc.atoms[1].e, "C");
+    assert_eq!(e.doc.atoms[2].e, "Cu");
+    e.open_table();
+    assert_eq!(e.periodic.isotope, 65);
+    e.use_element(false);
+    let p = vec2(250., 100.);
+    let (d, _) = e.gesture(e.tool, p, p, false);
+    assert_eq!(d.atoms.last().unwrap().composition_key(), "[65Cu]");
+    e.history(true);
+    assert_eq!(e.doc, benzene());
+}
+#[test]
+fn extended_isotopic_analysis() {
+    let d = Doc::from_smiles("[Fe+2].[Cl-].[Cl-]").unwrap();
+    assert_eq!(d.summary().0, "Cl2Fe");
+    assert!((d.analyze().mass - 126.745).abs() < 1e-7);
+    assert_eq!(d.analyze().charge, 0);
+    assert!(d.smiles().unwrap().contains("[Fe+2]"));
+    let copper = Doc::from_smiles("[Cu]").unwrap().analyze();
+    let peaks = copper.peaks().unwrap();
+    assert_eq!(peaks.len(), 2);
+    assert!((peaks[0].fraction - 0.6915).abs() < 1e-8);
+    assert_eq!(isotopes::principal("Cu").unwrap().0, 63);
+    assert!(isotopes::estimated("Og", 294));
+    assert!(Doc::from_smiles("[999Au]").is_err());
+    assert!(Doc::from_smiles("[R]").is_err());
+}
+
+#[test]
+fn element_example() {
+    let d = Doc::parse(include_str!("../examples/elements.smi"), "smi").unwrap();
+    assert_eq!(d.analyze().formula(), "[197Au]Cl2[65Cu]FeXe");
+    assert!((d.analyze().mass - 519.92935849).abs() < 1e-8);
 }

@@ -2,29 +2,7 @@ use eframe::egui::{vec2, Vec2 as V};
 use serde::{Deserialize, Serialize};
 
 pub const L: f32 = 48.;
-pub const ELEMENTS: [(&str, usize, i32, f64); 21] = [
-    ("H", 1, 1, 1.008),
-    ("B", 5, 3, 10.81),
-    ("C", 6, 4, 12.011),
-    ("N", 7, 3, 14.007),
-    ("O", 8, 2, 15.999),
-    ("F", 9, 1, 18.998),
-    ("Si", 14, 4, 28.085),
-    ("P", 15, 3, 30.974),
-    ("S", 16, 2, 32.06),
-    ("Cl", 17, 1, 35.45),
-    ("Br", 35, 1, 79.904),
-    ("I", 53, 1, 126.904),
-    ("Na", 11, 0, 22.99),
-    ("K", 19, 0, 39.098),
-    ("Li", 3, 0, 6.94),
-    ("Mg", 12, 0, 24.305),
-    ("*", 0, 0, 0.),
-    ("Se", 34, 2, 78.971),
-    ("R", 0, 0, 0.),
-    ("[N,O]", 0, 0, 0.),
-    ("C•", 0, 3, 12.011),
-];
+pub use crate::elements::ELEMENTS;
 pub fn element(s: &str) -> Option<usize> {
     ELEMENTS.iter().position(|e| e.0 == s)
 }
@@ -209,10 +187,11 @@ impl Doc {
     pub fn hydrogens(&self, i: usize, v: i32) -> i32 {
         let a = &self.atoms[i];
         let e = a.e.as_str();
-        if matches!(e, "*" | "Li" | "K" | "Na" | "Mg") {
+        let target = ELEMENTS[element(e).unwrap()].2;
+        if target == 0 {
             return 0;
         }
-        let mut target = ELEMENTS[element(e).unwrap()].2
+        let mut target = target
             + match e {
                 "C" | "H" => -a.q.abs(),
                 "B" => -a.q,
@@ -238,6 +217,8 @@ impl Doc {
             a.formula(),
             if a.warnings.is_empty() {
                 format!("{:.3} g/mol", a.mass)
+            } else if self.atoms.iter().any(|a| a.needs_isotope()) {
+                "Choose isotope for mass".into()
             } else {
                 "Check valence".into()
             },

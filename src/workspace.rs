@@ -124,7 +124,8 @@ impl eframe::App for Workspace {
         let blocked = e.pending.is_some()
             || e.error.is_some()
             || e.smiles_input.is_some()
-            || e.caption.is_some();
+            || e.caption.is_some()
+            || e.periodic.open;
         if !blocked {
             for path in ctx.input(|i| {
                 i.raw
