@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "reverse-engineer-anything": {
+      "commit": "044cfbb5ff6964b987fd4838138c7cb080a4d11f",
+      "computedHash": "91c6b00b77c5b9537aee074bf8f1aefefa95ea671965322773674708ae73b5e9",
+      "skillPath": "skills/rea-core/reverse-engineer-anything/SKILL.md",
+      "source": "smartworldarafath/REA_Skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
