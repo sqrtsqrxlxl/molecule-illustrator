@@ -81,7 +81,7 @@ pub fn read_doc(path: &Path) -> Result<Doc> {
     }
 }
 
-/// Help ▸ Contents: the README as a standalone HTML page.
+/// Help ▸ Contents: docs/guide.md as a standalone HTML page.
 pub fn help_html() -> String {
     fn esc(s: &str) -> String {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -93,7 +93,7 @@ pub fn help_html() -> String {
     );
     let mut in_list = false;
     let mut in_code = false;
-    for line in include_str!("../README.md").lines() {
+    for line in include_str!("../docs/guide.md").lines() {
         if line.starts_with("```") {
             if in_list {
                 out += "</ul>\n";
@@ -380,7 +380,7 @@ mod tests {
             .expect("F1 opens a URL");
         assert!(url.starts_with("file:///") || url.starts_with("file://"), "{url}");
         let html = help_html();
-        assert!(html.contains("<h3>Using the editor</h3>"));
+        assert!(html.contains("<h2>Using the editor</h2>"));
         assert!(!html.contains("<script"));
         assert!(std::env::temp_dir().join("Bondpaper Help.html").exists());
         assert_eq!(crate::commands::shortcut_text(Cmd::HelpContents).as_deref(), Some("F1"));
