@@ -67,7 +67,10 @@ const BUILTINS: &[(&str, &str)] = &[
 pub struct Library {
     pub open: bool,
     pub query: String,
-    pub custom: Vec<(String, Doc)>,
+    catalog: crate::catalog::Catalog,
+    editing: Option<(usize, String)>,
+    removing: Option<usize>,
+    warning: Option<String>,
     pub new_name: String,
     pub active: Doc,
     pub name: String,
@@ -136,6 +139,94 @@ impl Doc {
         (base..self.atoms.len()).collect()
     }
 }
+
+fn preview(ui: &mut Ui, d: &Doc) {
+    let (r, _) = ui.allocate_exact_size(vec2(192., 116.), Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 4., Color32::WHITE);
+    let (lo, hi) = d.drawing_bounds();
+    let z = (vec2(162., 88.) / (hi - lo + Vec2::splat(20.)))
+        .min_elem()
+        .min(1.4);
+    for m in d.marks(true) {
+        m.draw(&p, r.center() - (lo + hi) * 0.5 * z, z, false)
+    }
+}
+enum Action {
+    Add(String, Doc),
+    Rename(usize, String),
+    Remove(usize),
+    Import,
+    Export,
+    Reload,
+}
+impl Library {
+    pub fn reload(&mut self) {
+        self.editing = None;
+        self.removing = None;
+        match crate::catalog::location().and_then(|p| crate::catalog::Catalog::load(&p)) {
+            Ok(c) => {
+                self.catalog = c;
+                self.warning = None
+            }
+            Err(e) => self.warning = Some(e),
+        }
+    }
+    fn apply(&mut self, action: Action) -> Result<()> {
+        let path = crate::catalog::location()?;
+        let mut next = self.catalog.clone();
+        let dialog = || rfd::FileDialog::new().add_filter("Template library", &["bondlib"]);
+        match action {
+            Action::Add(name, d) => next.fragments.push((name, d)),
+            Action::Rename(i, name) => next.fragments[i].0 = name,
+            Action::Remove(i) => {
+                next.fragments.remove(i);
+            }
+            Action::Reload => {
+                self.reload();
+                return Ok(());
+            }
+            Action::Export => {
+                if let Some(mut dest) = dialog().set_file_name("My templates.bondlib").save_file() {
+                    if dest.extension().is_none() {
+                        dest.set_extension("bondlib");
+                        if dest.exists() {
+                            return Err(
+                                "Choose the existing file explicitly to overwrite it.".into()
+                            );
+                        }
+                    }
+                    if !dest
+                        .extension()
+                        .unwrap_or_default()
+                        .eq_ignore_ascii_case("bondlib")
+                    {
+                        return Err("Choose a .bondlib file".into());
+                    }
+                    if dest.exists() && dest.canonicalize().ok() == path.canonicalize().ok() {
+                        return Err("Choose a different destination from the active library".into());
+                    }
+                    self.catalog.export(&dest)?;
+                }
+                self.warning = None;
+                return Ok(());
+            }
+            Action::Import => {
+                let Some(source) = dialog().pick_file() else {
+                    return Ok(());
+                };
+                next.merge(&source)?;
+            }
+        }
+        self.catalog.commit(&path, next)?;
+        self.warning = None;
+        self.new_name.clear();
+        self.query.clear();
+        self.editing = None;
+        self.removing = None;
+        Ok(())
+    }
+}
 impl Editor {
     pub fn library_ui(&mut self, ctx: &Context) {
         if !self.library.open {
@@ -150,10 +241,12 @@ impl Editor {
                 ui.small("Click to place, drag to rotate. A star connects to an existing atom.");
                 let query = self.library.query.to_lowercase();
                 let mut choice = None;
+                let mut action = None;
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut self.library.new_name)
+                            .char_limit(64)
                             .hint_text("New template name")
                             .desired_width(165.),
                     );
@@ -171,24 +264,90 @@ impl Editor {
                         } else {
                             self.doc.subset(&self.selection.atoms)
                         };
-                        self.library.custom.push((name, d));
-                        self.library.new_name.clear();
-                        self.library.query.clear()
+                        action = Some(Action::Add(name, d));
                     }
                 });
-                ui.small("Uses selected atoms or all atoms. Custom templates last for this tab.");
+                ui.small("Saves selected atoms or the whole structure on this computer.");
+                let lib = &mut self.library;
+                ui.horizontal(|ui| {
+                    ui.strong("My templates");
+                    if ui.small_button("Import").clicked() {
+                        action = Some(Action::Import)
+                    }
+                    if ui
+                        .add_enabled(
+                            !lib.catalog.fragments.is_empty(),
+                            Button::new("Export").small(),
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::Export)
+                    }
+                    if ui.small_button("Reload").clicked() {
+                        action = Some(Action::Reload)
+                    }
+                });
+                if let Some(w) = &lib.warning {
+                    ui.colored_label(Color32::DARK_RED, w);
+                }
                 ScrollArea::vertical().max_height(335.).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (name, d) in &self.library.custom {
-                            if name.to_lowercase().contains(&query) && ui.button(name).clicked() {
-                                choice = Some((name.clone(), Ok(d.clone())))
-                            }
+                    for (i, (name, d)) in lib.catalog.fragments.iter().enumerate() {
+                        if !name.to_lowercase().contains(&query) {
+                            continue;
                         }
-                    });
+                        ui.push_id(i, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if lib.removing == Some(i) {
+                                    ui.label(format!("Remove {name}?"));
+                                    if ui.small_button("Remove").clicked() {
+                                        action = Some(Action::Remove(i))
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        lib.removing = None
+                                    }
+                                } else if let Some((_, text)) =
+                                    lib.editing.as_mut().filter(|(id, _)| *id == i)
+                                {
+                                    ui.add(
+                                        TextEdit::singleline(text)
+                                            .desired_width(160.)
+                                            .char_limit(64),
+                                    );
+                                    if ui.small_button("Save").clicked() {
+                                        action = Some(Action::Rename(i, text.trim().into()))
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        lib.editing = None
+                                    }
+                                } else {
+                                    if ui.button(name).on_hover_ui(|ui| preview(ui, d)).clicked() {
+                                        choice = Some((name.clone(), Ok(d.clone())))
+                                    }
+                                    if ui.small_button("Rename").clicked() {
+                                        lib.editing = Some((i, name.clone()));
+                                        lib.removing = None
+                                    }
+                                    if ui.small_button("Remove").clicked() {
+                                        lib.removing = Some(i);
+                                        lib.editing = None
+                                    }
+                                }
+                            })
+                        });
+                    }
                     ui.strong("Functional groups and ring systems");
                     ui.horizontal_wrapped(|ui| {
                         for &(name, _) in BUILTINS {
-                            if name.to_lowercase().contains(&query) && ui.button(name).clicked() {
+                            if name.to_lowercase().contains(&query)
+                                && ui
+                                    .button(name)
+                                    .on_hover_ui(|ui| {
+                                        if let Ok(d) = Library::builtin(name) {
+                                            preview(ui, &d)
+                                        }
+                                    })
+                                    .clicked()
+                            {
                                 choice = Some((name.to_string(), Library::builtin(name)))
                             }
                         }
@@ -205,6 +364,11 @@ impl Editor {
                         }
                     });
                 });
+                if let Some(a) = action {
+                    if let Err(e) = lib.apply(a) {
+                        lib.warning = Some(e)
+                    }
+                }
                 if let Some((name, res)) = choice {
                     match res {
                         Ok(d) => {

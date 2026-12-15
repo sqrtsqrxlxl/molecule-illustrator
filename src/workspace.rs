@@ -27,7 +27,10 @@ impl Workspace {
     fn activate(&mut self, id: usize) {
         self.tabs[self.current].start = None;
         self.tabs[self.current].hotspot = None;
-        self.current = id
+        self.current = id;
+        if self.tabs[id].library.open {
+            self.tabs[id].library.reload();
+        }
     }
     fn insert(&mut self, doc: Editor) {
         self.tabs.push(doc);

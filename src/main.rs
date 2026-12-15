@@ -4,6 +4,7 @@ mod analysis;
 mod arrows;
 mod atoms;
 mod captions;
+mod catalog;
 mod cdx;
 mod editor;
 mod elements;
@@ -58,6 +59,19 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+fn atomic_save(p: &std::path::Path, bytes: &[u8]) -> files::Result<()> {
+    let ext = p.extension().unwrap_or_default().to_string_lossy();
+    let tmp = p.with_extension(format!("{ext}.{}.tmp", std::process::id()));
+    let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let result = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
+    if let Err(e) = result.and_then(|_| fs::rename(&tmp, p)) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 impl Editor {
     fn load(&mut self, path: PathBuf) -> files::Result<()> {
@@ -140,15 +154,7 @@ impl Editor {
         if !p.extension().unwrap_or_default().eq_ignore_ascii_case(ext) {
             return Err(format!("Choose a .{ext} filename"));
         }
-        let tmp = p.with_extension(format!("{ext}.{}.tmp", std::process::id()));
-        let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
-        use std::io::Write;
-        let result = f.write_all(&bytes).and_then(|_| f.sync_all());
-        drop(f);
-        if let Err(e) = result.and_then(|_| fs::rename(&tmp, &p)) {
-            let _ = fs::remove_file(tmp);
-            return Err(e.to_string());
-        }
+        atomic_save(&p, &bytes)?;
         self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
         if self.doc.atoms.iter().any(|a| !a.number.empty()) {
             if matches!(ext, "smi" | "mol" | "sdf" | "rxn") {
@@ -695,7 +701,8 @@ impl Editor {
                     }
                 });
                 if ui.button("Templates").clicked() {
-                    self.library.open = true
+                    self.library.open = true;
+                    self.library.reload()
                 }
                 if self.tool == Template {
                     ui.label(&self.library.name);

@@ -51,7 +51,11 @@ Save as .bond to retain manual offsets. CDXML carries [AtomNumber](https://iupac
 
 ### Templates
 
-Choose Templates for built-in groups and ring systems. You can create temporary templates from the selection or current structure. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. All default templates are generated from chemical notation or geometry.
+Choose Templates for built-in groups and ring systems. Hover over a named fragment for a preview. Enter a name and click **Add from drawing** to save selected atoms and bonds, or the whole structure if no atoms are selected. Captions, figures and arrows stay in the drawing.
+
+**My templates** is shared across tabs and restarts. Rename or remove entries here. On Windows the library lives in `%LOCALAPPDATA%\Bondpaper\templates.bondlib`. Use **Export** to back it up and **Import** to merge a library. An exact duplicate is skipped. If two different entries share a name, the merge stops without changing the library. Use **Reload** after editing in another window. Libraries support up to 1,000 templates and 16 MiB.
+
+Click a template and place it on the canvas. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. All default templates are generated from chemical notation or geometry.
 
 The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for query labels. Unresolved queries disable mass estimates.
 
