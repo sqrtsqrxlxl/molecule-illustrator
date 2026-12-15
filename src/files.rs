@@ -43,7 +43,7 @@ impl Doc {
             })
             || d.figures.len() > 2048
             || d.figures.iter().any(|f| !f.valid())
-            || d.notes.iter().any(|(p, _)| !valid(*p))
+            || d.notes.iter().any(|n| !valid(n.0) || !n.valid())
             || d.arrows
                 .iter()
                 .any(|a| !a.valid() || !valid(a.0) || !valid(a.1))
@@ -88,6 +88,7 @@ impl Doc {
             .map_err(|_| "Bad bond length")?;
         let mut d = Self::default();
         let mut map = HashMap::new();
+        let colors = crate::captions::palette(root);
         let mut nested = Vec::new();
         for n in root.descendants().filter(|n| n.is_element()) {
             match n.tag_name().name() {
@@ -146,13 +147,14 @@ impl Doc {
                         return Err("Duplicate id".into());
                     }
                 }
-                "t" if !n.ancestors().any(|x| x.has_tag_name("n")) => d.notes.push((
-                    point(n.attribute("p").ok_or("Missing label position")?)? * scale,
-                    n.descendants()
-                        .filter(|x| x.is_text())
-                        .filter_map(|x| x.text())
-                        .collect(),
-                )),
+                "t" if !n.ancestors().any(|x| x.has_tag_name("n")) => {
+                    d.notes.push(crate::captions::Caption::from_xml(
+                        n,
+                        point(n.attribute("p").ok_or("Missing label position")?)? * scale,
+                        scale,
+                        &colors,
+                    )?)
+                }
                 "arrow" => d.arrows.push(crate::arrows::Shaft::from_xml(
                     n,
                     point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
@@ -254,6 +256,8 @@ impl Doc {
 <CDXML BondLength="30" LineWidth="1" LabelFont="3" LabelSize="10"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable>"#,
         );
         let (lo, hi) = self.bounds();
+        let insert = s.len();
+        let mut colors = vec![[255, 255, 255], [0, 0, 0]];
         let size = (hi - lo) * 0.625 + V::splat(90.);
         let pos = |p: V| {
             let v = (p - lo) * 0.625 + V::splat(45.);
@@ -309,13 +313,9 @@ impl Doc {
             }
             s += "</fragment>"
         }
-        for (p, t) in &self.notes {
-            s += &format!(
-                r#"<t id="{next}" p="{}"><s font="3" size="11">{}</s></t>"#,
-                pos(*p),
-                escape(t)
-            );
-            next += 1
+        for note in &self.notes {
+            s += &note.xml(&pos(note.0), next, self.style, &mut colors);
+            next += 1;
         }
         for arrow in &self.arrows {
             let props = arrow.attributes(&pos);
@@ -325,6 +325,9 @@ impl Doc {
                 pos(arrow.1)
             );
             next += 1
+        }
+        if !self.notes.is_empty() {
+            s.insert_str(insert, &crate::captions::color_table(&colors));
         }
         s + "</page></CDXML>"
     }
@@ -540,14 +543,9 @@ impl Doc {
             .map(|a| a.p)
             .chain(self.figures.iter().flat_map(|f| f.corners()))
             .chain(self.arrows.iter().flat_map(|a| a.path()))
-            .chain(self.notes.iter().flat_map(|(p, t)| {
-                [
-                    *p,
-                    *p + vec2(
-                        self.style.caption * 0.7 * t.chars().count() as f32,
-                        self.style.caption,
-                    ),
-                ]
+            .chain(self.notes.iter().flat_map(|note| {
+                let r = note.layout(self.style).0;
+                [r.min.to_vec2(), r.max.to_vec2()]
             }))
         {
             lo = lo.min(p);

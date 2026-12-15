@@ -2,6 +2,7 @@
 mod amounts;
 mod analysis;
 mod arrows;
+mod captions;
 mod cdx;
 mod editor;
 mod figures;
@@ -45,6 +46,7 @@ fn main() -> eframe::Result<()> {
             style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 245);
             style.spacing.button_padding = vec2(9., 6.);
             cc.egui_ctx.set_style(style);
+            captions::install(&cc.egui_ctx);
             let mut app = workspace::Workspace::new();
             for p in std::env::args_os().skip(1) {
                 app.open(p.into())
@@ -481,7 +483,11 @@ impl Editor {
 impl Editor {
     fn draw_ui(&mut self, ctx: &Context) {
         let dirty = self.doc != self.saved;
-        if self.pending.is_none() && self.error.is_none() && self.smiles_input.is_none() {
+        if self.pending.is_none()
+            && self.error.is_none()
+            && self.smiles_input.is_none()
+            && self.caption.is_none()
+        {
             self.keys(ctx)
         }
         let name = self.filename();
@@ -663,8 +669,7 @@ impl Editor {
                     ui.label(&self.library.name);
                 }
                 if self.tool == Text {
-                    ui.label("Label");
-                    ui.add(TextEdit::singleline(&mut self.label).desired_width(150.));
+                    ui.small("Click to add or edit a caption");
                 }
             });
             ui.add_space(4.);
@@ -716,6 +721,7 @@ impl Editor {
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));
         self.library_ui(ctx);
+        self.caption_ui(ctx);
         if self.error.is_none() && self.smiles_input.is_some() {
             Modal::new(Id::new("smi")).show(ctx, |ui| {
                 ui.heading("Insert SMILES");

@@ -14,6 +14,7 @@ pub fn color(s: &str) -> Color32 {
     }
 }
 pub enum Mark {
+    CaptionSpan(crate::captions::Span),
     Path(Vec<V>, crate::figures::Pen),
     Line(V, V),
     Head(V, V, V),
@@ -27,6 +28,7 @@ impl Mark {
         let at = |v: V| o + v * z;
 
         match self {
+            Self::CaptionSpan(span) => span.paint(p, o, z),
             Self::Path(path, pen) => {
                 let [r, g, b] = pen.rgb;
                 let stroke = Stroke::new(
@@ -242,13 +244,8 @@ impl Doc {
         for arrow in &self.arrows {
             items.extend(arrow.marks())
         }
-        for (p, s) in &self.notes {
-            items.push(Text(
-                *p + vec2(style.caption * 0.28 * s.chars().count() as f32, 0.),
-                s.clone(),
-                style.caption,
-                style.color(),
-            ))
+        for note in &self.notes {
+            items.extend(note.layout(style).1.into_iter().map(CaptionSpan))
         }
         items
     }
@@ -294,6 +291,7 @@ impl Doc {
         );
         for mark in self.marks(colored) {
             s += &match mark {
+                Mark::CaptionSpan(span) => span.svg(),
                 Mark::Path(path, pen) => {
                     let [r, g, b] = pen.rgb;
                     let points = path

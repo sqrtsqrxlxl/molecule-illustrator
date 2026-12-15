@@ -35,7 +35,8 @@ fn interchange() {
     let other = Doc::parse(&mol, "mol").unwrap();
     assert_eq!(other.bonds, d.bonds);
     assert_eq!(other.summary(), d.summary());
-    d.notes.push((Vec2::ZERO, "A < B & C".into()));
+    d.notes
+        .push(captions::Caption::plain(Vec2::ZERO, "A < B & C".into()));
     d.arrows.push((Vec2::ZERO, vec2(24., 0.)).into());
     assert!(d.to_mol().is_err());
     let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
@@ -357,7 +358,9 @@ fn select_move_and_copy_annotations() {
     let tail = vec2(80., 140.);
     let head = vec2(190., 140.);
     e.doc.add(Vec2::ZERO, "C");
-    e.doc.notes.push((p, "sample".into()));
+    e.doc
+        .notes
+        .push(captions::Caption::plain(p, "sample".into()));
     e.doc.arrows.push((tail, head).into());
     let (_, ids) = e.select_drag(vec2(-12., -12.), vec2(200., 170.), false);
     assert_eq!(ids.len(), 3);
@@ -886,7 +889,8 @@ fn enclose_and_lasso() {
     let mut d = Doc::default();
     d.add(vec2(10., 10.), "C");
     d.add(vec2(80., 80.), "O");
-    d.notes.push((vec2(10., 60.), "a".into()));
+    d.notes
+        .push(captions::Caption::plain(vec2(10., 60.), "a".into()));
     d.arrows.push((vec2(30., 10.), vec2(80., 10.)).into());
     let path = [
         vec2(0., 0.),
@@ -959,4 +963,123 @@ fn shape_and_lasso_pointer_frames() {
     assert_eq!(e.selection.len(), 0);
     e.history(true);
     assert!(e.doc.figures.is_empty());
+}
+
+#[test]
+fn formatted_caption_exchange() {
+    let d = Doc::parse(include_str!("../examples/captions.bond"), "bond").unwrap();
+    let cdxml = d.cdxml();
+    assert!(cdxml.contains("Justification=\"Center\""));
+    for other in [
+        Doc::parse(&cdxml, "cdxml").unwrap(),
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+    ] {
+        assert_eq!(other.notes.len(), d.notes.len());
+        for (a, b) in other.notes.iter().zip(&d.notes) {
+            assert_eq!(a.1, b.1);
+            assert_eq!(a.2, b.2);
+        }
+    }
+    let svg = d.svg(true);
+    assert!(
+        svg.contains("font-weight=\"bold\"")
+            && svg.contains("font-style=\"italic\"")
+            && svg.contains("text-decoration=\"underline\"")
+    );
+    assert!(d.pdf(true).unwrap().starts_with(b"%PDF"));
+    let pix = d.raster(true, 2, true).unwrap();
+    if let Ok(path) = std::env::var("BONDPAPER_CAPTIONS") {
+        pix.save_png(path).unwrap()
+    }
+    let text = &d.notes[2];
+    let rect = text.layout(d.style).0;
+    assert_eq!(rect.right(), text.0.x);
+    assert!(rect.height() > 40.);
+    assert!(matches!(
+        editor::hit(&d, rect.center().to_vec2()),
+        editor::Hit::Note(2)
+    ));
+}
+#[test]
+fn caption_edits_preserve_ranges() {
+    let mut e = Editor::default();
+    e.begin_caption(vec2(30., 10.), None);
+    let c = &mut e.caption.as_mut().unwrap().caption;
+    c.replace_text("H2O".into());
+    let mut faces = c.faces();
+    faces[1].flags = 32;
+    c.set_faces(&faces);
+    c.replace_text("α H2O".into());
+    assert_eq!(c.faces()[3].flags, 32);
+    c.replace_text("βH2O".into());
+    assert_eq!(c.faces()[2].flags, 32);
+    e.apply_caption(false);
+    let original = e.doc.clone();
+    e.begin_caption(Vec2::ZERO, Some(0));
+    e.caption
+        .as_mut()
+        .unwrap()
+        .caption
+        .replace_text("βH2O\nsecond row".into());
+    e.apply_caption(false);
+    assert_eq!(e.doc.notes.len(), 1);
+    e.history(true);
+    assert_eq!(e.doc, original);
+    e.select_all();
+    e.copy();
+    e.paste();
+    assert_eq!(e.doc.notes[0].2, e.doc.notes[1].2);
+    e.begin_caption(Vec2::ZERO, Some(1));
+    e.apply_caption(true);
+    assert_eq!(e.doc, original);
+    e.doc.notes[0].2.runs[0].0 = usize::MAX;
+    assert!(e.doc.validate().is_err());
+}
+#[test]
+fn cdxml_formula_faces_and_legacy_notes() {
+    let d=Doc::parse(r#"<CDXML><page><t p="32 50"><s face="96">Na+</s><s> &amp; </s><s face="97">H2O</s></t></page></CDXML>"#,"cdxml").unwrap();
+    let text = &d.notes[0];
+    assert_eq!(text.1, "Na+ & H2O");
+    assert_eq!(text.faces()[2].flags, 64);
+    assert_eq!(text.faces()[7].flags, 33);
+    assert_eq!(Doc::parse(&d.cdxml(), "cdxml").unwrap().notes[0].1, text.1);
+    let old = Doc::parse(include_str!("../examples/steps.bond"), "bond").unwrap();
+    assert_eq!(old.notes[0].2, captions::Format::default());
+}
+
+#[test]
+fn caption_typing_and_keyboard_commit() {
+    let ctx = Context::default();
+    captions::install(&ctx);
+    let mut e = Editor::default();
+    e.begin_caption(Vec2::ZERO, None);
+    let frame = |e: &mut Editor, events, modifiers| {
+        let _ = ctx.run(
+            RawInput {
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| e.caption_ui(ctx),
+        );
+    };
+    frame(&mut e, vec![], Modifiers::NONE);
+    frame(&mut e, vec![Event::Text("A ⇌ B".into())], Modifiers::NONE);
+    frame(
+        &mut e,
+        vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }],
+        Modifiers::COMMAND,
+    );
+    assert!(
+        e.caption.is_none(),
+        "{:?}",
+        e.caption.as_ref().map(|d| &d.caption.1)
+    );
+    assert_eq!(e.doc.notes[0].1, "A ⇌ B");
 }

@@ -46,7 +46,7 @@ pub struct Doc {
     pub style: crate::style::DrawingStyle,
     pub atoms: Vec<Atom>,
     pub bonds: Vec<Bond>,
-    pub notes: Vec<(V, String)>,
+    pub notes: Vec<crate::captions::Caption>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<crate::figures::Figure>,
     pub arrows: Vec<crate::arrows::Shaft>,

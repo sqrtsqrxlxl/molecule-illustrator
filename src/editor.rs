@@ -68,9 +68,11 @@ pub(crate) fn hit(d: &Doc, p: V) -> Hit {
         Hit::Node(i)
     } else if let Some(i) = d.edge(p) {
         Hit::Edge(i)
-    } else if let Some(i) = d.notes.iter().position(|(a, s)| {
-        (p.y - a.y).abs() < 12. && p.x >= a.x - 4. && p.x <= a.x + 11. * s.chars().count() as f32
-    }) {
+    } else if let Some(i) = d
+        .notes
+        .iter()
+        .rposition(|note| note.layout(d.style).0.expand(4.).contains(p.to_pos2()))
+    {
         Hit::Note(i)
     } else if let Some(i) = d.arrows.iter().position(|arrow| arrow.touches(p)) {
         Hit::Arr(i)
@@ -105,7 +107,7 @@ pub struct Editor {
     pub colors: bool,
     pub snap: bool,
     pub status: String,
-    pub label: String,
+    pub caption: Option<crate::captions::Draft>,
     pub smiles_input: Option<String>,
     pub clip: Doc,
     pub start: Option<V>,
@@ -140,7 +142,7 @@ impl Default for Editor {
             colors: true,
             snap: true,
             status: "Ready".into(),
-            label: "R".into(),
+            caption: None,
             smiles_input: None,
             clip: Doc::default(),
             start: None,
@@ -195,9 +197,9 @@ impl Editor {
         for &Bond(a, b, k) in &self.clip.bonds {
             d.link(a + offset, b + offset, k)
         }
-        for (p, t) in &mut self.clip.notes {
-            *p += delta;
-            d.notes.push((*p, t.clone()))
+        for note in &mut self.clip.notes {
+            note.0 += delta;
+            d.notes.push(note.clone())
         }
         for f in &mut self.clip.figures {
             f.center += delta;
@@ -317,15 +319,7 @@ impl Editor {
                     d.atoms[i].q = (d.atoms[i].q + x).clamp(-8, 8)
                 }
             }
-            Text => {
-                if !self.label.trim().is_empty() {
-                    if let Hit::Note(i) = h {
-                        d.notes[i].1 = self.label.clone()
-                    } else {
-                        d.notes.push((p, self.label.clone()))
-                    }
-                }
-            }
+            Text => {}
             Arrow => d.arrows.push(crate::arrows::Shaft::new(
                 p,
                 if click {
@@ -489,7 +483,10 @@ impl Editor {
                 self.change(d)
             }
             if matches!(self.tool, Select | Lasso) && response.double_clicked() {
-                if let Some(i) = self.doc.near(q, 12.) {
+                if let Hit::Note(i) = hit(&self.doc, q) {
+                    self.begin_caption(q, Some(i));
+                    self.start = None
+                } else if let Some(i) = self.doc.near(q, 12.) {
                     self.selection = Default::default();
                     self.selection.atoms = self.doc.component(i);
                     self.start = None
@@ -540,8 +537,18 @@ impl Editor {
             };
             if released {
                 if r.contains(pos) {
-                    self.selection = ids;
-                    self.change(d)
+                    if self.tool == Text {
+                        let index = self.doc.notes.iter().rposition(|note| {
+                            note.layout(self.doc.style)
+                                .0
+                                .expand(4.)
+                                .contains(p.to_pos2())
+                        });
+                        self.begin_caption(p, index);
+                    } else {
+                        self.selection = ids;
+                        self.change(d)
+                    }
                 }
                 self.start = None
             } else {
@@ -564,11 +571,11 @@ impl Editor {
             }
         }
         for &i in &self.selection.notes {
-            if let Some((p, t)) = d.notes.get(i) {
-                let h = d.style.caption * z;
-                let w = h * 0.56 * t.chars().count() as f32;
+            if let Some(note) = d.notes.get(i) {
+                let bounds = note.layout(d.style).0;
                 painter.rect_filled(
-                    Rect::from_center_size(o + *p * z + vec2(w / 2., 0.), vec2(w + 8., h + 6.)),
+                    Rect::from_min_max(o + bounds.min.to_vec2() * z, o + bounds.max.to_vec2() * z)
+                        .expand(3.),
                     3.,
                     BLUE.gamma_multiply(0.16),
                 );

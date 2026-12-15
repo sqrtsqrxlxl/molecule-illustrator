@@ -115,11 +115,16 @@ impl Editor {
 }
 impl eframe::App for Workspace {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) && self.next_dirty(0) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.tabs[self.current].caption.is_some() || self.next_dirty(0))
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose)
         }
         let e = &self.tabs[self.current];
-        let blocked = e.pending.is_some() || e.error.is_some() || e.smiles_input.is_some();
+        let blocked = e.pending.is_some()
+            || e.error.is_some()
+            || e.smiles_input.is_some()
+            || e.caption.is_some();
         if !blocked {
             for path in ctx.input(|i| {
                 i.raw

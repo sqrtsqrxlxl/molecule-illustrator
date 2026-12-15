@@ -18,8 +18,8 @@ impl Selection {
                 ids.atoms.push(i)
             }
         }
-        for (i, (p, _)) in d.notes.iter().enumerate() {
-            if contains(*p) {
+        for (i, note) in d.notes.iter().enumerate() {
+            if contains(note.0) {
                 ids.notes.push(i)
             }
         }

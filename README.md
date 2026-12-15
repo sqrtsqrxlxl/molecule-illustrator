@@ -63,6 +63,14 @@ Style controls line width, multiple-bond spacing, ink, atom and caption sizes, v
 
 Box-select atoms, captions and arrows together. Shift-click toggles individual objects. Drag a selection to move it, use arrow keys to nudge by one unit or Shift+arrows for ten, and press Ctrl+D to duplicate. Drag the end of a single arrow to resize or redirect it.
 
+### Formatted captions
+
+Choose **Text** or press **T**, then click the canvas. Click an existing caption with Text or double-click it with Select to edit. Enter inserts a new line. Use Ctrl+Enter or Apply to commit the changes together, or Esc to cancel.
+
+Select characters to format them. With no selection the controls affect the whole caption. Use bold, italic, underline, size, color, subscript or superscript. Alignment applies to the entire caption. **Formula** lowers digits and raises plus and minus signs. It is a formatting shortcut for simple formulas. Select isotope numbers or charge magnitudes separately and choose Superscript where needed.
+
+See [the caption example](examples/captions.bond). Editable captions are stored in .bond and exported to SVG, PNG and PDF. CDXML exchange implements a subset of [text runs](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/DataType/CDXString.htm) and [justification](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Justification.htm). Imported typefaces are normalized. Font availability can affect spacing and symbol coverage. The Windows editor uses installed Arial and Segoe UI Symbol when available.
+
 ### Drawing illustrations
 
 Choose **Shapes** beside Lasso, then select the shape in the Illustration toolbar. The [illustration gallery](examples/illustrations.bond) includes lines, plain and rounded rectangles, ellipses, three bracket styles and three orbital diagrams. Drag to size a shape or click to place one at the default size. Hold Shift for equal sides or 45° line increments. Each object stores a pen color, width and dash setting.
