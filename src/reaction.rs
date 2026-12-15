@@ -78,7 +78,7 @@ impl Doc {
     pub fn reaction(&self) -> Result<Reaction> {
         self.step(0)
     }
-    pub fn step(&self, index: usize) -> Result<Reaction> {
+    pub fn step_groups(&self, index: usize) -> Result<(Vec<Vec<usize>>, usize)> {
         let arrows: Vec<_> = self.arrows.iter().filter(|a| a.2.reaction()).collect();
         let arrow = arrows.get(index).ok_or("Choose a reaction arrow")?;
         let (a, b) = (arrow.0, arrow.1);
@@ -136,9 +136,9 @@ impl Doc {
                 continue;
             }
             if t <= 0. {
-                lhs.push(molecule)
+                lhs.push(ids)
             } else if t >= v.length() {
-                rhs.push(molecule)
+                rhs.push(ids)
             } else {
                 return Err("Move molecules beyond the arrow endpoints".into());
             }
@@ -148,6 +148,17 @@ impl Doc {
         }
         let left = lhs.len();
         lhs.extend(rhs);
+        Ok((lhs, left))
+    }
+    pub fn step(&self, index: usize) -> Result<Reaction> {
+        let (groups, left) = self.step_groups(index)?;
+        let arrow = self
+            .arrows
+            .iter()
+            .filter(|a| a.2.reaction())
+            .nth(index)
+            .ok_or("Choose a reaction arrow")?;
+        let lhs: Vec<_> = groups.iter().map(|ids| self.subset(ids)).collect();
         let n = lhs.len();
         if n > 32 {
             return Err("Up to 32 species per step".into());
@@ -276,6 +287,7 @@ impl Editor {
                     }
                 });
         }
+        self.map_report(ui);
         let result = if steps.len() == 1 {
             self.doc.reaction()
         } else {

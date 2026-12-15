@@ -24,7 +24,7 @@ The standalone executable accepts one or more file paths. For an example, open [
 - Press Esc for selection. Drag a box around atoms, double-click an atom for its component, or drag a selection to move it. Right-click to erase. Hold Space to pan. Scroll to zoom and press Home to fit.
 - Hover an atom and press O, N, C, S, H, B for bromine, Shift+B for boron, or L for chlorine. Plus and minus adjust charge. Over a bond, use 1–3 for order, W or H for wedges, D for dashed, Y for wavy, B for bold, A for benzene, or 4–8 for other rings.
 - Use Edit for cleanup, rotation, mirroring, SMILES insertion and copying. Structure copy and paste use an in-app buffer. Copy as SMILES writes system clipboard text.
-- Save as .bond to keep editable objects. Import or export subsets of .cdx, .cdxml, .mol (V2000) and .smi (one SMILES string). Export .svg for vector illustrations. Keep original files, especially those with stereo, annotations or advanced data.
+- Save as .bond to keep editable objects. Import or export subsets of .cdx, .cdxml, .mol (V2000), .rxn (V2000) and .smi (one molecule or reaction string). Export .svg for vector illustrations. Keep original files, especially those with stereo, annotations or advanced data.
 
 ### Test
 
@@ -78,3 +78,13 @@ Choose Arrow or press A over blank space. Use the style list to choose a reactio
 Open [the two-step example](examples/steps.bond) and choose Analyze. Pick a step or select a reaction arrow on the drawing. The panel uses forward, equilibrium and dashed arrows in drawing order. Arrange parallel steps end to end with intermediates between arrows. Rows are separated by their centerlines. Nonparallel steps, overlapping shafts or ambiguous molecule placement can prevent analysis.
 
 Choose an input species and enter its amount in mmol or mg. The yield slider scales all predicted product amounts. Copy table provides tab-separated values. Each arrow retains its settings in .bond projects and undo history. Amounts are independent between steps. The editor does not infer limiting reagents or carry intermediate yields into later steps.
+
+### Atom maps and reaction exchange
+
+Open [the mapped example](examples/mapped.smi) and choose **Analyze → Atom maps and changes**. The example omits a byproduct deliberately. The panel still identifies the change in bond order between atoms 2 and 3. It compares formal charges and bonds between paired, explicitly drawn atoms. Stereochemistry and implicit hydrogen changes are outside this comparison.
+
+With Select active, click one atom and Shift-click its counterpart across the arrow. Choose **Map**, set a positive number and click **Assign**. Each number can occur once per side for this analysis. Partners must have the same element and isotope. Use Clear selected or Clear all maps to remove numbers. Undo restores the previous assignment.
+
+**Suggest pairs for step** matches unique elements and isotopes first, then looks for unique matches with the same mapped neighbors. It preserves existing labels. Review the suggestions manually, especially when a diagram omits species or includes rearrangements. In a sequence, check each step after changing a shared intermediate.
+
+The editor reads and writes two-sided [reaction SMILES](https://www.daylight.com/dayhtml/doc/theory/theory.smiles.html) and [V2000 RXN](https://kb.chemaxon.com/display/lts-europium/mdl-molfiles-rgfiles-sdfiles-rxnfiles-rdfiles-formats.md) with a single forward arrow. Omit agents and annotations. Import lays out the two sides again. V2000 map numbers range from 1 to 999. Projects and SMILES accept 1 to 65535. CDX and CDXML export require clearing maps first. Save a .bond project to retain layout and amount settings.

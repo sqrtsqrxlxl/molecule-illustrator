@@ -125,6 +125,34 @@ impl Doc {
             }
         }
         for (i, a) in self.atoms.iter().enumerate() {
+            if a.map != 0 {
+                let down = vec2(0., 1.);
+                let mut directions = vec![down, vec2(0., -1.), vec2(0.7, 0.8), vec2(-0.7, 0.8)];
+                if a.q != 0 || a.isotope != 0 {
+                    directions.remove(1);
+                }
+                let score = |dir: V| {
+                    self.bonds
+                        .iter()
+                        .filter(|b| b.0 == i || b.1 == i)
+                        .map(|b| {
+                            (self.atoms[b.0 + b.1 - i].p - a.p)
+                                .normalized()
+                                .dot(dir.normalized())
+                        })
+                        .fold(-1f32, f32::max)
+                };
+                let dir = directions
+                    .into_iter()
+                    .min_by(|x, y| score(*x).total_cmp(&score(*y)))
+                    .unwrap_or(down);
+                items.push(Text(
+                    a.p + dir * 19.,
+                    format!(":{}", a.map),
+                    11.,
+                    Color32::from_rgb(0, 117, 115),
+                ));
+            }
             if !visible(i) {
                 continue;
             }

@@ -6,9 +6,11 @@ mod editor;
 mod files;
 mod isotopes;
 mod layout;
+mod mapping;
 mod model;
 mod reaction;
 mod render;
+mod rxn;
 mod selection;
 mod smiles;
 mod style;
@@ -92,9 +94,13 @@ impl Editor {
             match ext {
                 "svg" => self.doc.svg(self.colors),
                 "mol" => self.doc.to_mol()?,
+                "rxn" => self.doc.to_rxn()?,
                 "sdf" => self.doc.to_sdf()?,
                 "smi" => self.doc.smiles()?,
-                "cdxml" => self.doc.cdxml(),
+                "cdxml" => {
+                    self.doc.check_unmapped()?;
+                    self.doc.cdxml()
+                }
                 _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
             }
             .into_bytes()
@@ -443,6 +449,7 @@ impl Editor {
                         ("CDXML (.cdxml)", "cdxml"),
                         ("CDX (.cdx)", "cdx"),
                         ("MDL Molfile", "mol"),
+                        ("Reaction (.rxn)", "rxn"),
                         ("SDF by molecule", "sdf"),
                         ("SMILES", "smi"),
                         ("SVG drawing", "svg"),
@@ -569,6 +576,7 @@ impl Editor {
                     }
                 }
                 ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
+                ui.menu_button("Map", |ui| self.map_menu(ui));
                 ui.menu_button("More", |ui| {
                     for (i, e) in ELEMENTS.iter().enumerate().skip(18) {
                         if ui.button(e.0).clicked() {
@@ -648,6 +656,10 @@ impl Editor {
                                 let delta = self.doc.bounds().1.x - d.bounds().0.x + 60.;
                                 for atom in &mut d.atoms {
                                     atom.p.x += delta
+                                }
+                                for arrow in &mut d.arrows {
+                                    arrow.0.x += delta;
+                                    arrow.1.x += delta;
                                 }
                                 let saved = std::mem::replace(&mut self.clip, d);
                                 self.paste();

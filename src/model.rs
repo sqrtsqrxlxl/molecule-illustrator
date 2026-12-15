@@ -35,6 +35,8 @@ pub struct Atom {
     pub q: i32,
     #[serde(default)]
     pub isotope: u16,
+    #[serde(default)]
+    pub map: u16,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Bond(pub usize, pub usize, pub u8);
@@ -61,6 +63,7 @@ impl Doc {
             e: e.into(),
             q: 0,
             isotope: 0,
+            map: 0,
         });
         self.atoms.len() - 1
     }

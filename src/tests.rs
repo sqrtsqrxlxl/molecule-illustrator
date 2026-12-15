@@ -589,3 +589,110 @@ fn per_step_amounts() {
     bad.arrows[0].4.extent = -1.;
     assert!(bad.validate().is_err());
 }
+
+#[test]
+fn mapped_reaction_exchange() {
+    let d = Doc::parse(include_str!("../examples/mapped.smi"), "smi").unwrap();
+    let report = d.map_changes(0).unwrap();
+    assert_eq!(report.len(), 2);
+    assert!(report[1].contains(":2") && report[1].contains(":3"));
+    assert!(d.step(0).is_err()); // deliberately missing hydrogen byproduct
+    let rxn = d.to_rxn().unwrap();
+    if let Ok(folder) = std::env::var("BONDPAPER_INTEROP") {
+        let dir = std::path::Path::new(&folder);
+        std::fs::write(dir.join("export.rxn"), &rxn).unwrap();
+        std::fs::write(dir.join("export.smi"), d.smiles().unwrap()).unwrap();
+        if let Ok(block) = std::fs::read_to_string(dir.join("external.rxn")) {
+            assert_eq!(
+                Doc::parse(&block, "rxn").unwrap().map_changes(0).unwrap(),
+                report
+            );
+        }
+    }
+    assert_eq!(rxn.lines().nth(4), Some("  1  1"));
+    assert_eq!(rxn.matches("$MOL").count(), 2);
+    for copy in [
+        Doc::parse(&rxn.replace('\n', "\r\n"), "rxn").unwrap(),
+        Doc::from_smiles(&d.smiles().unwrap()).unwrap(),
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+    ] {
+        assert_eq!(copy.map_changes(0).unwrap(), report);
+        assert_eq!(copy.smiles().unwrap(), d.smiles().unwrap());
+    }
+    assert!(d.svg(false).contains(">:1</text>"));
+    if let Ok(path) = std::env::var("BONDPAPER_MAP_SHEET") {
+        d.raster(false, 3, true).unwrap().save_png(path).unwrap()
+    }
+    assert!(Doc::parse(&(rxn.clone() + "$MOL\n"), "rxn").is_err());
+    assert!(Doc::parse(&rxn.replace("  1  1\n$MOL", "  1  1  1\n$MOL"), "rxn").is_err());
+    for bad in [
+        "CC>O>CO",
+        "CC>>",
+        "C>>>O",
+        ">>C",
+        "[CH4:0]",
+        "[CH4:65536]",
+        "[CH4:]",
+    ] {
+        assert!(Doc::from_smiles(bad).is_err(), "{bad}")
+    }
+}
+#[test]
+fn mapped_atom_fields() {
+    let mut d = Doc::from_smiles("[13CH3:127][O-:999]").unwrap();
+    let mol = d.to_mol().unwrap();
+    assert_eq!(&mol.lines().nth(4).unwrap()[60..63], "127");
+    assert_eq!(&mol.lines().nth(5).unwrap()[60..63], "999");
+    for copy in [
+        Doc::parse(&mol, "mol").unwrap(),
+        Doc::parse(&d.to_sdf().unwrap(), "sdf").unwrap(),
+    ] {
+        assert_eq!(copy.smiles().unwrap(), "[13CH3:127][O-:999]");
+    }
+    assert!(d.to_cdx().is_err());
+    d.atoms[0].map = 1000;
+    assert!(d.to_mol().is_err());
+}
+#[test]
+fn map_suggestions_and_manual_pairs() {
+    let d = Doc::from_smiles("CCO>>CC=O").unwrap();
+    assert!(d.assign_map(0, &[0, 1], 3).is_err());
+    assert!(d.assign_map(0, &[0, 5], 3).is_err());
+    let d = d.assign_map(0, &[2, 5], 7).unwrap();
+    let (paired, count) = d.suggest_maps(0).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(paired.atoms[2].map, 7);
+    assert_eq!(paired.atoms[0].map, paired.atoms[3].map);
+    assert_eq!(paired.suggest_maps(0).unwrap().1, 0);
+    let d = Doc::from_smiles("CC>>C=C").unwrap();
+    assert_eq!(d.suggest_maps(0).unwrap().1, 0);
+    let mut e = Editor {
+        doc: d,
+        ..Default::default()
+    };
+    e.change(e.doc.assign_map(0, &[0, 3], 42).unwrap());
+    e.history(true);
+    assert_eq!(e.doc.atoms[0].map, 0);
+    e.history(false);
+    assert_eq!(e.doc.atoms[3].map, 42);
+    assert_eq!(e.doc.suggest_maps(0).unwrap().1, 1);
+}
+#[test]
+fn mapped_bond_and_charge_changes() {
+    let d = Doc::from_smiles("[CH3:1][Cl:2].[OH-:3]>>[CH3:1][OH:3].[Cl-:2]").unwrap();
+    let lines = d.map_changes(0).unwrap();
+    for category in ["Broken", "Formed", "Charge"] {
+        assert!(lines.iter().any(|s| s.starts_with(category)))
+    }
+    assert_eq!(
+        Doc::parse(&d.to_rxn().unwrap(), "rxn")
+            .unwrap()
+            .map_changes(0)
+            .unwrap(),
+        lines
+    );
+    assert!(Doc::from_smiles("[CH3:1][CH3:1]>>C")
+        .unwrap()
+        .map_changes(0)
+        .is_err());
+}

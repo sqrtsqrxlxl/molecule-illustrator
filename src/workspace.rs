@@ -77,7 +77,7 @@ impl Workspace {
                 if let Some(paths) = FileDialog::new()
                     .add_filter(
                         "Chemical drawing",
-                        &["bond", "cdx", "cdxml", "mol", "sdf", "smi"],
+                        &["bond", "cdx", "cdxml", "mol", "rxn", "sdf", "smi"],
                     )
                     .pick_files()
                 {

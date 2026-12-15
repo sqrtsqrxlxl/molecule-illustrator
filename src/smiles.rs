@@ -8,6 +8,13 @@ impl Doc {
         if !input.is_ascii() || input.is_empty() || input.len() > 4096 {
             return Err("Expected a short ASCII SMILES string".into());
         }
+        if input.contains('>') {
+            let (l, r) = input
+                .split_once(">>")
+                .filter(|(l, r)| !l.contains('>') && !r.contains('>'))
+                .ok_or("Expected reactants>>products without agents")?;
+            return Self::assemble(vec![Self::from_smiles(l)?, Self::from_smiles(r)?], 1);
+        }
         let mut chars = input.chars().peekable();
         let mut doc = Self::default();
         let mut cur: Option<usize> = None;
@@ -103,6 +110,7 @@ impl Doc {
                     {
                         return Err(format!("Unsupported SMILES atom {e}"));
                     }
+                    let mut map = 0;
                     let mut q = 0;
                     let mut h = 0;
                     if bracket {
@@ -116,6 +124,16 @@ impl Doc {
                                 .next_if(char::is_ascii_digit)
                                 .map_or(1, |c| c as i32 - 48);
                             q = if sign == '+' { amount } else { -amount }
+                        }
+                        if chars.next_if_eq(&':').is_some() {
+                            let digits: String =
+                                std::iter::from_fn(|| chars.next_if(char::is_ascii_digit))
+                                    .collect();
+                            map = digits
+                                .parse::<u16>()
+                                .ok()
+                                .filter(|&n| n > 0)
+                                .ok_or("Expected map number 1-65535")?;
                         }
                         if chars.next() != Some(']') {
                             return Err("Unsupported bracket, isotope or stereochemistry".into());
@@ -142,6 +160,7 @@ impl Doc {
                     let j = doc.add(p, &e);
                     doc.atoms[j].q = q;
                     doc.atoms[j].isotope = isotope;
+                    doc.atoms[j].map = map;
                     if let Some(i) = cur {
                         doc.link(i, j, pending.take().unwrap_or(1))
                     }
@@ -216,6 +235,15 @@ impl Doc {
         doc.validate()
     }
     pub fn smiles(&self) -> Result<String> {
+        if !self.arrows.is_empty() {
+            let (groups, left) = self.exchange_groups()?;
+            let side = |ids: &[Vec<usize>]| self.subset(&ids.concat()).smiles();
+            let out = format!("{}>>{}", side(&groups[..left])?, side(&groups[left..])?);
+            if out.len() > 4096 {
+                return Err("Reaction exceeds SMILES size limit".into());
+            }
+            return Ok(out);
+        }
         if self.atoms.iter().any(|a| special(&a.e) || a.e == "Se") {
             return Err("Use CDXML for special atoms".into());
         }
@@ -283,7 +311,8 @@ impl Doc {
                 return Err("Check valence before exporting SMILES".into());
             }
             let mut s = a.e.clone();
-            if a.isotope != 0
+            if a.map != 0
+                || a.isotope != 0
                 || a.q != 0
                 || matches!(s.as_str(), "H" | "Na" | "K" | "Si" | "Li" | "Mg")
             {
@@ -301,6 +330,9 @@ impl Doc {
                 }
                 if a.isotope != 0 {
                     s = format!("{}{s}", a.isotope)
+                }
+                if a.map != 0 {
+                    s += &format!(":{}", a.map)
                 }
                 s = format!("[{s}]")
             }

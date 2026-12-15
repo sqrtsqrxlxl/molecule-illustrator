@@ -161,6 +161,7 @@ impl Doc {
         doc.validate()
     }
     pub fn to_cdx(&self) -> Result<Vec<u8>> {
+        self.check_unmapped()?;
         if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());
         }

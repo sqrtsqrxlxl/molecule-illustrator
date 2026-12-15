@@ -22,6 +22,7 @@ impl Doc {
         let d: Self = match ext {
             "cdxml" => Self::xml(s)?,
             "mol" => Self::mol(s)?,
+            "rxn" => Self::rxn(s)?,
             "sdf" => Self::sdf(s)?,
             "smi" => Self::from_smiles(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
@@ -416,6 +417,9 @@ impl Doc {
                     .filter(|n| *n != 0)
                     .ok_or("Invalid mass difference")?;
             }
+            if let Some(field) = line.get(60..63).map(str::trim).filter(|v| !v.is_empty()) {
+                d.atoms[i].map = field.parse().map_err(|_| "Invalid atom map")?;
+            }
             d.atoms[i].q = match num(line, 36).unwrap_or(0) {
                 0 => 0,
                 k @ (1..=3 | 5..=7) => 4 - k as i32,
@@ -467,6 +471,9 @@ impl Doc {
         Err("Missing M  END".into())
     }
     pub fn to_mol(&self) -> Result<String> {
+        if self.atoms.iter().any(|a| a.map > 999) {
+            return Err("V2000 map numbers must be below 1000".into());
+        }
         if !self.notes.is_empty()
             || !self.arrows.is_empty()
             || self.atoms.len() > 999
@@ -488,11 +495,12 @@ impl Doc {
         );
         for a in &self.atoms {
             s += &format!(
-                "{:10.4}{:10.4}{:10.4} {:3} 0  0  0  0  0  0  0  0  0  0  0  0\n",
+                "{:10.4}{:10.4}{:10.4} {:3} 0  0  0  0  0  0  0  0  0{:3}  0  0\n",
                 a.p.x / 32.,
                 -a.p.y / 32.,
                 0.,
-                a.e
+                a.e,
+                a.map
             )
         }
         for &Bond(a, b, k) in &self.bonds {
