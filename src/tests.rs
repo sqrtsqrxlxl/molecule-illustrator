@@ -1,0 +1,133 @@
+use super::*;
+use model::{Bond, L};
+fn benzene() -> Doc {
+    let mut d = Doc::default();
+    d.ring(Vec2::ZERO, 6, true);
+    d
+}
+#[test]
+fn aromatic_formula() {
+    let d = benzene();
+    assert_eq!(d.summary(), ("C6H6".into(), "78.114 g/mol".into()));
+    assert_eq!(d.component(3).len(), 6);
+}
+#[test]
+fn fused_aromatic() {
+    for i in 0..6 {
+        let mut d = benzene();
+        let Bond(a, b, _) = d.bonds[i];
+        let midpoint = (d.atoms[a].p + d.atoms[b].p) * 0.5;
+        d.ring(midpoint * 1.08, 6, true);
+        assert_eq!(d.atoms.len(), 10);
+        assert_eq!(d.bonds.len(), 11);
+        assert_eq!(d.summary().0, "C10H8");
+        assert_ne!(d.summary().1, "Check valence");
+    }
+}
+#[test]
+fn interchange() {
+    let mut d = benzene();
+    let i = d.add(vec2(0., -2. * L), "N");
+    d.atoms[i].q = 1;
+    d.link(0, i, 4);
+    assert_eq!(d.summary().0, "C6H8N (+1)");
+    let mol = d.to_mol().unwrap();
+    let other = Doc::parse(&mol, "mol").unwrap();
+    assert_eq!(other.bonds, d.bonds);
+    assert_eq!(other.summary(), d.summary());
+    d.notes.push((Vec2::ZERO, "A < B & C".into()));
+    d.arrows.push((Vec2::ZERO, vec2(24., 0.)));
+    assert!(d.to_mol().is_err());
+    let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(other.summary(), d.summary());
+    assert_eq!(other.notes[0].1, d.notes[0].1);
+    assert_eq!(other.arrows.len(), 1);
+    roxmltree::Document::parse(&d.svg(true)).unwrap();
+    assert_eq!(
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        d
+    );
+}
+#[test]
+fn interactions() {
+    let mut app = Editor::default();
+    let a = vec2(0., 0.);
+    let b = vec2(51., 2.);
+    let (d, _) = app.gesture(Draw(1), a, b, false);
+    assert_eq!(d.atoms[1].p, vec2(L, 0.));
+    app.change(d);
+    let (d, _) = app.gesture(Atom(4), b, b, false);
+    app.change(d);
+    assert_eq!(app.doc.summary().0, "CH4O");
+    let (d, _) = app.gesture(Draw(1), b / 2., b / 2., false);
+    app.change(d);
+    assert_eq!(app.doc.summary().0, "CH2O");
+    app.history(true);
+    assert_eq!(app.doc.summary().0, "CH4O");
+    app.history(false);
+    assert_eq!(app.doc.summary().0, "CH2O");
+    app.copy();
+    app.paste();
+    assert_eq!(app.doc.summary().0, "C2H4O2");
+    app.delete();
+    assert_eq!(app.doc.summary().0, "CH2O");
+}
+#[test]
+fn invalid_inputs() {
+    let mut d = benzene();
+    d.bonds[0].0 = 999;
+    assert!(Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").is_err());
+    assert!(Doc::parse(
+        "<CDXML><page><n id='1' p='1 2' Element='7' Isotope='15'/></page></CDXML>",
+        "cdxml"
+    )
+    .is_err());
+    assert!(Doc::parse("bad", "mol").is_err());
+}
+#[test]
+fn real_pointer_frames() {
+    let mut app = Editor::default();
+    let ctx = Context::default();
+    let mut frame = |events| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.canvas(ui));
+            },
+        );
+    };
+    frame(vec![]);
+    let a = pos2(300., 250.);
+    let b = pos2(350., 250.);
+    for (pos, pressed) in [(a, true), (b, false)] {
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ])
+    }
+    assert_eq!(app.doc.bonds.len(), 1);
+}
+#[test]
+#[ignore = "Requires a local ChemDraw installation"]
+fn installed_cdxml() {
+    let path = std::env::var("CHEMDRAW_NICKNAMES").unwrap();
+    for name in ["Ac", "Me", "Et", "Ph", "Bn", "1-Naph"] {
+        let file =
+            fs::read_to_string(std::path::Path::new(&path).join(format!("{name}.cdxml"))).unwrap();
+        let d = Doc::parse(&file, "cdxml").unwrap_or_else(|e| panic!("{name}: {e}"));
+        println!("{name}: {} atoms {} bonds", d.atoms.len(), d.bonds.len());
+        assert_eq!(d.atoms.iter().filter(|a| a.e == "*").count(), 1);
+        let other = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+        assert_eq!(other.bonds.len(), d.bonds.len());
+        assert_eq!(other.atoms.len(), d.atoms.len())
+    }
+}
