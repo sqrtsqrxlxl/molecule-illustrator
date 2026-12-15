@@ -80,7 +80,7 @@ impl Doc {
             if style.landscape {
                 std::mem::swap(&mut w, &mut h)
             }
-            let (lo, hi) = self.bounds();
+            let (lo, hi) = self.drawing_bounds();
             let size = hi - lo + Vec2::splat(120.);
             let scale = ((w - style.margin * 2.) / size.x)
                 .min((h - style.margin * 2.) / size.y)

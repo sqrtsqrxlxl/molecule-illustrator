@@ -73,7 +73,7 @@ impl Mark {
     }
 }
 impl Doc {
-    pub fn marks(&self, colored: bool) -> Vec<Mark> {
+    pub fn base_marks(&self, colored: bool) -> Vec<Mark> {
         use Mark::*;
         let mut items = vec![];
         let vals = self.valences();
@@ -322,7 +322,7 @@ impl Doc {
         Ok(buffer)
     }
     pub fn svg(&self, colored: bool) -> String {
-        let (lo, hi) = self.bounds();
+        let (lo, hi) = self.drawing_bounds();
         let size = hi - lo + V::splat(120.);
         let [r, g, b] = self.style.ink;
         let ink = format!("#{r:02x}{g:02x}{b:02x}");

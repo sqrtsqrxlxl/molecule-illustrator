@@ -13,6 +13,7 @@ mod isotopes;
 mod layout;
 mod mapping;
 mod model;
+mod numbering;
 mod periodic;
 mod reaction;
 mod render;
@@ -149,6 +150,15 @@ impl Editor {
             return Err(e.to_string());
         }
         self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
+        if self.doc.atoms.iter().any(|a| !a.number.empty()) {
+            if matches!(ext, "smi" | "mol" | "sdf" | "rxn") {
+                self.status += " · Atom numbers omitted";
+            } else if matches!(ext, "cdxml" | "cdx")
+                && self.doc.atoms.iter().any(|a| a.number.offset.is_some())
+            {
+                self.status += " · Number positions reset";
+            }
+        }
         if ext == "bond" {
             self.source = None;
             self.path = Some(p);
@@ -668,6 +678,12 @@ impl Editor {
                 }
                 ui.menu_button("Atom", |ui| self.atom_menu(ui));
                 ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
+                if ui
+                    .selectable_label(self.tool == Number, "Numbers")
+                    .clicked()
+                {
+                    self.start_numbering()
+                }
                 ui.menu_button("Map", |ui| self.map_menu(ui));
                 ui.menu_button("More", |ui| {
                     for (i, e) in ELEMENTS.iter().enumerate().skip(18).take(3) {
@@ -690,6 +706,9 @@ impl Editor {
             });
             ui.add_space(4.);
         });
+        if self.tool == Number {
+            TopBottomPanel::top("numbering").show(ctx, |ui| self.number_ui(ui));
+        }
         if matches!(self.tool, Figure(_)) || !self.selection.figures.is_empty() {
             TopBottomPanel::top("illustrations").show(ctx, |ui| self.figure_options(ui));
         }

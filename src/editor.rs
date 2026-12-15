@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub enum Tool {
     Template,
     Select,
+    Number,
     Lasso,
     Figure(crate::figures::FigureKind),
     Erase,
@@ -26,6 +27,7 @@ impl Tool {
         match self {
             Template => "Template",
             Select => "Select",
+            Number => "Atom numbering",
             Lasso => "Lasso",
             Figure(k) => k.name(),
             Erase => "Erase",
@@ -103,6 +105,7 @@ pub struct Editor {
     pub fit: bool,
     pub analysis_open: bool,
     pub numbering: bool,
+    pub numbers: crate::numbering::Numbering,
     pub reaction_step: usize,
     pub map_number: u16,
     pub grid: bool,
@@ -139,6 +142,7 @@ impl Default for Editor {
             fit: false,
             analysis_open: false,
             numbering: false,
+            numbers: Default::default(),
             reaction_step: 0,
             map_number: 1,
             grid: true,
@@ -325,7 +329,7 @@ impl Editor {
                     d.atoms[i].q = (d.atoms[i].q + x).clamp(-8, 8)
                 }
             }
-            Text => {}
+            Text | Number => {}
             Arrow => d.arrows.push(crate::arrows::Shaft::new(
                 p,
                 if click {
@@ -423,7 +427,7 @@ impl Editor {
         let painter = ui.painter_at(r);
         let c = r.center();
         if self.fit {
-            let (lo, hi) = self.doc.bounds();
+            let (lo, hi) = self.doc.drawing_bounds();
             self.pan = -(hi + lo) * 0.5;
             self.zoom = ((r.width() - 96.) / (hi.x - lo.x + 80.))
                 .min((r.height() - 96.) / (hi.y - lo.y + 80.))
@@ -545,7 +549,9 @@ impl Editor {
             };
             if released {
                 if r.contains(pos) {
-                    if self.tool == Text {
+                    if self.tool == Number {
+                        self.click_number(p, shift)
+                    } else if self.tool == Text {
                         let index = self.doc.notes.iter().rposition(|note| {
                             note.layout(self.doc.style)
                                 .0

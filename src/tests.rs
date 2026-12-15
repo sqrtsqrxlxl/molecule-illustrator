@@ -1360,3 +1360,114 @@ fn invalid_and_ambiguous_h_counts() {
     );
     assert_eq!(d.svg(false).matches("<circle ").count(), 2);
 }
+
+#[test]
+fn numbering_series_and_scope() {
+    use numbering::{Numbering, Series};
+    let mut n = Numbering {
+        series: Series::Upper,
+        ..Default::default()
+    };
+    assert_eq!(n.label(27), "AA");
+    n.series = Series::Lower;
+    assert_eq!(n.label(52), "az");
+    n.series = Series::Roman;
+    assert_eq!(n.label(944), "CMXLIV");
+    let mut d = Doc::from_smiles("CO.CC").unwrap();
+    d.atoms[1].map = 23;
+    d.atoms[0].number.set("X-I'".into());
+    n.prefix = "X-".into();
+    n.suffix = "'".into();
+    n.reverse = true;
+    n.restart = true;
+    assert_eq!(n.assign(&mut d, &[1, 2, 3]), 3);
+    assert_eq!(
+        d.atoms
+            .iter()
+            .map(|a| a.number.text.as_str())
+            .collect::<Vec<_>>(),
+        ["X-I'", "X-II'", "X-II'", "X-I'"]
+    );
+    assert_eq!(d.atoms[1].map, 23);
+    let mut d = d.expand_h(&[1]).unwrap();
+    n.assign(&mut d, &[4]);
+    assert!(d.atoms[4].number.empty());
+    n.skip_h = false;
+    n.assign(&mut d, &[4]);
+    assert_eq!(d.collapse_h(&[]), d);
+}
+#[test]
+fn number_editing_and_history() {
+    let mut e = Editor {
+        doc: benzene(),
+        ..Default::default()
+    };
+    let p = e.doc.atoms[0].p;
+    e.start_numbering();
+    e.click_number(p, false);
+    e.click_number(e.doc.atoms[1].p, false);
+    let c = e.doc.label_positions(&e.doc.base_marks(false))[0].1;
+    let (d, s) = e.select_drag(c, p + vec2(60., 0.), false);
+    e.change(d);
+    e.selection = s;
+    e.transform(std::f32::consts::FRAC_PI_2, false);
+    assert!((e.doc.atoms[0].number.offset.unwrap() - vec2(0., 60.)).length() < 0.01);
+    e.copy();
+    e.paste();
+    assert_eq!(e.doc.atoms[6].number, e.doc.atoms[0].number);
+    e.history(true);
+    e.click_number(p, true);
+    assert!(e.doc.atoms[0].number.empty());
+    e.history(true);
+    assert_eq!(e.doc.atoms[0].number.text, "1");
+    e.start_numbering();
+    e.click_number(p, true);
+    e.selection.delete(&mut e.doc);
+    assert_eq!(e.doc.atoms[0].number.text, "2");
+}
+#[test]
+fn number_exchange() {
+    let mut d = Doc::from_smiles("CCO").unwrap();
+    d.atoms[0].number.set("2a".into());
+    d.atoms[1].number.set("4b".into());
+    d.atoms[1].number.hidden = true;
+    assert!(!d.svg(false).contains(">4b<"));
+    for x in [
+        Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+        Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+    ] {
+        for (a, b) in d.atoms.iter().zip(x.atoms) {
+            assert_eq!(a.number, b.number)
+        }
+    }
+    d.atoms[1].number.set("3\u{2032}<&\"".into());
+    assert!(d.to_cdx().is_err());
+    assert_eq!(
+        Doc::parse(&d.cdxml(), "cdxml").unwrap().atoms[1].number,
+        d.atoms[1].number
+    );
+    let xml="<CDXML ShowAtomNumber='yes'><page><n id='2' p='0 0' AtomNumber='4'/><n id='3' p='50 0' AtomNumber='6' ShowAtomNumber='no'/></page></CDXML>";
+    let x = Doc::parse(xml, "cdxml").unwrap();
+    assert!(x.atoms[0].number.visible() && x.atoms[1].number.hidden);
+    d.atoms[1].number.offset = Some(vec2(-300., 500.));
+    assert_eq!(
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        d
+    );
+    d.atoms[1].number.text = "x".repeat(65);
+    assert!(d.validate().is_err());
+}
+#[test]
+fn numbered_example() {
+    let d = Doc::parse(include_str!("../examples/numbered.bond"), "bond").unwrap();
+    assert_eq!(d.summary().0, "C7H6O2");
+    let positions = d.label_positions(&d.base_marks(false));
+    assert_eq!(positions.len(), 9);
+    for (i, c) in positions {
+        assert_eq!(d.label_hit(c).unwrap().0, i);
+    }
+    assert!(d.svg(false).contains(">3a<"));
+    if let Ok(path) = std::env::var("BONDPAPER_NUMBER_SHEET") {
+        d.raster(false, 2, true).unwrap().save_png(path).unwrap()
+    }
+}

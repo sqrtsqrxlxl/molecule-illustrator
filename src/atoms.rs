@@ -191,6 +191,7 @@ impl Doc {
             if h.e != "H"
                 || v[i] != 1
                 || h.map != 0
+                || !h.number.empty()
                 || h.isotope != 0
                 || h.q != 0
                 || !h.radical.absent()

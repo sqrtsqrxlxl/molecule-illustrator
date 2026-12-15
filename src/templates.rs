@@ -122,6 +122,10 @@ impl Doc {
             self.atoms[i].q = a.q;
             self.atoms[i].isotope = a.isotope;
             self.atoms[i].map = a.map;
+            self.atoms[i].number = a.number.clone();
+            if let Some(v) = self.atoms[i].number.offset.as_mut() {
+                *v = emath::Rot2::from_angle(angle) * *v
+            }
             self.atoms[i].fixed_h = a.fixed_h;
             self.atoms[i].radical = a.radical;
             ids.push(i)

@@ -102,7 +102,12 @@ impl Selection {
             d.figures[i].map(&f)
         }
         for &i in &self.atoms {
-            d.atoms[i].p = f(d.atoms[i].p)
+            let a = &mut d.atoms[i];
+            let new = f(a.p);
+            if let Some(v) = a.number.offset {
+                a.number.offset = Some(f(a.p + v) - new)
+            }
+            a.p = new
         }
         for &i in &self.notes {
             d.notes[i].0 = f(d.notes[i].0)
@@ -181,6 +186,21 @@ impl Editor {
                     return (d, self.selection.clone());
                 }
             }
+        }
+        if let Some((i, c)) = d.label_hit(p) {
+            ids.atoms.push(i);
+            if shift {
+                let mut combined = self.selection.clone();
+                combined.toggle(&ids);
+                return (d, combined);
+            }
+            if !click {
+                let offset = c + delta - d.atoms[i].p;
+                if offset.length() <= 10000. {
+                    d.atoms[i].number.offset = Some(offset)
+                }
+            }
+            return (d, ids);
         }
         let target = hit(&d, p);
         match target {

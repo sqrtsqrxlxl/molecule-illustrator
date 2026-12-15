@@ -16,6 +16,8 @@ pub struct Atom {
     pub isotope: u16,
     #[serde(default)]
     pub map: u16,
+    #[serde(default, skip_serializing_if = "crate::numbering::Number::empty")]
+    pub number: crate::numbering::Number,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_h: Option<u8>,
     #[serde(default, skip_serializing_if = "Radical::absent")]
@@ -49,6 +51,7 @@ impl Doc {
             q: 0,
             isotope: 0,
             map: 0,
+            number: Default::default(),
             fixed_h: None,
             radical: Radical::None,
         });

@@ -35,6 +35,7 @@ impl Doc {
             .ok_or("Expected a CDX binary document")?;
         let mut doc = Self::default();
         let mut stack = vec![];
+        let mut visibility = vec![false];
         let mut ids = HashMap::new();
         let mut edges = vec![];
         let mut pages = 0;
@@ -46,8 +47,14 @@ impl Doc {
         while !src.is_empty() {
             let t = short(take(&mut src, 2)?)?;
             if t == 0 {
+                if visibility.len() > 1 {
+                    visibility.pop();
+                }
                 match stack.pop() {
                     Some(0x8004) => {
+                        if doc.atoms.last().unwrap().number.empty() {
+                            doc.atoms.last_mut().unwrap().number.hidden = false
+                        }
                         doc.atoms.last_mut().unwrap().p =
                             pos.take().ok_or("Missing CDX position")?
                     }
@@ -95,6 +102,11 @@ impl Doc {
                     (0x8003, 0x8005) | (0x8004, 0x8006) => {}
                     _ => return Err(format!("Unsupported CDX object 0x{t:04x}")),
                 }
+                let show = *visibility.last().unwrap();
+                visibility.push(show);
+                if t == 0x8004 {
+                    doc.atoms.last_mut().unwrap().number.hidden = !show
+                }
                 stack.push(t);
                 continue;
             }
@@ -105,6 +117,16 @@ impl Doc {
                 n as usize
             };
             let s = take(&mut src, n)?;
+            if t == 0x43c {
+                if n != 1 || s[0] > 1 {
+                    return Err("Invalid atom number visibility".into());
+                }
+                *visibility.last_mut().unwrap() = s[0] == 1;
+                if stack.last() == Some(&0x8004) {
+                    doc.atoms.last_mut().unwrap().number.hidden = s[0] == 0
+                }
+                continue;
+            }
             match stack.last() {
                 Some(0x8004) => {
                     let atom = doc.atoms.last_mut().unwrap();
@@ -128,6 +150,15 @@ impl Doc {
                                 .ok_or("Unsupported CDX element")?
                                 .0
                                 .into()
+                        }
+                        0x439 => {
+                            let runs =
+                                short(s.get(..2).ok_or("Missing atom number header")?)? as usize;
+                            let text = s.get(2 + runs * 10..).ok_or("Truncated atom number")?;
+                            if !text.is_ascii() {
+                                return Err("Use CDXML for non-ASCII atom numbers".into());
+                            }
+                            atom.number.text = String::from_utf8_lossy(text).into_owned()
                         }
                         0x420 => atom.isotope = short(s)?,
                         0x421 if n == 1 => atom.q = s[0] as i8 as i32,
@@ -210,6 +241,15 @@ impl Doc {
                         0x402,
                         &(ELEMENTS[element(&a.e).unwrap()].1 as u16).to_le_bytes(),
                     )
+                }
+                if !a.number.empty() {
+                    if !a.number.text.is_ascii() {
+                        return Err("Use CDXML for non-ASCII atom numbers".into());
+                    }
+                    let mut s = vec![0, 0];
+                    s.extend(a.number.text.as_bytes());
+                    prop(&mut out, 0x439, &s);
+                    prop(&mut out, 0x43c, &[u8::from(!a.number.hidden)]);
                 }
                 if let Some(h) = a.fixed_h {
                     prop(&mut out, 0x42b, &u16::from(h).to_le_bytes())

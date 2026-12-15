@@ -43,6 +43,7 @@ impl Doc {
             || d.atoms.len() > 5000
             || d.atoms.iter().any(|a| {
                 element(&a.e).is_none()
+                    || !a.number.valid()
                     || a.fixed_h.is_some_and(|n| n > 9)
                     || (a.isotope != 0 && crate::isotopes::isotope_mass(&a.e, a.isotope).is_none())
                     || !valid(a.p)
@@ -131,6 +132,14 @@ impl Doc {
                         point(n.attribute("p").ok_or("Missing position")?)? * scale,
                         e,
                     );
+                    if let Some(text) = n.attribute("AtomNumber").filter(|t| !t.is_empty()) {
+                        let show = n
+                            .ancestors()
+                            .find_map(|parent| parent.attribute("ShowAtomNumber"))
+                            .unwrap_or("no");
+                        d.atoms[i].number.text = text.into();
+                        d.atoms[i].number.hidden = !matches!(show, "yes" | "true" | "1");
+                    }
                     d.atoms[i].fixed_h = n
                         .attribute("NumHydrogens")
                         .map(str::parse)
@@ -296,6 +305,13 @@ impl Doc {
                     "C" => String::new(),
                     _ => format!("Element=\"{}\"", ELEMENTS[element(&a.e).unwrap()].1),
                 };
+                if !a.number.empty() {
+                    attr += &format!(
+                        " AtomNumber=\"{}\" ShowAtomNumber=\"{}\"",
+                        escape(&a.number.text),
+                        if a.number.hidden { "no" } else { "yes" }
+                    )
+                }
                 if let Some(h) = a.fixed_h {
                     attr += &format!(" NumHydrogens=\"{h}\"")
                 }

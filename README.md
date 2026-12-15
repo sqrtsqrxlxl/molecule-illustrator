@@ -37,9 +37,17 @@ The build and tests use independently authored code, generated structures and or
 
 ### Analysis and collections
 
-Analyze lists disconnected molecules. Choose one to see inferred formula, approximate molar mass, formal charge and mass percentages. Enable atom numbers to match warnings to the drawing. The bottom strip summarizes everything on the canvas.
+Analyze lists disconnected molecules. Choose one to see inferred formula, approximate molar mass, formal charge and mass percentages. Enable temporary atom indices to match warnings to the drawing. The bottom strip summarizes everything on the canvas.
 
 SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, names, 3D coordinates and original record boundaries are omitted. SDF export writes each connected component as a separate record, so a salt can split across records.
+
+### Atom numbering
+
+Choose **Numbers** and click atoms in order. Shift-click clears a number. Use **Number selected** or **Number all** for a sequence in document order. Set a starting value, prefix, suffix, decimal, letter or Roman style (decimal above 3999). You can reverse a batch, skip explicit hydrogens or restart per molecule. A sequence skips labels already in use outside the batch. Select one atom before opening Numbers to set a custom label such as `2a` or `3′`.
+
+Use **Select** to drag a number independently. **Reposition** restores automatic placement. Numbers stay with atoms during edits and are independent of reaction mapping and the temporary analysis indices. Try [numbered.bond](examples/numbered.bond).
+
+Save as .bond to retain manual offsets. CDXML carries [AtomNumber](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Atom_AtomNumber.htm) and [ShowAtomNumber](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Atom_ShowAtomNumber.htm). Binary CDX supports ASCII labels here. Chemical text exports omit these annotations.
 
 ### Templates
 

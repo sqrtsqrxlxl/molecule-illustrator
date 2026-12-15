@@ -139,7 +139,7 @@ impl Editor {
     pub fn inspect(&mut self, ui: &mut Ui) {
         ui.add_space(8.);
         ui.heading("Structure analysis");
-        ui.checkbox(&mut self.numbering, "Show atom numbers");
+        ui.checkbox(&mut self.numbering, "Show temporary atom indices");
         if self.doc.arrows.iter().any(|a| a.2.reaction()) {
             self.reaction_panel(ui)
         }
