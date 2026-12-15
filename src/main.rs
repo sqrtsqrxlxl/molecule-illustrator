@@ -4,6 +4,7 @@ mod analysis;
 mod arrows;
 mod cdx;
 mod editor;
+mod figures;
 mod files;
 mod isotopes;
 mod layout;
@@ -100,6 +101,11 @@ impl Editor {
                 "smi" => self.doc.smiles()?,
                 "cdxml" => {
                     self.doc.check_unmapped()?;
+                    if !self.doc.figures.is_empty() {
+                        return Err(
+                            "Use a project or drawing export to preserve illustrations".into()
+                        );
+                    }
                     self.doc.cdxml()
                 }
                 _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
@@ -235,6 +241,7 @@ impl Editor {
             }
             for (k, t) in [
                 (Key::Escape, Select),
+                (Key::L, Lasso),
                 (Key::Num1, Draw(1)),
                 (Key::Num2, Draw(2)),
                 (Key::Num3, Draw(3)),
@@ -250,6 +257,7 @@ impl Editor {
                 (Key::F, Atom(5)),
             ] {
                 if key(k) {
+                    self.start = None;
                     self.tool = t;
                     self.selection = Default::default()
                 }
@@ -281,7 +289,17 @@ impl Editor {
     fn palette(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(5., 5.);
         for (title, tools) in [
-            ("EDIT", vec![Select, Erase, Pan, Text]),
+            (
+                "EDIT",
+                vec![
+                    Select,
+                    Erase,
+                    Pan,
+                    Text,
+                    Lasso,
+                    Figure(figures::FigureKind::Rectangle),
+                ],
+            ),
             (
                 "BONDS",
                 vec![
@@ -311,6 +329,14 @@ impl Editor {
                 ],
             ),
             ("CHARGE", vec![Charge(1), Charge(-1)]),
+            (
+                "ILLUSTRATION",
+                figures::FigureKind::ALL
+                    .iter()
+                    .copied()
+                    .map(Figure)
+                    .collect(),
+            ),
         ] {
             ui.add_space(6.);
             ui.label(
@@ -322,7 +348,12 @@ impl Editor {
             for pair in tools.chunks(2) {
                 ui.horizontal(|ui| {
                     for &t in pair {
-                        let active = self.tool == t;
+                        let quick = title == "EDIT" && matches!(t, Figure(_));
+                        let active = if quick {
+                            matches!(self.tool, Figure(_))
+                        } else {
+                            self.tool == t
+                        };
                         let (r, resp) = ui.allocate_exact_size(vec2(72., 43.), Sense::click());
                         let p = ui.painter();
                         let color = if active { BLUE } else { INK };
@@ -339,6 +370,34 @@ impl Editor {
                         );
                         let o = r.center() - vec2(0., 7.);
                         match t {
+                            Figure(k) => {
+                                let mut pen = figures::Pen::default();
+                                if active {
+                                    pen.rgb = [26, 95, 205]
+                                }
+                                let end = if k == figures::FigureKind::Line {
+                                    vec2(34., -18.)
+                                } else {
+                                    vec2(32., 19.)
+                                };
+                                for m in figures::Figure::new(k, -end * 0.5, end * 0.5, pen).marks()
+                                {
+                                    m.draw(p, o, 1., active)
+                                }
+                            }
+                            Lasso => {
+                                let pts = (0..=32)
+                                    .map(|i| {
+                                        let t = i as f32 * std::f32::consts::TAU / 32.;
+                                        o + vec2(13. * t.cos(), 8. * t.sin())
+                                    })
+                                    .collect::<Vec<_>>();
+                                p.extend(Shape::dashed_line(&pts, Stroke::new(1.6, color), 4., 2.));
+                                p.line_segment(
+                                    [o + vec2(6., 7.), o + vec2(13., 12.)],
+                                    Stroke::new(1.5, color),
+                                );
+                            }
                             Ring(n, ar) => {
                                 let mut d = Doc::default();
                                 d.ring(Vec2::ZERO, n, ar);
@@ -405,7 +464,7 @@ impl Editor {
                         p.text(
                             r.center() + vec2(0., 11.),
                             Align2::CENTER_CENTER,
-                            t.name(),
+                            if quick { "Shapes" } else { t.name() },
                             FontId::proportional(12.),
                             color,
                         );
@@ -478,6 +537,16 @@ impl Editor {
                 }
                 ui.menu_button("Style", |ui| self.style_menu(ui));
                 ui.menu_button("Edit", |ui| {
+                    ui.add_enabled_ui(self.selection.len() > 0, |ui| {
+                        ui.menu_button("Enclose selection", |ui| {
+                            for k in &figures::FigureKind::ALL[1..7] {
+                                if ui.button(k.name()).clicked() {
+                                    self.enclose(*k);
+                                    ui.close_menu()
+                                }
+                            }
+                        });
+                    });
                     if ui.button("Clean up structure").clicked() {
                         let mut d = self.doc.clone();
                         match d.cleanup(&self.selection.atoms) {
@@ -600,6 +669,9 @@ impl Editor {
             });
             ui.add_space(4.);
         });
+        if matches!(self.tool, Figure(_)) || !self.selection.figures.is_empty() {
+            TopBottomPanel::top("illustrations").show(ctx, |ui| self.figure_options(ui));
+        }
         if self.tool == Arrow || !self.selection.arrows.is_empty() {
             TopBottomPanel::top("arrows").show(ctx, |ui| {
                 ui.horizontal(|ui| {

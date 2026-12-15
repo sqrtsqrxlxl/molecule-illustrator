@@ -41,6 +41,8 @@ impl Doc {
                     || !valid(a.p)
                     || !(-8..=8).contains(&a.q)
             })
+            || d.figures.len() > 2048
+            || d.figures.iter().any(|f| !f.valid())
             || d.notes.iter().any(|(p, _)| !valid(*p))
             || d.arrows
                 .iter()
@@ -376,7 +378,11 @@ impl Doc {
         Ok(out)
     }
     pub fn to_sdf(&self) -> Result<String> {
-        if !self.arrows.is_empty() || !self.notes.is_empty() || self.atoms.is_empty() {
+        if !self.arrows.is_empty()
+            || !self.notes.is_empty()
+            || !self.figures.is_empty()
+            || self.atoms.is_empty()
+        {
             return Err("SDF requires structures without annotations".into());
         }
         let mut out = String::new();
@@ -475,6 +481,7 @@ impl Doc {
             return Err("V2000 map numbers must be below 1000".into());
         }
         if !self.notes.is_empty()
+            || !self.figures.is_empty()
             || !self.arrows.is_empty()
             || self.atoms.len() > 999
             || self.bonds.len() > 999
@@ -531,6 +538,7 @@ impl Doc {
             .atoms
             .iter()
             .map(|a| a.p)
+            .chain(self.figures.iter().flat_map(|f| f.corners()))
             .chain(self.arrows.iter().flat_map(|a| a.path()))
             .chain(self.notes.iter().flat_map(|(p, t)| {
                 [

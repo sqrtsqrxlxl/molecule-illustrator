@@ -4,7 +4,11 @@ use emath::vec2;
 
 impl Doc {
     pub fn exchange_groups(&self) -> Result<(Vec<Vec<usize>>, usize)> {
-        if self.arrows.len() != 1 || self.arrows[0].2 != Kind::Forward || !self.notes.is_empty() {
+        if self.arrows.len() != 1
+            || self.arrows[0].2 != Kind::Forward
+            || !self.notes.is_empty()
+            || !self.figures.is_empty()
+        {
             return Err("Use one forward arrow without annotations for reaction exchange".into());
         }
         self.step_groups(0)

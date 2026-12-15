@@ -14,6 +14,7 @@ pub fn color(s: &str) -> Color32 {
     }
 }
 pub enum Mark {
+    Path(Vec<V>, crate::figures::Pen),
     Line(V, V),
     Head(V, V, V),
     Text(V, String, f32, Color32),
@@ -26,6 +27,23 @@ impl Mark {
         let at = |v: V| o + v * z;
 
         match self {
+            Self::Path(path, pen) => {
+                let [r, g, b] = pen.rgb;
+                let stroke = Stroke::new(
+                    pen.width * z,
+                    if preview {
+                        BLUE
+                    } else {
+                        Color32::from_rgb(r, g, b)
+                    },
+                );
+                let points: Vec<_> = path.iter().copied().map(at).collect();
+                if pen.dashed {
+                    p.extend(Shape::dashed_line(&points, stroke, 7. * z, 4. * z))
+                } else {
+                    p.add(Shape::line(points, stroke));
+                }
+            }
             Self::Line(a, b) => {
                 p.line_segment([at(*a), at(*b)], Stroke::new(width * z, ink));
             }
@@ -218,6 +236,9 @@ impl Doc {
                 }
             }
         }
+        for f in &self.figures {
+            items.extend(f.marks())
+        }
         for arrow in &self.arrows {
             items.extend(arrow.marks())
         }
@@ -273,6 +294,23 @@ impl Doc {
         );
         for mark in self.marks(colored) {
             s += &match mark {
+                Mark::Path(path, pen) => {
+                    let [r, g, b] = pen.rgb;
+                    let points = path
+                        .iter()
+                        .map(|v| format!("{:.4},{:.4}", v.x, v.y))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let dash = if pen.dashed {
+                        r#" stroke-dasharray="7 4""#
+                    } else {
+                        ""
+                    };
+                    format!(
+                        r##"<polyline points="{points}" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
+                        pen.width
+                    )
+                }
                 Mark::Line(a, b) => format!(
                     r##"<path d="M{} {} L{} {}" stroke="{ink}" stroke-width="{width}" stroke-linecap="round"/>"##,
                     a.x, a.y, b.x, b.y

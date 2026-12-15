@@ -63,6 +63,16 @@ Style controls line width, multiple-bond spacing, ink, atom and caption sizes, v
 
 Box-select atoms, captions and arrows together. Shift-click toggles individual objects. Drag a selection to move it, use arrow keys to nudge by one unit or Shift+arrows for ten, and press Ctrl+D to duplicate. Drag the end of a single arrow to resize or redirect it.
 
+### Drawing illustrations
+
+Choose **Shapes** beside Lasso, then select the shape in the Illustration toolbar. The [illustration gallery](examples/illustrations.bond) includes lines, plain and rounded rectangles, ellipses, three bracket styles and three orbital diagrams. Drag to size a shape or click to place one at the default size. Hold Shift for equal sides or 45° line increments. Each object stores a pen color, width and dash setting.
+
+Click an outline with **Select**. Drag it to move, or drag a blue corner to resize a single shape. Use **Edit → Enclose selection** to frame a molecule or group of objects. The frame joins the selection so you can move everything together. It remains a separate object after deselection.
+
+Press **L** to activate Lasso and draw from empty space around the objects you want. Hold Shift to toggle membership. Captions use their anchor, arrows use both endpoints and shapes require their outlines inside the selection. Press Esc to return to rectangular selection.
+
+Use .bond for editable illustrations or SVG, PNG and PDF for presentation. Chemical exports currently require removing illustrations. Brackets and orbital diagrams are visual annotations and do not change the molecular graph or analysis.
+
 ### Isotope labels and analysis
 
 Select one or more atoms of the same element, then choose Isotope. Pick a mass number or restore natural abundance. Open [the labeled example](examples/isotopes.smi), choose Analyze, and expand Isotope distribution to view or copy the peak table.

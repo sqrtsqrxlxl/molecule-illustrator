@@ -250,6 +250,7 @@ impl Doc {
         if self.atoms.is_empty()
             || self.atoms.len() > 400
             || !self.notes.is_empty()
+            || !self.figures.is_empty()
             || !self.arrows.is_empty()
             || self.bonds.iter().any(|b| b.2 > 3)
         {

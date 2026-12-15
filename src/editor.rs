@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub enum Tool {
     Template,
     Select,
+    Lasso,
+    Figure(crate::figures::FigureKind),
     Erase,
     Draw(u8),
     Ring(usize, bool),
@@ -23,6 +25,8 @@ impl Tool {
         match self {
             Template => "Template",
             Select => "Select",
+            Lasso => "Lasso",
+            Figure(k) => k.name(),
             Erase => "Erase",
             Draw(k) => [
                 "",
@@ -56,6 +60,7 @@ pub(crate) enum Hit {
     Edge(usize),
     Note(usize),
     Arr(usize),
+    Graphic(usize),
     Empty,
 }
 pub(crate) fn hit(d: &Doc, p: V) -> Hit {
@@ -69,6 +74,8 @@ pub(crate) fn hit(d: &Doc, p: V) -> Hit {
         Hit::Note(i)
     } else if let Some(i) = d.arrows.iter().position(|arrow| arrow.touches(p)) {
         Hit::Arr(i)
+    } else if let Some(i) = d.figures.iter().rposition(|f| f.touches(p)) {
+        Hit::Graphic(i)
     } else {
         Hit::Empty
     }
@@ -85,6 +92,8 @@ pub struct Editor {
     pub tool: Tool,
     pub arrow_kind: crate::arrows::Kind,
     pub selection: Selection,
+    pub pen: crate::figures::Pen,
+    pub lasso: Vec<V>,
     pub zoom: f32,
     pub pan: V,
     pub fit: bool,
@@ -118,6 +127,8 @@ impl Default for Editor {
             tool: Draw(1),
             arrow_kind: Default::default(),
             selection: Default::default(),
+            pen: Default::default(),
+            lasso: vec![],
             zoom: 1.,
             pan: V::ZERO,
             fit: false,
@@ -188,6 +199,10 @@ impl Editor {
             *p += delta;
             d.notes.push((*p, t.clone()))
         }
+        for f in &mut self.clip.figures {
+            f.center += delta;
+            d.figures.push(*f)
+        }
         for arrow in &mut self.clip.arrows {
             arrow.0 += delta;
             arrow.1 += delta;
@@ -196,6 +211,7 @@ impl Editor {
         self.selection = Default::default();
         self.selection.atoms = (offset..d.atoms.len()).collect();
         self.selection.notes = (self.doc.notes.len()..d.notes.len()).collect();
+        self.selection.figures = (self.doc.figures.len()..d.figures.len()).collect();
         self.selection.arrows = (self.doc.arrows.len()..d.arrows.len()).collect();
         self.tool = Select;
         self.change(d)
@@ -212,8 +228,27 @@ impl Editor {
             p
         };
         match tool {
-            Select => return self.select_drag(p, q, false),
+            Figure(k) => {
+                let end = if click {
+                    p + vec2(
+                        96.,
+                        if k == crate::figures::FigureKind::Line {
+                            0.
+                        } else {
+                            64.
+                        },
+                    )
+                } else {
+                    q
+                };
+                d.figures
+                    .push(crate::figures::Figure::new(k, p, end, self.pen));
+            }
+            Select | Lasso => return self.select_drag(p, q, false),
             Erase => match h {
+                Hit::Graphic(i) => {
+                    d.figures.remove(i);
+                }
                 Hit::Node(i) => d.remove(vec![i]),
                 Hit::Edge(i) => {
                     d.bonds.remove(i);
@@ -439,12 +474,13 @@ impl Editor {
         if response.hovered() {
             ui.ctx().set_cursor_icon(if space || self.tool == Pan {
                 CursorIcon::Grab
-            } else if self.tool == Select {
+            } else if matches!(self.tool, Select | Lasso) {
                 CursorIcon::Default
             } else {
                 CursorIcon::Crosshair
             });
             if pressed && !space && self.tool != Pan {
+                self.lasso.clear();
                 self.start = Some(q)
             }
             if response.secondary_clicked() {
@@ -452,7 +488,7 @@ impl Editor {
                 self.selection = Default::default();
                 self.change(d)
             }
-            if self.tool == Select && response.double_clicked() {
+            if matches!(self.tool, Select | Lasso) && response.double_clicked() {
                 if let Some(i) = self.doc.near(q, 12.) {
                     self.selection = Default::default();
                     self.selection.atoms = self.doc.component(i);
@@ -462,8 +498,43 @@ impl Editor {
         }
         let mut preview = None;
         if let Some(p) = self.start {
-            let (d, ids) = if self.tool == Select {
-                self.select_drag(p, q, ui.input(|i| i.modifiers.shift))
+            let shift = ui.input(|i| i.modifiers.shift);
+            let (d, ids) = if self.tool == Lasso && matches!(hit(&self.doc, p), Hit::Empty) {
+                if self.lasso.is_empty() {
+                    self.lasso.push(p)
+                }
+                if self.lasso.len() < 2048 && (q - *self.lasso.last().unwrap()).length() * z >= 2. {
+                    self.lasso.push(q)
+                }
+                if !released && self.lasso.len() >= 2 {
+                    let points: Vec<_> = self.lasso.iter().map(|&v| o + v * z).collect();
+                    painter.add(Shape::line(points, Stroke::new(1.7, BLUE)));
+                    painter.extend(Shape::dashed_line(
+                        &[o + p * z, pos],
+                        Stroke::new(1., BLUE),
+                        4.,
+                        3.,
+                    ));
+                }
+                let ids = if released {
+                    self.selection.lassoed(&self.doc, &self.lasso, shift)
+                } else {
+                    self.selection.clone()
+                };
+                (self.doc.clone(), ids)
+            } else if matches!(self.tool, Select | Lasso) {
+                self.select_drag(p, q, shift)
+            } else if let Figure(k) = self.tool {
+                let mut v = q - p;
+                if shift {
+                    if k == crate::figures::FigureKind::Line {
+                        let step = std::f32::consts::FRAC_PI_4;
+                        v = V::angled((v.angle() / step).round() * step) * v.length()
+                    } else {
+                        v = vec2(v.x.signum(), v.y.signum()) * v.abs().max_elem()
+                    }
+                }
+                self.gesture(self.tool, p, p + v, free)
             } else {
                 self.gesture(self.tool, p, q, free)
             };
@@ -474,7 +545,7 @@ impl Editor {
                 }
                 self.start = None
             } else {
-                if self.tool == Select && matches!(hit(&self.doc, p), Hit::Empty) {
+                if self.tool == Select && matches!(hit(&self.doc, p), Hit::Empty) && d == self.doc {
                     painter.rect_filled(
                         Rect::from_two_pos(o + p * z, pos),
                         0.,
@@ -487,6 +558,11 @@ impl Editor {
             preview = Some(self.gesture(self.tool, q, q, false).0)
         }
         let d = preview.as_ref().unwrap_or(&self.doc);
+        for &i in &self.selection.figures {
+            if let Some(f) = d.figures.get(i) {
+                crate::figures::preview_handles(f, &painter, o, z)
+            }
+        }
         for &i in &self.selection.notes {
             if let Some((p, t)) = d.notes.get(i) {
                 let h = d.style.caption * z;
@@ -539,6 +615,7 @@ impl Editor {
         }
         if self.doc.atoms.is_empty()
             && self.doc.notes.is_empty()
+            && self.doc.figures.is_empty()
             && self.doc.arrows.is_empty()
             && preview.is_none()
         {

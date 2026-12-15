@@ -7,28 +7,89 @@ use emath::{Rect, Rot2, Vec2 as V};
 pub struct Selection {
     pub atoms: Vec<usize>,
     pub notes: Vec<usize>,
+    pub figures: Vec<usize>,
     pub arrows: Vec<usize>,
 }
 impl Selection {
+    fn inside(d: &Doc, contains: impl Fn(V) -> bool) -> Self {
+        let mut ids = Self::default();
+        for (i, a) in d.atoms.iter().enumerate() {
+            if contains(a.p) {
+                ids.atoms.push(i)
+            }
+        }
+        for (i, (p, _)) in d.notes.iter().enumerate() {
+            if contains(*p) {
+                ids.notes.push(i)
+            }
+        }
+        for (i, a) in d.arrows.iter().enumerate() {
+            if contains(a.0) && contains(a.1) {
+                ids.arrows.push(i)
+            }
+        }
+        for (i, f) in d.figures.iter().enumerate() {
+            if f.paths().iter().flatten().all(|p| contains(*p)) {
+                ids.figures.push(i)
+            }
+        }
+        ids
+    }
+    pub fn lassoed(&self, d: &Doc, path: &[V], shift: bool) -> Self {
+        if path.len() < 3 {
+            return if shift { self.clone() } else { Self::default() };
+        }
+        let mut bounds = Rect::NOTHING;
+        for p in path {
+            bounds.extend_with(p.to_pos2())
+        }
+        let ids = Self::inside(d, |p| {
+            if !bounds.contains(p.to_pos2()) {
+                return false;
+            }
+            let mut inside = false;
+            let mut a = path[path.len() - 1];
+            for &b in path {
+                if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+                {
+                    inside = !inside
+                }
+                a = b
+            }
+            inside
+        });
+        if shift {
+            let mut combined = self.clone();
+            combined.toggle(&ids);
+            combined
+        } else {
+            ids
+        }
+    }
     pub fn all(d: &Doc) -> Self {
         Self {
             atoms: (0..d.atoms.len()).collect(),
             notes: (0..d.notes.len()).collect(),
+            figures: (0..d.figures.len()).collect(),
             arrows: (0..d.arrows.len()).collect(),
         }
     }
     pub fn len(&self) -> usize {
-        self.atoms.len() + self.notes.len() + self.arrows.len()
+        self.atoms.len() + self.figures.len() + self.notes.len() + self.arrows.len()
     }
     pub fn crop(&self, d: &Doc) -> Doc {
         let mut out = d.subset(&self.atoms);
         out.style = d.style;
+        out.figures = self.figures.iter().map(|&i| d.figures[i]).collect();
         out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
         out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
         out
     }
     pub fn delete(&self, d: &mut Doc) {
         d.remove(self.atoms.clone());
+        for &i in self.figures.iter().rev() {
+            d.figures.remove(i);
+        }
         for &i in self.notes.iter().rev() {
             d.notes.remove(i);
         }
@@ -37,6 +98,9 @@ impl Selection {
         }
     }
     pub fn map(&self, d: &mut Doc, f: impl Fn(V) -> V) {
+        for &i in &self.figures {
+            d.figures[i].map(&f)
+        }
         for &i in &self.atoms {
             d.atoms[i].p = f(d.atoms[i].p)
         }
@@ -52,6 +116,7 @@ impl Selection {
     fn toggle(&mut self, other: &Self) {
         for (ids, add) in [
             (&mut self.atoms, &other.atoms),
+            (&mut self.figures, &other.figures),
             (&mut self.arrows, &other.arrows),
             (&mut self.notes, &other.notes),
         ] {
@@ -104,9 +169,23 @@ impl Editor {
         let mut ids = Selection::default();
         let delta = q - p;
         let click = delta.length() < 5.;
+        if !shift && !click && self.selection.len() == 1 {
+            if let Some(&i) = self.selection.figures.first() {
+                let figure = &mut d.figures[i];
+                if let Some(j) = figure
+                    .corners()
+                    .iter()
+                    .position(|&c| (c - p).length() * self.zoom <= 8.)
+                {
+                    figure.resize(j, q);
+                    return (d, self.selection.clone());
+                }
+            }
+        }
         let target = hit(&d, p);
         match target {
             Hit::Node(i) => ids.atoms.push(i),
+            Hit::Graphic(i) => ids.figures.push(i),
             Hit::Edge(i) => {
                 let b = &d.bonds[i];
                 ids.atoms = vec![b.0, b.1];
@@ -134,22 +213,7 @@ impl Editor {
             }
             Hit::Empty => {
                 let r = Rect::from_two_pos(p.to_pos2(), q.to_pos2());
-                for (i, a) in d.atoms.iter().enumerate() {
-                    if r.contains(a.p.to_pos2()) {
-                        ids.atoms.push(i)
-                    }
-                }
-                for (i, (a, _)) in d.notes.iter().enumerate() {
-                    if r.contains(a.to_pos2()) {
-                        ids.notes.push(i)
-                    }
-                }
-                for (i, arrow) in d.arrows.iter().enumerate() {
-                    let (a, b) = (arrow.0, arrow.1);
-                    if r.contains(a.to_pos2()) && r.contains(b.to_pos2()) {
-                        ids.arrows.push(i)
-                    }
-                }
+                ids = Selection::inside(&d, |v| r.contains(v.to_pos2()));
             }
         }
         if shift {
@@ -159,6 +223,10 @@ impl Editor {
         }
         if !matches!(target, Hit::Empty) && !click {
             if ids.atoms.iter().all(|i| self.selection.atoms.contains(i))
+                && ids
+                    .figures
+                    .iter()
+                    .all(|i| self.selection.figures.contains(i))
                 && ids.notes.iter().all(|i| self.selection.notes.contains(i))
                 && ids.arrows.iter().all(|i| self.selection.arrows.contains(i))
             {

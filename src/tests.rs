@@ -810,3 +810,153 @@ fn pathway_export_and_basis_toggle() {
     d.arrows[0].4.use_basis = false;
     assert_eq!(d.pathway_table().unwrap(), t);
 }
+
+#[test]
+fn vector_gallery() {
+    let d = Doc::parse(include_str!("../examples/illustrations.bond"), "bond").unwrap();
+    assert_eq!(d.figures.len(), 10);
+    for (f, k) in d.figures.iter().zip(figures::FigureKind::ALL) {
+        assert_eq!(f.kind, k);
+        assert!(f.touches(f.paths()[0][0]));
+        assert!(f.paths().iter().flatten().all(|v| v.is_finite()));
+    }
+    assert_eq!(
+        Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+        d
+    );
+    let svg = d.svg(false);
+    assert!(svg.contains("stroke-dasharray") && svg.contains("#027b6e"));
+    roxmltree::Document::parse(&svg).unwrap();
+    let img = d.raster(false, 1, true).unwrap();
+    if let Ok(path) = std::env::var("BONDPAPER_FIGURES") {
+        img.save_png(path).unwrap()
+    }
+    assert!(d.pdf(false).unwrap().starts_with(b"%PDF"));
+}
+#[test]
+fn resize_and_transform_shapes() {
+    for k in figures::FigureKind::ALL {
+        let mut e = Editor::default();
+        let (d, _) = e.gesture(Figure(k), vec2(-40., -20.), vec2(40., 20.), false);
+        e.change(d);
+        e.select_all();
+        e.transform(0.4, true);
+        let f = e.doc.figures[0];
+        let p = f.corners()[0];
+        let q = p + vec2(18., -14.);
+        let (d, ids) = e.select_drag(p, q, false);
+        assert_eq!(ids.figures, [0]);
+        let g = d.figures[0];
+        assert!(g.valid());
+        assert!((g.corners()[0] - q).length() < 0.001);
+        assert!((g.corners()[2] - f.corners()[2]).length() < 0.001);
+        e.change(d);
+        e.copy();
+        e.paste();
+        assert_eq!(e.doc.figures.len(), 2);
+        e.delete();
+        assert_eq!(e.doc.figures, [g]);
+        e.history(true);
+        assert_eq!(e.doc.figures.len(), 2);
+        let edge = g.paths()[0][0];
+        assert_eq!(e.gesture(Erase, edge, edge, false).0.figures.len(), 1);
+    }
+}
+#[test]
+fn enclose_and_lasso() {
+    use figures::FigureKind::*;
+    let mut e = Editor {
+        doc: benzene(),
+        ..Default::default()
+    };
+    e.select_all();
+    e.enclose(Brackets);
+    let (lo, hi) = e.doc.bounds();
+    assert_eq!(e.selection.figures, [0]);
+    assert!(
+        e.doc.to_mol().is_err()
+            && e.doc.to_cdx().is_err()
+            && e.doc.smiles().is_err()
+            && e.doc.to_sdf().is_err()
+    );
+    let s = e
+        .select_drag(lo - Vec2::splat(15.), hi + Vec2::splat(15.), false)
+        .1;
+    assert_eq!(s, e.selection);
+    let mut d = Doc::default();
+    d.add(vec2(10., 10.), "C");
+    d.add(vec2(80., 80.), "O");
+    d.notes.push((vec2(10., 60.), "a".into()));
+    d.arrows.push((vec2(30., 10.), vec2(80., 10.)).into());
+    let path = [
+        vec2(0., 0.),
+        vec2(100., 0.),
+        vec2(100., 30.),
+        vec2(30., 30.),
+        vec2(30., 100.),
+        vec2(0., 100.),
+    ];
+    let ids = e.selection.lassoed(&d, &path, false);
+    assert_eq!(ids.atoms, [0]);
+    assert_eq!(ids.notes, [0]);
+    assert_eq!(ids.arrows, [0]);
+    assert_eq!(ids.lassoed(&d, &path, true).len(), 0);
+}
+
+#[test]
+fn shape_and_lasso_pointer_frames() {
+    let mut e = Editor {
+        tool: Figure(figures::FigureKind::Ellipse),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let frame = |e: &mut Editor, events, modifiers| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| e.canvas(ui));
+            },
+        );
+    };
+    frame(&mut e, vec![], Modifiers::NONE);
+    let drag = |e: &mut Editor, points: &[Pos2], mods| {
+        for (i, &pos) in points.iter().enumerate() {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if i == 0 || i + 1 == points.len() {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: i == 0,
+                    modifiers: mods,
+                });
+            }
+            frame(e, events, mods)
+        }
+    };
+    drag(
+        &mut e,
+        &[pos2(350., 250.), pos2(390., 260.), pos2(450., 300.)],
+        Modifiers::SHIFT,
+    );
+    let f = e.doc.figures[0];
+    assert_eq!(f.x.length(), f.y.length());
+    e.tool = Lasso;
+    let path = [
+        pos2(290., 200.),
+        pos2(500., 200.),
+        pos2(520., 390.),
+        pos2(310., 390.),
+        pos2(290., 200.),
+    ];
+    drag(&mut e, &path, Modifiers::NONE);
+    assert_eq!(e.selection.figures, [0]);
+    drag(&mut e, &path, Modifiers::SHIFT);
+    assert_eq!(e.selection.len(), 0);
+    e.history(true);
+    assert!(e.doc.figures.is_empty());
+}

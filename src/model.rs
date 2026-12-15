@@ -47,6 +47,8 @@ pub struct Doc {
     pub atoms: Vec<Atom>,
     pub bonds: Vec<Bond>,
     pub notes: Vec<(V, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<crate::figures::Figure>,
     pub arrows: Vec<crate::arrows::Shaft>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
