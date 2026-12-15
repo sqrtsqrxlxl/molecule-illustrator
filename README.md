@@ -9,14 +9,14 @@ Bondpaper is the working name of this independent Rust chemical drawing editor. 
 
 ### Build and launch
 
-Install Rust through rustup and the MSVC C++ build tools. The project pins its Rust toolchain.
+Install Rust through rustup and the MSVC C++ build tools. The project pins its Rust toolchain. The release script remaps local paths in generated code, builds the executable and runs the tests.
 
 ```powershell
-cargo build --release --locked
+.\build.ps1
 .\target\release\bondpaper.exe
 ```
 
-The executable accepts a file path as its first argument. It runs without ChemDraw. For an example, open [aspirin.smi](examples/aspirin.smi).
+The standalone executable accepts one or more file paths. For an example, open [aspirin.smi](examples/aspirin.smi).
 
 ### Using the editor
 
@@ -33,7 +33,7 @@ cargo test --release --locked
 cargo clippy --release --all-targets --locked -- -D warnings
 ```
 
-The build and tests use independently authored code, generated structures and original examples. No ChemDraw installation or native assets are required.
+The build and tests use independently authored code, generated structures and original examples. No proprietary installation or native assets are required.
 
 ### Analysis and collections
 
@@ -60,3 +60,4 @@ Open several files together or drop files onto the editor. Ctrl+N creates a tab.
 ### Drawing style and print layout
 
 Style controls line width, multiple-bond spacing, ink, atom and caption sizes, visible carbons, and PNG scale. These options are saved in .bond. Export PDF creates a single vector page. Choose A4, US Letter, or drawing bounds. Fixed pages support orientation and margins in points. Larger drawings shrink to fit.
+

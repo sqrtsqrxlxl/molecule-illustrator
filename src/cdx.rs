@@ -1,4 +1,4 @@
-//! Structure-only ChemDraw binary exchange. Unknown drawable objects are rejected.
+//! Structure-only CDX binary exchange. Unknown drawable objects are rejected.
 use crate::{files::Result, model::*};
 use emath::vec2;
 use std::collections::HashMap;

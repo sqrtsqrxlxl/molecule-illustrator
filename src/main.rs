@@ -417,8 +417,8 @@ impl Editor {
                 ui.menu_button("Export", |ui| {
                     for (label, ext) in [
                         ("Save project as…", "bond"),
-                        ("ChemDraw XML", "cdxml"),
-                        ("ChemDraw binary", "cdx"),
+                        ("CDXML (.cdxml)", "cdxml"),
+                        ("CDX (.cdx)", "cdx"),
                         ("MDL Molfile", "mol"),
                         ("SDF by molecule", "sdf"),
                         ("SMILES", "smi"),
