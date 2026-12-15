@@ -131,3 +131,29 @@ fn installed_cdxml() {
         assert_eq!(other.atoms.len(), d.atoms.len())
     }
 }
+#[test]
+fn cdx_roundtrip() {
+    let mut d = benzene();
+    d.atoms[0].e = "N".into();
+    d.atoms[0].q = 1;
+    let bytes = d.to_cdx().unwrap();
+    let d2 = Doc::from_cdx(&bytes).unwrap();
+    assert_eq!(d.summary(), d2.summary());
+    assert!(Doc::from_cdx(&bytes[..bytes.len() / 2]).is_err());
+    for i in 0..bytes.len() {
+        let _ = Doc::from_cdx(&bytes[..i]);
+    }
+}
+#[test]
+#[ignore = "Requires ChemScript examples"]
+fn installed_cdx() {
+    let dir = PathBuf::from(std::env::var("CHEMDRAW_NICKNAMES").unwrap())
+        .join("../../../ChemScript/Examples/Demo");
+    for (name, n, m) in [("demo", 6, 6), ("m", 15, 16), ("target", 9, 10)] {
+        let file = fs::read(dir.join(format!("{name}.cdx"))).unwrap();
+        let d = Doc::from_cdx(&file).unwrap();
+        assert_eq!((d.atoms.len(), d.bonds.len()), (n, m));
+        let copy = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+        assert_eq!(copy.summary(), d.summary());
+    }
+}

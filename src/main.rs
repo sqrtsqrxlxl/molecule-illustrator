@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod cdx;
 mod editor;
 mod files;
 mod model;
@@ -47,7 +48,11 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        let d = Doc::parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?, &ext)?;
+        let d = if ext == "cdx" {
+            Doc::from_cdx(&fs::read(&path).map_err(|e| e.to_string())?)?
+        } else {
+            Doc::parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?, &ext)?
+        };
         *self = Self {
             saved: d.clone(),
             doc: d,
@@ -63,11 +68,16 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
-        let text = match ext {
-            "svg" => self.doc.svg(self.colors),
-            "mol" => self.doc.to_mol()?,
-            "cdxml" => self.doc.cdxml(),
-            _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
+        let bytes = if ext == "cdx" {
+            self.doc.to_cdx()?
+        } else {
+            match ext {
+                "svg" => self.doc.svg(self.colors),
+                "mol" => self.doc.to_mol()?,
+                "cdxml" => self.doc.cdxml(),
+                _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
+            }
+            .into_bytes()
         };
         let old = if !save_as && ext == "bond" {
             self.path.clone()
@@ -94,7 +104,7 @@ impl Editor {
         let tmp = p.with_extension(format!("{ext}.{}.tmp", std::process::id()));
         let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
         use std::io::Write;
-        let result = f.write_all(text.as_bytes()).and_then(|_| f.sync_all());
+        let result = f.write_all(&bytes).and_then(|_| f.sync_all());
         drop(f);
         if let Err(e) = result.and_then(|_| fs::rename(&tmp, &p)) {
             let _ = fs::remove_file(tmp);
@@ -129,7 +139,7 @@ impl Editor {
             "New" => *self = Self::default(),
             "Open" => {
                 if let Some(p) = FileDialog::new()
-                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml"])
+                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml", "cdx"])
                     .pick_file()
                 {
                     if let Err(e) = self.load(p) {
@@ -374,6 +384,7 @@ impl eframe::App for Editor {
                     for (label, ext) in [
                         ("Save project as…", "bond"),
                         ("ChemDraw XML", "cdxml"),
+                        ("ChemDraw binary", "cdx"),
                         ("MDL Molfile", "mol"),
                         ("SVG drawing", "svg"),
                     ] {

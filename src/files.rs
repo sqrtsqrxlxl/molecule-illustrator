@@ -25,6 +25,10 @@ impl Doc {
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
         };
+        d.validate()
+    }
+    pub fn validate(self) -> Result<Self> {
+        let d = self;
         let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
         if d.atoms.len() > 5000
             || d.atoms
