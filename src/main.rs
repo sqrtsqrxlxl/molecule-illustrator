@@ -2,6 +2,7 @@
 mod amounts;
 mod analysis;
 mod arrows;
+mod atoms;
 mod captions;
 mod cdx;
 mod editor;
@@ -665,6 +666,7 @@ impl Editor {
                 {
                     self.open_table()
                 }
+                ui.menu_button("Atom", |ui| self.atom_menu(ui));
                 ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
                 ui.menu_button("Map", |ui| self.map_menu(ui));
                 ui.menu_button("More", |ui| {

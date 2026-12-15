@@ -2,6 +2,7 @@ use eframe::egui::{vec2, Vec2 as V};
 use serde::{Deserialize, Serialize};
 
 pub const L: f32 = 48.;
+pub use crate::atoms::Radical;
 pub use crate::elements::ELEMENTS;
 pub fn element(s: &str) -> Option<usize> {
     ELEMENTS.iter().position(|e| e.0 == s)
@@ -15,6 +16,10 @@ pub struct Atom {
     pub isotope: u16,
     #[serde(default)]
     pub map: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_h: Option<u8>,
+    #[serde(default, skip_serializing_if = "Radical::absent")]
+    pub radical: Radical,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Bond(pub usize, pub usize, pub u8);
@@ -44,6 +49,8 @@ impl Doc {
             q: 0,
             isotope: 0,
             map: 0,
+            fixed_h: None,
+            radical: Radical::None,
         });
         self.atoms.len() - 1
     }
@@ -186,24 +193,7 @@ impl Doc {
     }
     pub fn hydrogens(&self, i: usize, v: i32) -> i32 {
         let a = &self.atoms[i];
-        let e = a.e.as_str();
-        let target = ELEMENTS[element(e).unwrap()].2;
-        if target == 0 {
-            return 0;
-        }
-        let mut target = target
-            + match e {
-                "C" | "H" => -a.q.abs(),
-                "B" => -a.q,
-                _ => a.q,
-            };
-        if e == "S" && v > 2 {
-            target = if v <= 4 { 4 } else { 6 }
-        }
-        if e == "P" && v > 3 {
-            target = 5
-        }
-        target - v
+        a.fixed_h.map_or_else(|| a.inferred(v), i32::from)
     }
     pub fn summary(&self) -> (String, String) {
         let a = self.analyze();

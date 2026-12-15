@@ -130,6 +130,9 @@ impl Doc {
                 side_of[i] = Some(0);
                 side_of[j] = Some(1);
                 let (a, b) = (&self.atoms[i], &self.atoms[j]);
+                if a.radical != b.radical {
+                    changes.push(format!("Radical :{n}   {:?} → {:?}", a.radical, b.radical))
+                }
                 if a.q != b.q {
                     changes.push(format!("Charge :{n}   {:+} → {:+}", a.q, b.q))
                 }

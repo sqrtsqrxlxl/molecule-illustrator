@@ -31,12 +31,19 @@ impl Doc {
         d.validate()
     }
     pub fn validate(self) -> Result<Self> {
-        let d = self;
+        let mut d = self;
+        for atom in &mut d.atoms {
+            if atom.e == "C•" {
+                atom.e = "C".into();
+                atom.radical = Radical::Doublet
+            }
+        }
         let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
         if !d.style.valid()
             || d.atoms.len() > 5000
             || d.atoms.iter().any(|a| {
                 element(&a.e).is_none()
+                    || a.fixed_h.is_some_and(|n| n > 9)
                     || (a.isotope != 0 && crate::isotopes::isotope_mass(&a.e, a.isotope).is_none())
                     || !valid(a.p)
                     || !(-8..=8).contains(&a.q)
@@ -106,13 +113,7 @@ impl Doc {
                             "[N,O]"
                         }
                         "GenericNickname" if n.attribute("GenericNickname") == Some("R") => "R",
-                        "Element"
-                            if n.attribute("Radical") == Some("Doublet")
-                                && n.attribute("Element").unwrap_or("6") == "6" =>
-                        {
-                            "C•"
-                        }
-                        "Element" if !n.has_attribute("Radical") => {
+                        "Element" => {
                             let z: usize = n
                                 .attribute("Element")
                                 .unwrap_or("6")
@@ -130,6 +131,13 @@ impl Doc {
                         point(n.attribute("p").ok_or("Missing position")?)? * scale,
                         e,
                     );
+                    d.atoms[i].fixed_h = n
+                        .attribute("NumHydrogens")
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(|_| "Invalid hydrogen count")?;
+                    d.atoms[i].radical =
+                        Radical::from_xml(n.attribute("Radical").unwrap_or("None"))?;
                     d.atoms[i].isotope = n
                         .attribute("Isotope")
                         .unwrap_or("0")
@@ -166,7 +174,7 @@ impl Doc {
                             x.attribute("attribute") == Some("Radical")
                                 && x.attribute("object")
                                     .and_then(|id| map.get(id))
-                                    .is_some_and(|&i| d.atoms[i].e == "C•")
+                                    .is_some_and(|&i| !d.atoms[i].radical.absent())
                         }) => {}
                 "graphic" | "bracketedgroup" | "embeddedobject" | "scheme" => {
                     return Err("Unsupported CDXML graphic or reaction metadata".into())
@@ -288,6 +296,12 @@ impl Doc {
                     "C" => String::new(),
                     _ => format!("Element=\"{}\"", ELEMENTS[element(&a.e).unwrap()].1),
                 };
+                if let Some(h) = a.fixed_h {
+                    attr += &format!(" NumHydrogens=\"{h}\"")
+                }
+                if !a.radical.absent() {
+                    attr += &format!(" Radical=\"{:?}\"", a.radical)
+                }
                 if a.isotope != 0 {
                     attr += &format!(" Isotope=\"{}\"", a.isotope)
                 }
@@ -407,6 +421,7 @@ impl Doc {
                 .ok_or("Invalid MOL field")
         };
         let mut d = Self::default();
+        let mut valence_fields = vec![];
         for _ in 0..num(hdr, 0)? {
             let line = lines.next().ok_or("Missing atom")?;
             let p = point(line)? * vec2(32., -32.);
@@ -429,7 +444,12 @@ impl Doc {
             if let Some(field) = line.get(60..63).map(str::trim).filter(|v| !v.is_empty()) {
                 d.atoms[i].map = field.parse().map_err(|_| "Invalid atom map")?;
             }
+            valence_fields.push(num(line, 48).unwrap_or(0));
             d.atoms[i].q = match num(line, 36).unwrap_or(0) {
+                4 => {
+                    d.atoms[i].radical = Radical::Doublet;
+                    0
+                }
                 0 => 0,
                 k @ (1..=3 | 5..=7) => 4 - k as i32,
                 _ => return Err("Unsupported charge".into()),
@@ -451,10 +471,30 @@ impl Doc {
         }
         for l in lines {
             if l.starts_with("M  END") {
+                let mut d = d.validate()?;
+                let vals = d.valences();
+                for (i, total) in valence_fields.into_iter().enumerate() {
+                    let total = match total {
+                        0 => continue,
+                        15 => 0,
+                        1..=14 => total as i32,
+                        _ => return Err("Invalid V2000 valence".into()),
+                    };
+                    let h = total - vals[i];
+                    let a = &mut d.atoms[i];
+                    if a.radical.absent() && a.has_target() && a.capacity(vals[i]) - h == 1 {
+                        a.radical = Radical::Doublet
+                    }
+                    if !(0..=9).contains(&h) {
+                        return Err("Unsupported V2000 hydrogen count".into());
+                    }
+                    a.fixed_h = Some(h as u8);
+                }
                 return Ok(d);
             }
             let isotope = l.starts_with("M  ISO");
-            if !isotope && !l.starts_with("M  CHG") {
+            let radical = l.starts_with("M  RAD");
+            if !isotope && !radical && !l.starts_with("M  CHG") {
                 return Err("Unsupported MOL property".into());
             }
             let mut fields = l[6..].split_whitespace();
@@ -470,7 +510,9 @@ impl Doc {
                     .atoms
                     .get_mut((i as usize).wrapping_sub(1))
                     .ok_or("Bad property index")?;
-                if isotope {
+                if radical {
+                    atom.radical = Radical::decode(value()?)?
+                } else if isotope {
                     atom.isotope = u16::try_from(value()?).map_err(|_| "Bad isotope")?
                 } else {
                     atom.q = value()?
@@ -503,9 +545,28 @@ impl Doc {
             self.atoms.len(),
             self.bonds.len()
         );
-        for a in &self.atoms {
+        for (i, v) in self.valences().into_iter().enumerate() {
+            let a = &self.atoms[i];
+            let valence = if a.fixed_h.is_some() || !a.radical.absent() {
+                let h = self.hydrogens(i, v);
+                if a.radical.absent() && a.has_target() && a.capacity(v) - h == 1 {
+                    return Err(
+                        "Assign a doublet or use a project to retain the fixed H count".into(),
+                    );
+                }
+                if h < 0 || v + h > 14 {
+                    return Err("Unsupported V2000 valence".into());
+                }
+                if v + h == 0 {
+                    15
+                } else {
+                    v + h
+                }
+            } else {
+                0
+            };
             s += &format!(
-                "{:10.4}{:10.4}{:10.4} {:3} 0  0  0  0  0  0  0  0  0{:3}  0  0\n",
+                "{:10.4}{:10.4}{:10.4} {:3} 0  0  0  0  0{valence:3}  0  0  0{:3}  0  0\n",
                 a.p.x / 32.,
                 -a.p.y / 32.,
                 0.,
@@ -525,6 +586,9 @@ impl Doc {
             s += &format!("{:3}{:3}{ord:3}{st:3}  0  0  0\n", a + 1, b + 1)
         }
         for (i, a) in self.atoms.iter().enumerate() {
+            if !a.radical.absent() {
+                s += &format!("M  RAD  1{:4}{:4}\n", i + 1, a.radical as u8)
+            }
             if a.isotope != 0 {
                 s += &format!("M  ISO  1{:4}{:4}\n", i + 1, a.isotope)
             }

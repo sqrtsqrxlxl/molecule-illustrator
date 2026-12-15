@@ -17,6 +17,7 @@ pub enum Mark {
     CaptionSpan(crate::captions::Span),
     Path(Vec<V>, crate::figures::Pen),
     Line(V, V),
+    Dot(V, f32, Color32),
     Head(V, V, V),
     Text(V, String, f32, Color32),
 }
@@ -45,6 +46,9 @@ impl Mark {
                 } else {
                     p.add(Shape::line(points, stroke));
                 }
+            }
+            Self::Dot(v, r, c) => {
+                p.circle_filled(at(*v), r * z, if preview { BLUE } else { *c });
             }
             Self::Line(a, b) => {
                 p.line_segment([at(*a), at(*b)], Stroke::new(width * z, ink));
@@ -77,6 +81,9 @@ impl Doc {
         let visible = |i: usize| {
             style.show_c
                 || self.atoms[i].isotope != 0
+                || !self.atoms[i].radical.absent()
+                || self.atoms[i].fixed_h.is_some()
+                    && self.hydrogens(i, vals[i]) != self.atoms[i].inferred(vals[i])
                 || self.atoms[i].e != "C"
                 || self.atoms[i].q != 0
                 || vals[i] == 0
@@ -160,7 +167,7 @@ impl Doc {
             if a.map != 0 {
                 let down = vec2(0., 1.);
                 let mut directions = vec![down, vec2(0., -1.), vec2(0.7, 0.8), vec2(-0.7, 0.8)];
-                if a.q != 0 || a.isotope != 0 {
+                if a.q != 0 || a.isotope != 0 || !a.radical.absent() {
                     directions.remove(1);
                 }
                 let score = |dir: V| {
@@ -241,6 +248,25 @@ impl Doc {
                         12.,
                         c,
                     ))
+                }
+            }
+            if !a.radical.absent() {
+                // Keep the marker above the element, avoiding vertical bonds.
+                let scale = style.label / 18.;
+                let above = self
+                    .bonds
+                    .iter()
+                    .filter(|b| b.0 == i || b.1 == i)
+                    .any(|b| (self.atoms[b.0 + b.1 - i].p - a.p).normalized().y < -0.87);
+                let y = if above { 13. } else { -13. };
+                let offsets: &[f32] = match a.radical {
+                    Radical::Doublet => &[0.],
+                    Radical::Singlet => &[-2.1, 2.1],
+                    Radical::Triplet => &[-5.2, 5.2],
+                    Radical::None => unreachable!(),
+                };
+                for &x in offsets {
+                    items.push(Dot(a.p + vec2(x, y) * scale, 1.55 * scale, c))
                 }
             }
             if a.q != 0 {
@@ -330,6 +356,14 @@ impl Doc {
                         pen.width
                     )
                 }
+                Mark::Dot(p, r, c) => format!(
+                    r##"<circle cx="{}" cy="{}" r="{r}" fill="#{:02x}{:02x}{:02x}"/>"##,
+                    p.x,
+                    p.y,
+                    c.r(),
+                    c.g(),
+                    c.b()
+                ),
                 Mark::Line(a, b) => format!(
                     r##"<path d="M{} {} L{} {}" stroke="{ink}" stroke-width="{width}" stroke-linecap="round"/>"##,
                     a.x, a.y, b.x, b.y

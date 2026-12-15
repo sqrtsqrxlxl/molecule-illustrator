@@ -45,7 +45,7 @@ SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, n
 
 Choose Templates for built-in groups and ring systems. You can create temporary templates from the selection or current structure. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. All default templates are generated from chemical notation or geometry.
 
-The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for these special labels. Their presence disables mass estimates.
+The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for query labels. Unresolved queries disable mass estimates.
 
 ### Reactions and images
 
@@ -81,6 +81,14 @@ Press **L** to activate Lasso and draw from empty space around the objects you w
 
 Use .bond for editable illustrations or SVG, PNG and PDF for presentation. Chemical exports currently require removing illustrations. Brackets and orbital diagrams are visual annotations and do not change the molecular graph or analysis.
 
+### Atom properties and explicit hydrogen bonds
+
+Select an atom or group of atoms and choose **Atom**. Set formal charge, choose Auto or Fixed attached hydrogens, or assign a singlet, doublet or triplet. The [radical example](examples/radicals.smi) shows three doublets and a fixed hydrogen count on iron. Analysis counts hydrogens whether drawn as separate atoms or included in the label.
+
+**Expand hydrogens** draws H atoms and single bonds for attached hydrogens on selected heavy atoms. With no selection the command applies to the whole drawing. **Collapse hydrogens** folds ordinary terminal H atoms back into labels. It preserves isotopic, mapped, charged and radical hydrogens, H–H bonds and styled bonds. Undo restores the previous drawing.
+
+Save .bond to preserve editing choices. CDX and CDXML use [radical multiplicity](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Atom_Radical.htm) and [attached H counts](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Atom_NumHydrogens.htm). V2000 uses valence and M RAD records. The SMILES importer infers a doublet for a single missing valence in the simple valence model. It leaves spin unspecified for two missing valences. SMILES export refuses explicit singlet and triplet assignments. Check unusual valences manually.
+
 ### Periodic table
 
 Click **Table** or use Ctrl+P. Search by element name, symbol or atomic number. Enter an isotope as 65Cu or Cu-65, or choose one from the list. The picker covers 118 elements and 3,352 isotope records. **Draw element** activates a placement tool. **Replace selected** changes the selected atoms in one undo step, retaining bonds, charges and map numbers. Check their valences and mappings after replacement.
@@ -115,7 +123,7 @@ Choose **From step** in a reactant's unit list to use the entire estimated outpu
 
 ### Atom maps and reaction exchange
 
-Open [the mapped example](examples/mapped.smi) and choose **Analyze → Atom maps and changes**. The example omits a byproduct deliberately. The panel still identifies the change in bond order between atoms 2 and 3. It compares formal charges and bonds between paired, explicitly drawn atoms. Stereochemistry and implicit hydrogen changes are outside this comparison.
+Open [the mapped example](examples/mapped.smi) and choose **Analyze → Atom maps and changes**. The example omits a byproduct deliberately. The panel still identifies the change in bond order between atoms 2 and 3. It compares radical states, formal charges and bonds between paired, explicitly drawn atoms. Stereochemistry and implicit hydrogen changes are outside this comparison.
 
 With Select active, click one atom and Shift-click its counterpart across the arrow. Choose **Map**, set a positive number and click **Assign**. Each number can occur once per side for this analysis. Partners must have the same element and isotope. Use Clear selected or Clear all maps to remove numbers. Undo restores the previous assignment.
 

@@ -229,7 +229,7 @@ impl Doc {
         let vals = doc.valences();
         for (i, h) in explicit {
             if doc.hydrogens(i, vals[i]) != h {
-                return Err("Explicit hydrogen count cannot be preserved".into());
+                doc.atoms[i].read_count(vals[i], h)?
             }
         }
         doc.cleanup(&[])?;
@@ -312,8 +312,21 @@ impl Doc {
             if h < 0 {
                 return Err("Check valence before exporting SMILES".into());
             }
+            if matches!(a.radical, Radical::Singlet | Radical::Triplet) {
+                return Err("Use a project or MOL to preserve spin multiplicity".into());
+            }
+            if a.fixed_h.is_some() || !a.radical.absent() {
+                let mut copy = a.clone();
+                copy.radical = Radical::None;
+                copy.read_count(vals[i], h)?;
+                if copy.radical != a.radical {
+                    return Err("SMILES cannot retain this radical assignment".into());
+                }
+            }
             let mut s = a.e.clone();
-            if a.map != 0
+            if !a.radical.absent()
+                || a.fixed_h.is_some()
+                || a.map != 0
                 || a.isotope != 0
                 || a.q != 0
                 || !matches!(

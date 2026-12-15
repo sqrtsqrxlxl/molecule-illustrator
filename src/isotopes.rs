@@ -60,7 +60,15 @@ impl Atom {
         }
     }
     pub fn relabel(&mut self, s: &str) {
+        if s == "C•" {
+            self.relabel("C");
+            self.radical = Radical::Doublet;
+            self.fixed_h = None;
+            return;
+        }
         if self.e != s {
+            self.radical = Radical::None;
+            self.fixed_h = None;
             self.isotope = 0;
             self.e = s.into()
         }

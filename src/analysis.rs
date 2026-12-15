@@ -20,8 +20,7 @@ impl Doc {
             let atom = &self.atoms[i];
             let h = self.hydrogens(i, v);
             if special(&atom.e) {
-                a.warnings
-                    .push((i, "Query or radical — verify manually".into()))
+                a.warnings.push((i, "Query atom — verify manually".into()))
             }
             if atom.needs_isotope() {
                 a.warnings.push((
@@ -34,6 +33,10 @@ impl Doc {
             }
             if atom.e == "*" {
                 a.warnings.push((i, "Unresolved attachment point".into()))
+            }
+            if atom.fixed_h.is_some() && atom.has_target() && h > atom.inferred(v) {
+                a.warnings
+                    .push((i, "Fixed H count exceeds simple valence".into()))
             }
             if h < 0 {
                 a.warnings
@@ -186,6 +189,19 @@ impl Editor {
         ui.label(format!("{:.4} g/mol", a.mass));
         a.spectrum_ui(ui);
         ui.label(format!("Formal charge   {:+}", a.charge));
+        for (i, atom) in d
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.radical.absent())
+        {
+            ui.label(format!(
+                "Atom {}   {} · {:?}",
+                ids[i] + 1,
+                atom.e,
+                atom.radical
+            ));
+        }
         ui.separator();
         ui.strong("Mass composition");
         for (s, pct) in a.percentages() {

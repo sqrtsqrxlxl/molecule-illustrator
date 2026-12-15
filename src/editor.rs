@@ -360,6 +360,8 @@ impl Editor {
                     Key::Backspace | Key::Delete if self.selection.len() == 0 => {
                         a.relabel("C");
                         a.isotope = 0;
+                        a.fixed_h = None;
+                        a.radical = Radical::None;
                         a.q = 0
                     }
                     _ => {

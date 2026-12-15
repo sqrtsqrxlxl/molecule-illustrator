@@ -131,6 +131,12 @@ impl Doc {
                         }
                         0x420 => atom.isotope = short(s)?,
                         0x421 if n == 1 => atom.q = s[0] as i8 as i32,
+                        0x422 if n == 1 => atom.radical = Radical::decode(i32::from(s[0]))?,
+                        0x42b => {
+                            atom.fixed_h = Some(
+                                u8::try_from(short(s)?).map_err(|_| "Invalid hydrogen count")?,
+                            )
+                        }
                         0x421..=0x422 => {
                             return Err("Unsupported isotope, charge or radical".into())
                         }
@@ -204,6 +210,12 @@ impl Doc {
                         0x402,
                         &(ELEMENTS[element(&a.e).unwrap()].1 as u16).to_le_bytes(),
                     )
+                }
+                if let Some(h) = a.fixed_h {
+                    prop(&mut out, 0x42b, &u16::from(h).to_le_bytes())
+                }
+                if !a.radical.absent() {
+                    prop(&mut out, 0x422, &[a.radical as u8])
                 }
                 if a.isotope != 0 {
                     prop(&mut out, 0x420, &a.isotope.to_le_bytes())

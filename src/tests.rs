@@ -1204,3 +1204,159 @@ fn element_example() {
     assert_eq!(d.analyze().formula(), "[197Au]Cl2[65Cu]FeXe");
     assert!((d.analyze().mass - 519.92935849).abs() < 1e-8);
 }
+
+#[test]
+fn atom_state_exchange() {
+    use model::Radical::*;
+    for (s, h, state, formula) in [
+        ("[OH]", 1, Doublet, "HO"),
+        ("[CH3]", 3, Doublet, "CH3"),
+        ("[NH2]", 2, Doublet, "H2N"),
+        ("[H]", 0, Doublet, "H"),
+        ("[O]", 0, None, "O"),
+        ("[2H]", 0, Doublet, "[2H]"),
+        ("[FeH2]", 2, None, "FeH2"),
+        ("[CH2]", 2, None, "CH2"),
+        ("C[CH2]", 2, Doublet, "C2H5"),
+    ] {
+        let d = Doc::from_smiles(s).unwrap();
+        let i = d.atoms.len() - 1;
+        assert_eq!(d.summary().0, formula, "{s}");
+        assert!(d.analyze().warnings.is_empty());
+        let mol = d.to_mol().unwrap();
+        if s == "[OH]" {
+            assert_eq!(&mol.lines().nth(4).unwrap()[48..51], "  1")
+        }
+        if s == "[H]" {
+            assert_eq!(&mol.lines().nth(4).unwrap()[48..51], " 15")
+        }
+        for copy in [
+            Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap(),
+            Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+            Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+            Doc::parse(&mol, "mol").unwrap(),
+            Doc::parse(&d.to_sdf().unwrap(), "sdf").unwrap(),
+            Doc::from_smiles(&d.smiles().unwrap()).unwrap(),
+        ] {
+            assert_eq!(copy.atoms[i].radical, state, "{s}");
+            assert_eq!(copy.atoms[i].fixed_h, Some(h), "{s}");
+            assert_eq!(copy.summary(), d.summary(), "{s}");
+        }
+    }
+}
+#[test]
+fn radical_multiplicity() {
+    use model::Radical;
+    for state in [Radical::Singlet, Radical::Doublet, Radical::Triplet] {
+        let mut d = Doc::default();
+        d.add(Vec2::ZERO, "C");
+        d.atoms[0].radical = state;
+        assert_eq!(
+            d.summary().0,
+            if state == Radical::Doublet {
+                "CH3"
+            } else {
+                "CH2"
+            }
+        );
+        assert_eq!(d.smiles().is_ok(), state == Radical::Doublet);
+        for copy in [
+            Doc::parse(&d.cdxml(), "cdxml").unwrap(),
+            Doc::from_cdx(&d.to_cdx().unwrap()).unwrap(),
+            Doc::parse(&d.to_mol().unwrap(), "mol").unwrap(),
+        ] {
+            assert_eq!(copy.atoms[0].radical, state);
+            assert_eq!(copy.summary(), d.summary());
+        }
+    }
+    let mut legacy = Doc::default();
+    legacy.add(Vec2::ZERO, "C•");
+    let mut d = Doc::parse(&serde_json::to_string(&legacy).unwrap(), "bond").unwrap();
+    assert_eq!(d.atoms[0].e, "C");
+    assert_eq!(d.atoms[0].radical, Radical::Doublet);
+    d.atoms[0].fixed_h = Some(4);
+    assert!(!d.analyze().warnings.is_empty());
+    d.atoms[0].relabel("N");
+    assert!(d.atoms[0].radical.absent() && d.atoms[0].fixed_h.is_none());
+}
+#[test]
+fn expand_and_collapse() {
+    for s in [
+        "CCO",
+        "c1ccccc1",
+        "C=C",
+        "C#N",
+        "[NH4+]",
+        "[CH3]",
+        "[FeH2]",
+        "[2H]O[2H]",
+    ] {
+        let d = Doc::from_smiles(s).unwrap();
+        let explicit = d.expand_h(&[]).unwrap();
+        assert_eq!(explicit.summary(), d.summary(), "{s}");
+        assert_eq!(explicit.expand_h(&[]).unwrap(), explicit);
+        assert_eq!(explicit.collapse_h(&[]), d, "{s}");
+        assert!(explicit.validate().is_ok())
+    }
+    let mut e = Editor {
+        doc: Doc::from_smiles("CCO").unwrap(),
+        ..Default::default()
+    };
+    e.selection.atoms = vec![2];
+    e.hydrogen_action(true);
+    assert_eq!(e.doc.atoms.len(), 4);
+    assert_eq!(e.doc.bonds.last(), Some(&Bond(2, 3, 1)));
+    e.history(true);
+    assert_eq!(e.doc.atoms.len(), 3);
+    e.history(false);
+    let mut d = e.doc;
+    d.atoms[3].map = 42;
+    assert_eq!(d.collapse_h(&[]), d);
+    d.atoms[3].map = 0;
+    d.bonds[2].2 = 4;
+    assert_eq!(d.collapse_h(&[]), d);
+}
+#[test]
+fn radical_example() {
+    let d = Doc::parse(include_str!("../examples/radicals.smi"), "smi").unwrap();
+    assert_eq!(d.atoms.iter().filter(|a| !a.radical.absent()).count(), 3);
+    let img = d.raster(false, 2, true).unwrap();
+    if let Ok(folder) = std::env::var("BONDPAPER_ATOM_TEST") {
+        let dir = std::path::Path::new(&folder);
+        img.save_png(dir.join("radicals.png")).unwrap();
+        std::fs::write(dir.join("radicals.sdf"), d.to_sdf().unwrap()).unwrap();
+        let other = Doc::parse(
+            &std::fs::read_to_string(dir.join("independent.sdf")).unwrap(),
+            "sdf",
+        )
+        .unwrap();
+        assert_eq!(d.summary(), other.summary());
+        for (a, b) in d.atoms.iter().zip(&other.atoms) {
+            assert_eq!(a.radical, b.radical)
+        }
+    }
+}
+
+#[test]
+fn invalid_and_ambiguous_h_counts() {
+    let mut d = Doc::from_smiles("C").unwrap();
+    d.atoms[0].fixed_h = Some(3);
+    assert!(d.smiles().is_err() && d.to_mol().is_err());
+    d.atoms[0].fixed_h = Some(6);
+    assert!(d.expand_h(&[]).is_err());
+    let xml = "<CDXML><page><n id='2' p='0 0' NumHydrogens='20'/></page></CDXML>";
+    assert!(Doc::parse(xml, "cdxml").is_err());
+    let mol = Doc::from_smiles("[OH]").unwrap().to_mol().unwrap();
+    assert!(Doc::parse(
+        &mol.replace("M  RAD  1   1   2", "M  RAD  1   1   8"),
+        "mol"
+    )
+    .is_err());
+    let d = Doc::from_smiles("[CH3:1].[CH3:2]>>[CH3:1][CH3:2]").unwrap();
+    let report = d.map_changes(0).unwrap();
+    assert_eq!(
+        report.iter().filter(|s| s.starts_with("Radical")).count(),
+        2
+    );
+    assert_eq!(d.svg(false).matches("<circle ").count(), 2);
+}

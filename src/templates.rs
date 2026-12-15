@@ -122,6 +122,8 @@ impl Doc {
             self.atoms[i].q = a.q;
             self.atoms[i].isotope = a.isotope;
             self.atoms[i].map = a.map;
+            self.atoms[i].fixed_h = a.fixed_h;
+            self.atoms[i].radical = a.radical;
             ids.push(i)
         }
         for &Bond(a, b, k) in &template.bonds {
