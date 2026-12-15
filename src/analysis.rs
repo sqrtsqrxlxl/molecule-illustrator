@@ -126,6 +126,9 @@ impl Editor {
         ui.add_space(8.);
         ui.heading("Structure analysis");
         ui.checkbox(&mut self.numbering, "Show atom numbers");
+        if !self.doc.arrows.is_empty() {
+            self.reaction_panel(ui)
+        }
         let groups = self.doc.groups();
         if groups.is_empty() {
             ui.label("Draw a molecule to inspect it.");

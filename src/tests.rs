@@ -303,3 +303,55 @@ fn nickname_inventory() {
     println!("{count} of {} templates parsed and placed", lib.files.len());
     assert!(count > 0)
 }
+#[test]
+fn png_export() {
+    let d = Doc::from_smiles("CC(=O)Oc1ccccc1C(=O)O").unwrap();
+    let b = d.raster(true, 3, false).unwrap();
+    assert_eq!(&b.data()[..4], &[0; 4]);
+    assert!(b
+        .data()
+        .chunks_exact(4)
+        .any(|px| px[0] > 150 && px[1] < 90 && px[3] == 255));
+    assert!(b.encode_png().unwrap().starts_with(b"\x89PNG"));
+    let white = d.raster(false, 1, true).unwrap();
+    assert_eq!(&white.data()[..4], &[255; 4]);
+}
+#[test]
+fn reaction_accounting() {
+    let mut d = Doc::default();
+    d.arrows.push((vec2(0., 0.), vec2(100., 0.)));
+    for (i, x) in [-180., -80., 170., 280.].into_iter().enumerate() {
+        let s = ["CC(=O)O", "CCO", "CC(=O)OCC", "O"][i];
+        let p = vec2(x, 0.);
+        d.stamp(&Doc::from_smiles(s).unwrap(), p, p);
+    }
+    assert_eq!(d.reaction().unwrap().coefficients, [1, 1, 1, 1]);
+    let mut d = Doc::default();
+    d.arrows.push((vec2(0., 0.), vec2(100., 0.)));
+    d.add(vec2(-80., 0.), "C");
+    let i = d.add(vec2(-80., 80.), "O");
+    let j = d.add(vec2(-80., 128.), "O");
+    d.link(i, j, 2);
+    let p = vec2(180., 0.);
+    d.stamp(&Doc::from_smiles("O=C=O").unwrap(), p, p);
+    d.add(vec2(200., 150.), "O");
+    assert_eq!(
+        d.reaction().unwrap().equation(),
+        "CH4 + 2 O2 -> CO2 + 2 H2O"
+    );
+    d.atoms[0].q = 1;
+    assert!(d.reaction().is_err());
+}
+#[test]
+fn bundled_reaction() {
+    let d = Doc::parse(include_str!("../examples/reaction.cdxml"), "cdxml").unwrap();
+    assert_eq!(
+        d.reaction().unwrap().equation(),
+        "C2H4O2 + C2H6O -> C4H8O2 + H2O"
+    );
+    let copy = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(
+        d.reaction().unwrap().equation(),
+        copy.reaction().unwrap().equation()
+    );
+}

@@ -5,6 +5,7 @@ mod editor;
 mod files;
 mod layout;
 mod model;
+mod reaction;
 mod render;
 mod smiles;
 mod templates;
@@ -74,7 +75,12 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
-        let bytes = if ext == "cdx" {
+        let bytes = if ext == "png" {
+            self.doc
+                .raster(self.colors, 3, false)?
+                .encode_png()
+                .map_err(|e| e.to_string())?
+        } else if ext == "cdx" {
             self.doc.to_cdx()?
         } else {
             match ext {
@@ -439,6 +445,7 @@ impl eframe::App for Editor {
                         ("SDF by molecule", "sdf"),
                         ("SMILES", "smi"),
                         ("SVG drawing", "svg"),
+                        ("Transparent PNG (3x)", "png"),
                     ] {
                         if ui.button(label).clicked() {
                             ui.close_menu();
@@ -464,6 +471,19 @@ impl eframe::App for Editor {
                         let mut d = self.doc.clone();
                         match d.cleanup(&self.selected) {
                             Ok(()) => self.change(d),
+                            Err(e) => self.error = Some(e),
+                        }
+                        ui.close_menu()
+                    }
+                    if ui.button("Copy as image").clicked() {
+                        match self.doc.raster(self.colors, 3, true) {
+                            Ok(b) => {
+                                ctx.copy_image(ColorImage::from_rgba_unmultiplied(
+                                    [b.width() as usize, b.height() as usize],
+                                    b.data(),
+                                ));
+                                self.status = "Copied image".into()
+                            }
                             Err(e) => self.error = Some(e),
                         }
                         ui.close_menu()

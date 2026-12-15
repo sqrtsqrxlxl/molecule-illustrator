@@ -13,3 +13,7 @@ opt-level=2
 [dependencies.emath]
 version="0.31"
 features=["serde"]
+[dependencies.resvg]
+version="0.45"
+default-features=false
+features=["text","system-fonts"]

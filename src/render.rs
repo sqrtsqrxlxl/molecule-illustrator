@@ -175,6 +175,33 @@ impl Doc {
         }
         items
     }
+    pub fn raster(
+        &self,
+        colored: bool,
+        scale: u32,
+        white: bool,
+    ) -> crate::files::Result<resvg::tiny_skia::Pixmap> {
+        use resvg::{tiny_skia, usvg};
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_system_fonts();
+        let tree = usvg::Tree::from_str(&self.svg(colored), &options).map_err(|e| e.to_string())?;
+        let size = tree.size();
+        let w = (size.width() * scale as f32).ceil() as u32;
+        let h = (size.height() * scale as f32).ceil() as u32;
+        if w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 32_000_000 {
+            return Err("Image too large. Try SVG or a smaller drawing.".into());
+        }
+        let mut buffer = tiny_skia::Pixmap::new(w, h).ok_or("Invalid image size")?;
+        if white {
+            buffer.fill(tiny_skia::Color::WHITE)
+        }
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale as f32, scale as f32),
+            &mut buffer.as_mut(),
+        );
+        Ok(buffer)
+    }
     pub fn svg(&self, colored: bool) -> String {
         let (lo, hi) = self.bounds();
         let size = hi - lo + V::splat(120.);

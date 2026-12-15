@@ -51,3 +51,9 @@ SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, n
 Choose Templates for built-in groups and ring systems. If the local ChemDraw Nicknames folder is available, its CDXML entries appear in the same search. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. The local library is optional and is never distributed with this repository.
 
 The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for these special labels. Their presence disables mass estimates.
+
+### Reactions and images
+
+Open [the example reaction](examples/reaction.cdxml) and select Analyze. For a single arrow, the panel assigns each molecule by its center relative to the endpoints, checks atom and formal-charge conservation and solves for a unique positive integer ratio. The mmol control scales theoretical amounts. This checks the algebra only. It cannot determine chemical feasibility, yield or conditions.
+
+Use Export for a transparent 3x PNG or Edit → Copy as image for a white background. The rasterizer uses system fonts.

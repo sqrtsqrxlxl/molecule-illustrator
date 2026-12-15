@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CDXML BondLength="30">
+<page id="1" BoundingBox="0 0 600 240">
+  <fragment id="2">
+    <n id="3" p="40 120"/>
+    <n id="4" p="66 105"/>
+    <n id="5" p="66 75" Element="8"/>
+    <n id="6" p="92 120" Element="8"/>
+    <b id="7" B="3" E="4"/>
+    <b id="8" B="4" E="5" Order="2"/>
+    <b id="9" B="4" E="6"/>
+  </fragment>
+  <t id="10" p="127 108"><s>+</s></t>
+  <fragment id="11">
+    <n id="12" p="155 120"/>
+    <n id="13" p="181 105"/>
+    <n id="14" p="207 120" Element="8"/>
+    <b id="15" B="12" E="13"/>
+    <b id="16" B="13" E="14"/>
+  </fragment>
+  <arrow id="17" Tail3D="248 108 0" Head3D="320 108 0" ArrowheadHead="Full" ArrowheadType="Solid"/>
+  <fragment id="18">
+    <n id="19" p="350 120"/>
+    <n id="20" p="376 105"/>
+    <n id="21" p="376 75" Element="8"/>
+    <n id="22" p="402 120" Element="8"/>
+    <n id="23" p="428 105"/>
+    <n id="24" p="454 120"/>
+    <b id="25" B="19" E="20"/>
+    <b id="26" B="20" E="21" Order="2"/>
+    <b id="27" B="20" E="22"/>
+    <b id="28" B="22" E="23"/>
+    <b id="29" B="23" E="24"/>
+  </fragment>
+  <t id="30" p="484 108"><s>+</s></t>
+  <fragment id="31"><n id="32" p="530 110" Element="8"/></fragment>
+</page>
+</CDXML>
