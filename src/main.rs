@@ -1,0 +1,531 @@
+#![windows_subsystem = "windows"]
+mod cdx;
+mod editor;
+mod files;
+mod model;
+mod render;
+use editor::{Editor, Tool::*};
+use eframe::egui::*;
+use model::{Doc, ELEMENTS};
+use render::*;
+use rfd::FileDialog;
+use std::{fs, path::PathBuf};
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([1220., 800.])
+            .with_min_inner_size([980., 680.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Bondpaper",
+        options,
+        Box::new(|cc| {
+            let mut style = Style {
+                visuals: Visuals::light(),
+                ..Default::default()
+            };
+            style.visuals.panel_fill = Color32::from_rgb(245, 248, 252);
+            style.visuals.selection.bg_fill = BLUE;
+            style.visuals.selection.stroke.color = Color32::WHITE;
+            style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 245);
+            style.spacing.button_padding = vec2(9., 6.);
+            cc.egui_ctx.set_style(style);
+            let mut app = Editor::default();
+            if let Some(p) = std::env::args_os().nth(1) {
+                if let Err(e) = app.load(p.into()) {
+                    app.error = Some(e)
+                }
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+impl Editor {
+    fn load(&mut self, path: PathBuf) -> files::Result<()> {
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let d = if ext == "cdx" {
+            Doc::from_cdx(&fs::read(&path).map_err(|e| e.to_string())?)?
+        } else {
+            Doc::parse(&fs::read_to_string(&path).map_err(|e| e.to_string())?, &ext)?
+        };
+        *self = Self {
+            saved: d.clone(),
+            doc: d,
+            fit: true,
+            path: (ext == "bond").then_some(path),
+            status: if ext == "bond" {
+                "Opened project".into()
+            } else {
+                "Imported geometry • Check labels and valences".into()
+            },
+            ..Default::default()
+        };
+        Ok(())
+    }
+    fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
+        let bytes = if ext == "cdx" {
+            self.doc.to_cdx()?
+        } else {
+            match ext {
+                "svg" => self.doc.svg(self.colors),
+                "mol" => self.doc.to_mol()?,
+                "cdxml" => self.doc.cdxml(),
+                _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
+            }
+            .into_bytes()
+        };
+        let old = if !save_as && ext == "bond" {
+            self.path.clone()
+        } else {
+            None
+        };
+        let Some(mut p) = old.or_else(|| {
+            FileDialog::new()
+                .add_filter(ext, &[ext])
+                .set_file_name(format!("Structure.{ext}"))
+                .save_file()
+        }) else {
+            return Ok(false);
+        };
+        if p.extension().is_none() {
+            p.set_extension(ext);
+            if p.exists() {
+                return Err("File exists. Select it explicitly to overwrite.".into());
+            }
+        }
+        if !p.extension().unwrap_or_default().eq_ignore_ascii_case(ext) {
+            return Err(format!("Choose a .{ext} filename"));
+        }
+        let tmp = p.with_extension(format!("{ext}.{}.tmp", std::process::id()));
+        let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        let result = f.write_all(&bytes).and_then(|_| f.sync_all());
+        drop(f);
+        if let Err(e) = result.and_then(|_| fs::rename(&tmp, &p)) {
+            let _ = fs::remove_file(tmp);
+            return Err(e.to_string());
+        }
+        self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
+        if ext == "bond" {
+            self.path = Some(p);
+            self.saved = self.doc.clone()
+        }
+        Ok(true)
+    }
+    fn save(&mut self, ext: &str, save_as: bool) -> bool {
+        match self.write(ext, save_as) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
+        }
+    }
+    fn request(&mut self, cmd: &'static str, ctx: &Context) {
+        if self.doc != self.saved {
+            self.pending = Some(cmd)
+        } else {
+            self.run(cmd, ctx)
+        }
+    }
+    fn run(&mut self, cmd: &str, ctx: &Context) {
+        self.pending = None;
+        match cmd {
+            "New" => *self = Self::default(),
+            "Open" => {
+                if let Some(p) = FileDialog::new()
+                    .add_filter("Chemical drawing", &["bond", "mol", "cdxml", "cdx"])
+                    .pick_file()
+                {
+                    if let Err(e) = self.load(p) {
+                        self.error = Some(e)
+                    }
+                }
+            }
+            "Close" => {
+                self.saved = self.doc.clone();
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
+            _ => {}
+        }
+    }
+    fn keys(&mut self, c: &Context) {
+        if c.wants_keyboard_input() {
+            return;
+        }
+        let key = |k| c.input(|i| i.key_pressed(k));
+        if c.input(|i| i.modifiers.command) {
+            if key(Key::S) {
+                self.save("bond", c.input(|i| i.modifiers.shift));
+            }
+            if key(Key::O) {
+                self.request("Open", c)
+            }
+            if key(Key::N) {
+                self.request("New", c)
+            }
+            if key(Key::Z) {
+                self.history(!c.input(|i| i.modifiers.shift))
+            }
+            if key(Key::Y) {
+                self.history(false)
+            }
+            if key(Key::A) {
+                self.tool = Select;
+                self.selected = (0..self.doc.atoms.len()).collect()
+            }
+            if c.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Copy | Event::Cut))
+            }) || key(Key::C)
+                || key(Key::X)
+            {
+                self.copy();
+                if key(Key::X) || c.input(|i| i.events.contains(&Event::Cut)) {
+                    self.delete()
+                }
+            }
+            if key(Key::V) || c.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_)))) {
+                self.paste()
+            }
+        } else {
+            for (k, t) in [
+                (Key::Escape, Select),
+                (Key::Num1, Draw(1)),
+                (Key::Num2, Draw(2)),
+                (Key::Num3, Draw(3)),
+                (Key::B, Ring(6, true)),
+                (Key::Num6, Ring(6, false)),
+                (Key::E, Erase),
+                (Key::T, Text),
+                (Key::A, Arrow),
+                (Key::C, Atom(2)),
+                (Key::N, Atom(3)),
+                (Key::O, Atom(4)),
+                (Key::S, Atom(8)),
+                (Key::F, Atom(5)),
+            ] {
+                if key(k) {
+                    self.tool = t;
+                    self.selected.clear()
+                }
+            }
+            if key(Key::Delete) || key(Key::Backspace) {
+                self.delete()
+            }
+            if key(Key::Home) {
+                self.fit = true
+            }
+        }
+    }
+    fn palette(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing = vec2(5., 5.);
+        for (title, tools) in [
+            ("EDIT", vec![Select, Erase, Pan, Text]),
+            (
+                "BONDS",
+                vec![Draw(1), Draw(2), Draw(3), Chain, Draw(4), Draw(5)],
+            ),
+            (
+                "RINGS",
+                vec![
+                    Ring(6, true),
+                    Ring(6, false),
+                    Ring(5, false),
+                    Ring(3, false),
+                    Ring(4, false),
+                    Ring(7, false),
+                    Ring(8, false),
+                    Arrow,
+                ],
+            ),
+            ("CHARGE", vec![Charge(1), Charge(-1)]),
+        ] {
+            ui.add_space(6.);
+            ui.label(
+                RichText::new(title)
+                    .size(11.)
+                    .strong()
+                    .color(Color32::from_gray(100)),
+            );
+            for pair in tools.chunks(2) {
+                ui.horizontal(|ui| {
+                    for &t in pair {
+                        let active = self.tool == t;
+                        let (r, resp) = ui.allocate_exact_size(vec2(72., 43.), Sense::click());
+                        let p = ui.painter();
+                        let color = if active { BLUE } else { INK };
+                        p.rect_filled(
+                            r,
+                            5.,
+                            if active {
+                                Color32::from_rgb(216, 232, 255)
+                            } else if resp.hovered() {
+                                Color32::from_rgb(227, 234, 244)
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                        );
+                        let o = r.center() - vec2(0., 7.);
+                        match t {
+                            Ring(n, ar) => {
+                                let mut d = Doc::default();
+                                d.ring(Vec2::ZERO, n, ar);
+                                let scale = 0.42 * (std::f32::consts::PI / n as f32).sin();
+                                for m in d.marks(false) {
+                                    m.draw(p, o, scale, active);
+                                }
+                                let pts = (0..n)
+                                    .map(|i| {
+                                        o + Vec2::angled(
+                                            i as f32 * std::f32::consts::TAU / n as f32
+                                                - std::f32::consts::FRAC_PI_2,
+                                        ) * 10.
+                                    })
+                                    .collect();
+                                p.add(Shape::closed_line(pts, Stroke::new(1.35, color)));
+                            }
+                            Draw(k) => {
+                                let mut d = Doc::default();
+                                d.add(vec2(-20., 10.), "C");
+                                d.add(vec2(20., -10.), "C");
+                                d.link(0, 1, k);
+                                for m in d.marks(false) {
+                                    m.draw(p, o, 0.69, active)
+                                }
+                            }
+                            Chain => {
+                                p.add(Shape::line(
+                                    vec![
+                                        o + vec2(-17., 5.),
+                                        o + vec2(-8., -5.),
+                                        o + vec2(4., 5.),
+                                        o + vec2(15., -5.),
+                                    ],
+                                    Stroke::new(1.6, color),
+                                ));
+                            }
+                            _ => {
+                                p.text(
+                                    o,
+                                    Align2::CENTER_CENTER,
+                                    match t {
+                                        Select => "↖",
+                                        Erase => "×",
+                                        Text => "T",
+                                        Pan => "✥",
+                                        Arrow => "⟶",
+                                        Charge(1) => "+",
+                                        _ => "−",
+                                    },
+                                    FontId::proportional(21.),
+                                    color,
+                                );
+                            }
+                        }
+                        p.text(
+                            r.center() + vec2(0., 11.),
+                            Align2::CENTER_CENTER,
+                            t.name(),
+                            FontId::proportional(12.),
+                            color,
+                        );
+                        if resp.clicked() {
+                            self.tool = t;
+                            self.selected.clear()
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+impl eframe::App for Editor {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let dirty = self.doc != self.saved;
+        if ctx.input(|i| i.viewport().close_requested()) && dirty {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.pending = Some("Close")
+        }
+        if self.pending.is_none() && self.error.is_none() {
+            self.keys(ctx)
+        }
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .unwrap_or("Untitled".as_ref())
+            .to_string_lossy();
+        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+            "{}{}   —   Bondpaper",
+            name,
+            if dirty { " *" } else { "" }
+        )));
+        TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(5.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Bondpaper").size(21.).strong().color(BLUE));
+                ui.add_space(12.);
+                for cmd in ["New", "Open"] {
+                    if ui.button(cmd).clicked() {
+                        self.request(cmd, ctx)
+                    }
+                }
+                if ui.button("Save").clicked() {
+                    self.save("bond", false);
+                }
+                ui.menu_button("Export ▾", |ui| {
+                    for (label, ext) in [
+                        ("Save project as…", "bond"),
+                        ("ChemDraw XML", "cdxml"),
+                        ("ChemDraw binary", "cdx"),
+                        ("MDL Molfile", "mol"),
+                        ("SVG drawing", "svg"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            ui.close_menu();
+                            self.save(ext, true);
+                        }
+                    }
+                });
+                ui.separator();
+                if ui
+                    .add_enabled(!self.undo.is_empty(), Button::new("Undo"))
+                    .clicked()
+                {
+                    self.history(true)
+                }
+                if ui
+                    .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
+                    .clicked()
+                {
+                    self.history(false)
+                }
+                ui.menu_button("Edit ▾", |ui| {
+                    for cmd in [
+                        "Select all",
+                        "Copy",
+                        "Paste",
+                        "Delete selection",
+                        "Rotate 30°",
+                        "Mirror horizontally",
+                    ] {
+                        if ui.button(cmd).clicked() {
+                            match cmd {
+                                "Select all" => {
+                                    self.tool = Select;
+                                    self.selected = (0..self.doc.atoms.len()).collect()
+                                }
+                                "Copy" => self.copy(),
+                                "Paste" => self.paste(),
+                                "Delete selection" => self.delete(),
+                                "Rotate 30°" => self.transform(std::f32::consts::PI / 6., false),
+                                _ => self.transform(0., true),
+                            }
+                            ui.close_menu()
+                        }
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Fit").clicked() {
+                        self.fit = true
+                    }
+                    if ui.button("+").clicked() {
+                        self.zoom = (self.zoom * 1.2).min(5.)
+                    }
+                    if ui.button(format!("{:.0}%", self.zoom * 100.)).clicked() {
+                        self.zoom = 1.
+                    }
+                    if ui.button("−").clicked() {
+                        self.zoom = (self.zoom / 1.2).max(0.1)
+                    }
+                    ui.checkbox(&mut self.grid, "Grid");
+                    ui.checkbox(&mut self.snap, "Snap");
+                    ui.checkbox(&mut self.colors, "Color");
+                });
+            });
+            ui.add_space(4.);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong("Atoms");
+                for (i, e) in ELEMENTS.iter().enumerate() {
+                    if ui
+                        .add_sized(
+                            [32., 26.],
+                            Button::new(RichText::new(e.0).color(color(e.0)).strong())
+                                .selected(self.tool == Atom(i)),
+                        )
+                        .clicked()
+                    {
+                        self.tool = Atom(i);
+                        self.selected.clear()
+                    }
+                }
+                if self.tool == Text {
+                    ui.label("Label");
+                    ui.add(TextEdit::singleline(&mut self.label).desired_width(150.));
+                }
+            });
+            ui.add_space(4.);
+        });
+        TopBottomPanel::bottom("info").show(ctx, |ui| {
+            ui.add_space(3.);
+            ui.horizontal(|ui| {
+                ui.colored_label(BLUE, self.tool.name());
+                ui.separator();
+                ui.label(format!(
+                    "{} atoms   {} bonds   {} selected",
+                    self.doc.atoms.len(),
+                    self.doc.bonds.len(),
+                    self.selected.len()
+                ));
+                ui.separator();
+                ui.label(&self.status);
+                if !self.doc.atoms.is_empty() {
+                    let (f, m) = self.doc.summary();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(m);
+                        ui.strong(f);
+                    });
+                }
+            });
+            ui.add_space(3.);
+        });
+        SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Pan\nRight click   Erase\nEsc   Select\nHome   Fit drawing");});});
+        CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ctx, |ui| self.canvas(ui));
+        if let Some(e) = self.error.clone() {
+            Modal::new(Id::new("error")).show(ctx, |ui| {
+                ui.heading("File error");
+                ui.label(e);
+                if ui.button("OK").clicked() {
+                    self.error = None
+                }
+            });
+        } else if let Some(cmd) = self.pending {
+            Modal::new(Id::new("save")).show(ctx, |ui| {
+                ui.heading("Save changes to this drawing?");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() && self.save("bond", false) {
+                        self.run(cmd, ctx)
+                    }
+                    if ui.button("Discard").clicked() {
+                        self.run(cmd, ctx)
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.pending = None
+                    }
+                });
+            });
+        }
+    }
+}
+#[cfg(test)]
+mod tests;

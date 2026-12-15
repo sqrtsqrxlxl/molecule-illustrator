@@ -1,0 +1,4 @@
+/target/
+/.installer-backup/
+/build.log
+/.agents/
