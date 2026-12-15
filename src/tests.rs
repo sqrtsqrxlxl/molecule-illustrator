@@ -533,3 +533,59 @@ fn arrow_sheet() {
         img.save_png(path).unwrap()
     }
 }
+#[test]
+fn multi_step_balance() {
+    let mut d = Doc::parse(include_str!("../examples/steps.bond"), "bond").unwrap();
+    assert_eq!(d.step(0).unwrap().equation(), "C2H4 + H2O -> C2H6O");
+    let r = d.step(1).unwrap();
+    assert_eq!(r.equation(), "2 C2H6O <=> C4H10O + H2O");
+    let scale = r.scale_for(0, 4., false);
+    assert_eq!(scale, 2.);
+    let by_mass = r.scale_for(0, 4. * r.molecules[0].analyze().mass, true);
+    assert!((scale - by_mass).abs() < 1e-12);
+    let table = r.table(scale, 75.);
+    assert!(table.contains("Product\tC4H10O\t1\t1.500000\t"));
+    assert!(table.contains("Reactant\tC2H6O\t2\t4.000000\t"));
+    d.arrows[1].reverse();
+    assert_eq!(d.step(1).unwrap().equation(), "C4H10O + H2O <=> 2 C2H6O");
+    assert_eq!(d.step(0).unwrap().coefficients, [1, 1, 1]);
+    d.arrows[1].1.y += 80.;
+    assert!(d.step(0).is_err());
+}
+#[test]
+fn separate_reaction_rows() {
+    let mut e = Editor {
+        doc: Doc::parse(include_str!("../examples/reaction.cdxml"), "cdxml").unwrap(),
+        ..Default::default()
+    };
+    e.select_all();
+    e.copy();
+    e.paste();
+    e.nudge(vec2(-32., 280.));
+    for i in 0..2 {
+        assert_eq!(e.doc.step(i).unwrap().coefficients, [1, 1, 1, 1])
+    }
+    e.doc.arrows[1].0 = e.doc.arrows[0].0;
+    e.doc.arrows[1].1 = e.doc.arrows[0].1;
+    assert!(e.doc.step(0).is_err())
+}
+#[test]
+fn per_step_amounts() {
+    let mut e = Editor {
+        doc: Doc::parse(include_str!("../examples/steps.bond"), "bond").unwrap(),
+        ..Default::default()
+    };
+    let mut d = e.doc.clone();
+    d.arrows[1].4.extent = 3.5;
+    d.arrows[1].4.yield_percent = 84.;
+    d.arrows[1].4.basis_mass = true;
+    e.change(d);
+    let copy = Doc::parse(&serde_json::to_string(&e.doc).unwrap(), "bond").unwrap();
+    assert_eq!(copy.arrows[0].4.extent, 1.);
+    assert_eq!(copy.arrows[1].4, e.doc.arrows[1].4);
+    e.history(true);
+    assert_eq!(e.doc.arrows[1].4.yield_percent, 100.);
+    let mut bad = copy;
+    bad.arrows[0].4.extent = -1.;
+    assert!(bad.validate().is_err());
+}

@@ -54,6 +54,32 @@ impl Kind {
         matches!(self, Forward | Equilibrium | Dashed)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Quantities {
+    pub extent: f64,
+    pub yield_percent: f64,
+    pub basis: usize,
+    pub basis_mass: bool,
+}
+impl Default for Quantities {
+    fn default() -> Self {
+        Self {
+            extent: 1.,
+            yield_percent: 100.,
+            basis: 0,
+            basis_mass: false,
+        }
+    }
+}
+impl Quantities {
+    pub fn valid(self) -> bool {
+        self.extent.is_finite()
+            && self.extent > 0.
+            && self.extent <= 1e9
+            && (0.0..=100.).contains(&self.yield_percent)
+    }
+}
 // Leading coordinates retain the original two-item project representation.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shaft(
@@ -61,15 +87,22 @@ pub struct Shaft(
     pub V,
     #[serde(default)] pub Kind,
     #[serde(default)] pub f32,
+    #[serde(default)] pub Quantities,
 );
 impl From<(V, V)> for Shaft {
     fn from((a, b): (V, V)) -> Self {
-        Self(a, b, Forward, 0.)
+        Self::new(a, b, Forward)
     }
 }
 impl Shaft {
     pub fn new(a: V, b: V, kind: Kind) -> Self {
-        Self(a, b, kind, if kind.curved() { 105. } else { 0. })
+        Self(
+            a,
+            b,
+            kind,
+            if kind.curved() { 105. } else { 0. },
+            Default::default(),
+        )
     }
     pub fn set_kind(&mut self, k: Kind) {
         if k.curved() != self.2.curved() {
@@ -82,7 +115,10 @@ impl Shaft {
         self.3 = -self.3
     }
     pub fn valid(self) -> bool {
-        self.3.is_finite() && self.3.abs() <= 300. && (self.2.curved() || self.3 == 0.)
+        self.4.valid()
+            && self.3.is_finite()
+            && self.3.abs() <= 300.
+            && (self.2.curved() || self.3 == 0.)
     }
     fn normal(self) -> V {
         let v = self.1 - self.0;
@@ -125,7 +161,7 @@ impl Shaft {
     }
     pub fn marks(self) -> Vec<Mark> {
         use Mark::{Head, Line};
-        let Self(a, b, kind, angle) = self;
+        let Self(a, b, kind, angle, _) = self;
         let u = (b - a).normalized();
         let len = (b - a).length();
         let n = self.normal();
@@ -233,7 +269,7 @@ impl Shaft {
         } else {
             return Err("Unsupported arrowhead combination".into());
         };
-        let arrow = Self(a, b, kind, angle);
+        let arrow = Self(a, b, kind, angle, Default::default());
         if !arrow.valid() {
             return Err("Unsupported arrow curvature".into());
         }

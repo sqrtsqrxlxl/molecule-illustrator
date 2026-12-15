@@ -72,3 +72,9 @@ Exact mass uses the most abundant isotope of each unlabeled element and the assi
 ### Arrows
 
 Choose Arrow or press A over blank space. Use the style list to choose a reaction or annotation arrow. Select an existing arrow to change its style, reverse it or flip a curve. Drag a curved arrow's midpoint to adjust the bend. See [all nine styles](examples/arrows.bond). Project files preserve these controls. CDXML arrow exchange is experimental and follows the [property reference](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm). External applications may interpret curvature and head settings differently.
+
+### Multiple reaction steps
+
+Open [the two-step example](examples/steps.bond) and choose Analyze. Pick a step or select a reaction arrow on the drawing. The panel uses forward, equilibrium and dashed arrows in drawing order. Arrange parallel steps end to end with intermediates between arrows. Rows are separated by their centerlines. Nonparallel steps, overlapping shafts or ambiguous molecule placement can prevent analysis.
+
+Choose an input species and enter its amount in mmol or mg. The yield slider scales all predicted product amounts. Copy table provides tab-separated values. Each arrow retains its settings in .bond projects and undo history. Amounts are independent between steps. The editor does not infer limiting reagents or carry intermediate yields into later steps.
