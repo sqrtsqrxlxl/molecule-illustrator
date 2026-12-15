@@ -4,6 +4,7 @@ use emath::Vec2 as V;
 use std::path::PathBuf;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
+    Template,
     Select,
     Erase,
     Draw(u8),
@@ -19,6 +20,7 @@ use Tool::*;
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
+            Template => "Template",
             Select => "Select",
             Erase => "Erase",
             Draw(k) => [
@@ -71,6 +73,7 @@ fn hit(d: &Doc, p: V) -> Hit {
     }
 }
 pub struct Editor {
+    pub library: crate::templates::Library,
     pub doc: Doc,
     pub saved: Doc,
     pub path: Option<PathBuf>,
@@ -98,6 +101,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            library: Default::default(),
             doc: Doc::default(),
             saved: Doc::default(),
             path: None,
@@ -316,6 +320,7 @@ impl Editor {
                     prev = b
                 }
             }
+            Template => ids = d.stamp(&self.library.active, p, q),
             Ring(n, arom) => d.ring(p, n, arom),
             Atom(i) => {
                 let j = d.vertex(a);
@@ -518,7 +523,7 @@ impl Editor {
                 }
                 preview = Some(d)
             }
-        } else if response.hovered() && matches!(self.tool, Ring(..) | Chain) {
+        } else if response.hovered() && matches!(self.tool, Ring(..) | Chain | Template) {
             preview = Some(self.gesture(self.tool, q, q, false).0)
         }
         let d = preview.as_ref().unwrap_or(&self.doc);

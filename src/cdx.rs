@@ -160,6 +160,9 @@ impl Doc {
         doc.validate()
     }
     pub fn to_cdx(&self) -> Result<Vec<u8>> {
+        if self.atoms.iter().any(|a| special(&a.e)) {
+            return Err("Use CDXML for special atoms".into());
+        }
         if self.atoms.is_empty() || !self.notes.is_empty() || !self.arrows.is_empty() {
             return Err("CDX currently exports structures only".into());
         }

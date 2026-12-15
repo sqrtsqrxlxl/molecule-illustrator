@@ -7,6 +7,7 @@ mod layout;
 mod model;
 mod render;
 mod smiles;
+mod templates;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::{Doc, ELEMENTS};
@@ -525,7 +526,7 @@ impl eframe::App for Editor {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.strong("Atoms");
-                for (i, e) in ELEMENTS.iter().enumerate() {
+                for (i, e) in ELEMENTS.iter().take(18).enumerate() {
                     if ui
                         .add_sized(
                             [32., 26.],
@@ -537,6 +538,22 @@ impl eframe::App for Editor {
                         self.tool = Atom(i);
                         self.selected.clear()
                     }
+                }
+                ui.menu_button("More", |ui| {
+                    for (i, e) in ELEMENTS.iter().enumerate().skip(18) {
+                        if ui.button(e.0).clicked() {
+                            self.tool = Atom(i);
+                            self.selected.clear();
+                            ui.close_menu()
+                        }
+                    }
+                });
+                if ui.button("Templates").clicked() {
+                    self.library.refresh();
+                    self.library.open = true
+                }
+                if self.tool == Template {
+                    ui.label(&self.library.name);
                 }
                 if self.tool == Text {
                     ui.label("Label");
@@ -580,6 +597,7 @@ impl eframe::App for Editor {
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));
+        self.library_ui(ctx);
         if self.error.is_none() && self.smiles_input.is_some() {
             Modal::new(Id::new("smi")).show(ctx, |ui| {
                 ui.heading("Insert SMILES");

@@ -19,6 +19,10 @@ impl Doc {
         for (i, v) in self.valences().into_iter().enumerate() {
             let atom = &self.atoms[i];
             let h = self.hydrogens(i, v);
+            if special(&atom.e) {
+                a.warnings
+                    .push((i, "Query or radical — verify manually".into()))
+            }
             if atom.e == "*" {
                 a.warnings.push((i, "Unresolved attachment point".into()))
             }

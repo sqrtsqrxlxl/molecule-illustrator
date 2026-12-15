@@ -242,3 +242,64 @@ fn installed_sdf() {
     let d = Doc::parse(&s, "sdf").unwrap();
     assert!(d.groups().len() >= 30);
 }
+#[test]
+fn fragments() {
+    let mut d = benzene();
+    for name in [
+        "Me",
+        "Et",
+        "iPr",
+        "tBu",
+        "Ac",
+        "Ph",
+        "Bn",
+        "OMe",
+        "OEt",
+        "CF3",
+        "CO2Me",
+        "CN",
+        "NO2",
+        "Pyridine",
+        "Furan",
+        "Thiophene",
+        "Pyrrole",
+        "Piperidine",
+        "Morpholine",
+        "Naphthalene",
+    ] {
+        let f = templates::Library::builtin(name).unwrap();
+        assert!(
+            f.analyze().warnings.iter().all(|w| f.atoms[w.0].e == "*"),
+            "{name}"
+        )
+    }
+    let p = d.atoms[0].p;
+    let ids = d.stamp(&templates::Library::builtin("Me").unwrap(), p, p);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(d.summary().0, "C7H8");
+}
+#[test]
+#[ignore = "Requires ChemDraw nickname folder"]
+fn nickname_inventory() {
+    let mut lib = templates::Library::default();
+    lib.refresh();
+    let mut count = 0;
+    for p in &lib.files {
+        if let Ok(s) = fs::read_to_string(p) {
+            if let Ok(d) = Doc::parse(&s, "cdxml").inspect_err(|e| println!("Skipped {p:?}: {e}")) {
+                if !d.atoms.is_empty() && d.notes.is_empty() && d.arrows.is_empty() {
+                    count += 1;
+                    let mut dest = benzene();
+                    dest.stamp(&d, vec2(0., -L), vec2(0., -L));
+                    dest.validate().unwrap();
+                    let round = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+                    assert_eq!(round.atoms.len(), d.atoms.len());
+                    assert_eq!(round.bonds.len(), d.bonds.len());
+                    assert_eq!(round.analyze().counts, d.analyze().counts);
+                }
+            }
+        }
+    }
+    println!("{count} of {} templates parsed and placed", lib.files.len());
+    assert!(count > 0)
+}

@@ -79,18 +79,32 @@ impl Doc {
             .map_err(|_| "Bad bond length")?;
         let mut d = Self::default();
         let mut map = HashMap::new();
+        let mut nested = Vec::new();
         for n in root.descendants().filter(|n| n.is_element()) {
             match n.tag_name().name() {
                 "n" => {
-                    if ["Isotope", "Radical", "GenericNickname"]
-                        .iter()
-                        .any(|a| n.has_attribute(*a))
-                    {
+                    if n.attribute("NodeType") == Some("Fragment") {
+                        nested.push(n);
+                        continue;
+                    }
+                    if n.has_attribute("Isotope") {
                         return Err("Unsupported atom attributes".into());
                     }
                     let e = match n.attribute("NodeType").unwrap_or("Element") {
                         "ExternalConnectionPoint" => "*",
-                        "Element" => {
+                        "ElementList"
+                            if matches!(n.attribute("ElementList"), Some("7 8" | "8 7")) =>
+                        {
+                            "[N,O]"
+                        }
+                        "GenericNickname" if n.attribute("GenericNickname") == Some("R") => "R",
+                        "Element"
+                            if n.attribute("Radical") == Some("Doublet")
+                                && n.attribute("Element").unwrap_or("6") == "6" =>
+                        {
+                            "C•"
+                        }
+                        "Element" if !n.has_attribute("Radical") => {
                             let z: usize = n
                                 .attribute("Element")
                                 .unwrap_or("6")
@@ -131,11 +145,60 @@ impl Doc {
                     point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
                     point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale,
                 )),
+                "graphic"
+                    if n.attribute("SymbolType") == Some("Electron")
+                        && n.children().any(|x| {
+                            x.attribute("attribute") == Some("Radical")
+                                && x.attribute("object")
+                                    .and_then(|id| map.get(id))
+                                    .is_some_and(|&i| d.atoms[i].e == "C•")
+                        }) => {}
                 "graphic" | "bracketedgroup" | "embeddedobject" | "scheme" => {
                     return Err("Unsupported CDXML graphic or reaction metadata".into())
                 }
                 _ => {}
             }
+        }
+        // A one-port expanded group aliases its enclosing ID to the atom beside the port.
+        let mut ports = vec![];
+        for group in nested.into_iter().rev() {
+            let mut external = group
+                .children()
+                .filter(|n| n.has_tag_name("fragment"))
+                .flat_map(|n| n.children())
+                .filter(|n| n.attribute("NodeType") == Some("ExternalConnectionPoint"));
+            let port = external
+                .next()
+                .and_then(|n| n.attribute("id"))
+                .ok_or("No group attachment")?;
+            if external.next().is_some() {
+                return Err("Multiple group ports".into());
+            }
+            let mut links = group
+                .descendants()
+                .filter(|n| n.has_tag_name("b"))
+                .filter_map(|n| {
+                    let a = n.attribute("B")?;
+                    let b = n.attribute("E")?;
+                    if a == port {
+                        Some(b)
+                    } else if b == port {
+                        Some(a)
+                    } else {
+                        None
+                    }
+                });
+            let atom = *map
+                .get(links.next().ok_or("Unconnected port")?)
+                .ok_or("Unknown port neighbor")?;
+            if links.next().is_some()
+                || map
+                    .insert(group.attribute("id").ok_or("Missing group ID")?, atom)
+                    .is_some()
+            {
+                return Err("Invalid expanded group".into());
+            }
+            ports.push(*map.get(port).ok_or("Unknown port")?);
         }
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
             let id = |k: &str| {
@@ -166,6 +229,7 @@ impl Doc {
             };
             d.bonds.push(Bond(a, b, k))
         }
+        d.remove(ports);
         if d.atoms.is_empty() && d.notes.is_empty() && d.arrows.is_empty() {
             return Err("No supported objects".into());
         }
@@ -201,6 +265,9 @@ impl Doc {
                 let a = &self.atoms[j];
                 let mut attr = match a.e.as_str() {
                     "*" => "NodeType=\"ExternalConnectionPoint\"".into(),
+                    "R" => "NodeType=\"GenericNickname\" GenericNickname=\"R\"".into(),
+                    "[N,O]" => "NodeType=\"ElementList\" ElementList=\"7 8\"".into(),
+                    "C•" => "Radical=\"Doublet\"".into(),
                     "C" => String::new(),
                     _ => format!("Element=\"{}\"", ELEMENTS[element(&a.e).unwrap()].1),
                 };
@@ -375,7 +442,7 @@ impl Doc {
             || self
                 .atoms
                 .iter()
-                .any(|a| a.p.abs().max_elem() > 31999. || a.e == "*")
+                .any(|a| a.p.abs().max_elem() > 31999. || a.e == "*" || special(&a.e))
         {
             return Err(
                 "V2000 export requires a small structure without annotations or attachment points"

@@ -2,7 +2,7 @@ use eframe::egui::{vec2, Vec2 as V};
 use serde::{Deserialize, Serialize};
 
 pub const L: f32 = 48.;
-pub const ELEMENTS: [(&str, usize, i32, f64); 17] = [
+pub const ELEMENTS: [(&str, usize, i32, f64); 21] = [
     ("H", 1, 1, 1.008),
     ("B", 5, 3, 10.81),
     ("C", 6, 4, 12.011),
@@ -20,6 +20,10 @@ pub const ELEMENTS: [(&str, usize, i32, f64); 17] = [
     ("Li", 3, 0, 6.94),
     ("Mg", 12, 0, 24.305),
     ("*", 0, 0, 0.),
+    ("Se", 34, 2, 78.971),
+    ("R", 0, 0, 0.),
+    ("[N,O]", 0, 0, 0.),
+    ("C•", 0, 3, 12.011),
 ];
 pub fn element(s: &str) -> Option<usize> {
     ELEMENTS.iter().position(|e| e.0 == s)
@@ -42,6 +46,9 @@ pub struct Doc {
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
     (p - a - d * ((p - a).dot(d) / d.length_sq().max(0.001)).clamp(0., 1.)).length()
+}
+pub fn special(s: &str) -> bool {
+    matches!(s, "R" | "[N,O]" | "C•")
 }
 impl Doc {
     pub fn add(&mut self, p: V, e: &str) -> usize {
@@ -211,6 +218,9 @@ impl Doc {
     }
     pub fn summary(&self) -> (String, String) {
         let a = self.analyze();
+        if a.counts.keys().any(|s| special(s)) {
+            return ("Special atom".into(), "Check atom properties".into());
+        }
         if a.counts.contains_key("*") {
             return ("Attachment point".into(), "Mass unavailable".into());
         }

@@ -45,3 +45,9 @@ cargo test --release --locked -- --include-ignored
 Analyze lists disconnected molecules. Choose one to see inferred formula, approximate molar mass, formal charge and mass percentages. Enable atom numbers to match warnings to the drawing. The bottom strip summarizes everything on the canvas.
 
 SDF import lays out up to 256 V2000 records as 2D structures. Record metadata, names, 3D coordinates and original record boundaries are omitted. SDF export writes each connected component as a separate record, so a salt can split across records.
+
+### Templates
+
+Choose Templates for built-in groups and ring systems. If the local ChemDraw Nicknames folder is available, its CDXML entries appear in the same search. Drag to choose orientation. Placing a fragment's star on an atom connects the fragment there. The local library is optional and is never distributed with this repository.
+
+The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for these special labels. Their presence disables mass estimates.

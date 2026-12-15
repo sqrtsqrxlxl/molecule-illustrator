@@ -203,6 +203,9 @@ impl Doc {
         doc.validate()
     }
     pub fn smiles(&self) -> Result<String> {
+        if self.atoms.iter().any(|a| special(&a.e) || a.e == "Se") {
+            return Err("Use CDXML for special atoms".into());
+        }
         if self.atoms.is_empty()
             || self.atoms.len() > 400
             || !self.notes.is_empty()
