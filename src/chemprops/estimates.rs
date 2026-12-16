@@ -3,6 +3,10 @@
 //! - Normal boiling and melting points by the Joback group-contribution
 //!   method (Joback and Reid, Chem. Eng. Commun. 1987, 57, 233):
 //!   Tb = 198 + Σ ΔTb and Tm = 122.5 + Σ ΔTm, in kelvin.
+//! - Critical constants from the same Joback groups (R6-4):
+//!   Tc = Tb / (0.584 + 0.965 Σ ΔTc − (Σ ΔTc)²) with the estimated Tb,
+//!   Pc = (0.113 + 0.0032 nA − Σ ΔPc)⁻² bar with nA the number of atoms
+//!   including hydrogens, and Vc = 17.5 + Σ ΔVc cm³/mol.
 //! - Aqueous solubility by ESOL (Delaney, J. Chem. Inf. Comput. Sci. 2004,
 //!   44, 1000): log S = 0.16 − 0.63 cLogP − 0.0062 MW + 0.066 RB − 0.74 AP,
 //!   with the Crippen cLogP of this window and AP the aromatic fraction of
@@ -236,6 +240,81 @@ pub fn melting_point(m: &Mol) -> Result<f64, String> {
     }
     Ok(t)
 }
+
+/// Joback critical increments of a group: ΔTc, ΔPc, ΔVc. None where the
+/// method has no value (the non-ring imine has no ΔVc, =NH has none at all).
+fn critical_increments(g: &Group) -> Option<(f64, f64, Option<f64>)> {
+    Some(match g.0 {
+        "-CH3" => (0.0141, -0.0012, Some(65.)),
+        "-CH2-" => (0.0189, 0.0, Some(56.)),
+        ">CH-" => (0.0164, 0.0020, Some(41.)),
+        ">C<" => (0.0067, 0.0043, Some(27.)),
+        "=CH2" => (0.0113, -0.0028, Some(56.)),
+        "=CH-" => (0.0129, -0.0006, Some(46.)),
+        "=C<" => (0.0117, 0.0011, Some(38.)),
+        "=C=" => (0.0026, 0.0028, Some(36.)),
+        "#CH" => (0.0027, -0.0008, Some(46.)),
+        "#C-" => (0.0020, 0.0016, Some(37.)),
+        "ring -CH2-" => (0.0100, 0.0025, Some(48.)),
+        "ring >CH-" => (0.0122, 0.0004, Some(38.)),
+        "ring >C<" => (0.0042, 0.0061, Some(27.)),
+        "ring =CH-" => (0.0082, 0.0011, Some(41.)),
+        "ring =C<" => (0.0143, 0.0008, Some(32.)),
+        "-F" => (0.0111, -0.0057, Some(27.)),
+        "-Cl" => (0.0105, -0.0049, Some(58.)),
+        "-Br" => (0.0133, 0.0057, Some(71.)),
+        "-I" => (0.0068, -0.0034, Some(97.)),
+        "-OH (alcohol)" => (0.0741, 0.0112, Some(28.)),
+        "-OH (phenol)" => (0.0240, 0.0184, Some(-25.)),
+        "-O-" => (0.0168, 0.0015, Some(18.)),
+        "ring -O-" => (0.0098, 0.0048, Some(13.)),
+        ">C=O" => (0.0380, 0.0031, Some(62.)),
+        "ring >C=O" => (0.0284, 0.0028, Some(55.)),
+        "O=CH-" => (0.0379, 0.0030, Some(82.)),
+        "-COOH" => (0.0791, 0.0077, Some(89.)),
+        "-COO-" => (0.0481, 0.0005, Some(82.)),
+        "=O (other)" => (0.0143, 0.0101, Some(36.)),
+        "-NH2" => (0.0243, 0.0109, Some(38.)),
+        ">NH" => (0.0295, 0.0077, Some(35.)),
+        "ring >NH" => (0.0130, 0.0114, Some(29.)),
+        ">N-" => (0.0169, 0.0074, Some(9.)),
+        "-N=" => (0.0255, -0.0099, None),
+        "ring -N=" => (0.0085, 0.0076, Some(34.)),
+        "-CN" => (0.0496, -0.0101, Some(91.)),
+        "-NO2" => (0.0437, 0.0064, Some(91.)),
+        "-SH" => (0.0031, 0.0084, Some(63.)),
+        "-S-" => (0.0119, 0.0049, Some(54.)),
+        "ring -S-" => (0.0019, 0.0051, Some(38.)),
+        _ => return None,
+    })
+}
+/// Joback critical temperature (K), pressure (bar) and volume (cm³/mol).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Critical {
+    pub tc: f64,
+    pub pc: f64,
+    pub vc: f64,
+}
+/// Joback critical constants, or why the method does not apply.
+pub fn critical(m: &Mol) -> Result<Critical, String> {
+    let groups = joback_groups(m)?;
+    let (mut st, mut sp, mut sv) = (0., 0., 0.);
+    for g in &groups {
+        let (t, p, v) =
+            critical_increments(g).ok_or_else(|| format!("no critical increments for {}", g.0))?;
+        st += t;
+        sp += p;
+        sv += v.ok_or_else(|| format!("no critical volume increment for {}", g.0))?;
+    }
+    let tb = 198. + groups.iter().map(|g| g.1).sum::<f64>();
+    let atoms = m.n() as f64 + m.h.iter().map(|&h| h.max(0) as f64).sum::<f64>();
+    let denom = 0.584 + 0.965 * st - st * st;
+    let base = 0.113 + 0.0032 * atoms - sp;
+    if denom <= 0. || base <= 0. {
+        return Err("outside the range of the Joback equations".into());
+    }
+    Ok(Critical { tc: tb / denom, pc: 1. / (base * base), vc: 17.5 + sv })
+}
 /// ESOL log S (mol/L).
 pub fn esol(clogp: f64, mw: f64, rotatable: usize, m: &Mol) -> f64 {
     let heavy = (0..m.n()).filter(|&i| m.e(i) != "H").count().max(1);
@@ -271,6 +350,26 @@ mod tests {
         assert!(boiling_point(&mol("C[Si](C)(C)C")).is_err());
         assert!(boiling_point(&mol("C")).is_err());
         assert!(melting_point(&mol("CN=CC")).is_err());
+    }
+    #[test]
+    fn joback_critical_constants() {
+        let c = critical(&mol("c1ccccc1")).unwrap();
+        // Benzene, experimental 562 K, 48.9 bar, 256 cm³/mol.
+        assert!((555. ..=575.).contains(&c.tc), "{c:?}");
+        assert!((46. ..=50.).contains(&c.pc), "{c:?}");
+        assert!((250. ..=265.).contains(&c.vc), "{c:?}");
+        assert!((c.vc - 263.5).abs() < 1e-9);
+        // Ethanol, experimental 514 K, 61.4 bar, 167 cm³/mol.
+        let c = critical(&mol("CCO")).unwrap();
+        assert!((480. ..=530.).contains(&c.tc) && (55. ..=70.).contains(&c.pc), "{c:?}");
+        assert!((c.vc - (17.5 + 65. + 56. + 28.)).abs() < 1e-9);
+        // n-Hexane, experimental 507.6 K, 30.3 bar, 368 cm³/mol.
+        let c = critical(&mol("CCCCCC")).unwrap();
+        assert!((c.tc - 507.6).abs() < 20. && (c.pc - 30.3).abs() < 3. && (c.vc - 368.).abs() < 15.);
+        // Outside the tables: a reason, not a number.
+        assert!(critical(&mol("C[Si](C)(C)C")).unwrap_err().contains("Si"));
+        assert!(critical(&mol("CN=CC")).unwrap_err().contains("-N="));
+        assert!(critical(&mol("CC(C)=N")).unwrap_err().contains("=NH"));
     }
     #[test]
     fn esol_orders_solubility() {

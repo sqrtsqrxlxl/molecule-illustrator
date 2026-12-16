@@ -14,7 +14,7 @@
 //! The most acidic site is the lowest pKa among O–H, S–H, acidic N–H and
 //! protonated nitrogen; the most basic site is the highest conjugate-acid
 //! pKa among neutral nitrogen bases and anions (carboxylates, phenoxides).
-//! Henry's law and critical constants are not estimated.
+//! Henry's law and critical constants live in `henry.rs` and `estimates.rs`.
 use super::{Mol, B};
 
 /// One estimated site.

@@ -266,6 +266,8 @@ pub enum Cmd {
     ImportTemplates,
     GettingStarted,
     Welcome,
+    // Second view (R6-6, `crate::splitter`).
+    Splitter,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -547,6 +549,7 @@ pub const TABLE: &[Row] = {
         (ImportTemplates, M::File, "Import ChemDraw Templates…", None),
         (GettingStarted, M::Help, "Getting Started", None),
         (Welcome, M::Help, "Welcome Panel", None),
+        (Splitter, M::View, "Add Splitter", k(C, C, C, K::S)),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -713,6 +716,7 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Text => "Text",
         Tool::Arrow => "Arrow",
         Tool::Figure(_) => "Shape",
+        Tool::Bio(_) => "Bio Shape",
         Tool::Template => "Template",
         Tool::Number => "Numbering",
         Tool::Pan => "Change",
@@ -723,6 +727,7 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Pen(_) => "Curve",
         Tool::AtomMap => "Reaction Map",
         Tool::Table => "Table",
+        Tool::PeakAssign => "Assign Peak",
         Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
         Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
         Tool::Query(_) => "Stereo Flag",
@@ -1207,6 +1212,7 @@ impl Editor {
                 Some(n) if !self.redo.is_empty() => format!("Redo {n}"),
                 _ => "Redo".into(),
             },
+            Cmd::Splitter if self.split.on => "Remove Splitter".into(),
             _ => label(cmd).into(),
         }
     }
@@ -1508,6 +1514,7 @@ impl Editor {
             ImportTemplates => self.import_templates_dialog(),
             GettingStarted => self.getting_started(ctx),
             Welcome => self.r55.welcome = !self.r55.welcome,
+            Splitter => crate::splitter::toggle(self),
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {
                     percent: (self.zoom * 100.).round(),
@@ -1960,6 +1967,7 @@ mod tests {
         // 2.5D (R5-4).
         (Cmd::StructurePerspective, "Alt+D"),
         (Cmd::CleanUp3D, "Ctrl+Shift+D"),
+        (Cmd::Splitter, "Ctrl+Shift+Alt+S"),
         (Cmd::Rotate180V, "Ctrl+Shift+V"),
         (Cmd::Rotate, "Ctrl+R"),
         (Cmd::Scale, "Ctrl+K"),

@@ -159,6 +159,22 @@ impl Doc {
         let index: Vec<Option<usize>> = ids.iter().map(|&i| Some(i)).collect();
         crate::aromatic::copy_circles(template, &index, self);
         crate::attach::copy(template, &index, self);
+        // Drawing objects of a template (imported ChemDraw art) come along
+        // with the same placement (R6-1).
+        let rot = emath::Rot2::from_angle(angle);
+        let place = |v: Vec2| dest + rot * (v - origin);
+        for f in &template.figures {
+            let mut f = f.clone();
+            f.map(&place);
+            self.figures.push(f)
+        }
+        for a in &template.arrows {
+            let mut a = a.clone();
+            a.0 = place(a.0);
+            a.1 = place(a.1);
+            a.6 = Default::default();
+            self.arrows.push(a)
+        }
         (base..self.atoms.len()).collect()
     }
 }

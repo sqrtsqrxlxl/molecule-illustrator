@@ -191,6 +191,7 @@ impl Selection {
         // Linked captions and stereo flags follow the cropped atom numbering.
         let at = |i: usize| atoms.binary_search(&i).ok();
         crate::linked::remap(&mut out.notes, at);
+        crate::spectrum::remap(&mut out.figures, at);
         crate::linked::copy_flags(d, &mut out, at);
         out
     }

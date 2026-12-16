@@ -150,6 +150,14 @@ pub fn steps(d: &Doc, groups: &[Vec<usize>]) -> Vec<Step> {
                 step.parts.push((role, Part::Note(n)))
             }
         }
+        // Roles stored in a ChemDraw reaction scheme win while the arrow
+        // is where the file put it (R6-1).
+        if let Some(s) = crate::cdxml_compat::stored_step(d, k) {
+            let parts = crate::cdxml_compat::stored_parts(d, groups, s);
+            if !parts.is_empty() {
+                step.parts = parts
+            }
+        }
         out.push(step)
     }
     out

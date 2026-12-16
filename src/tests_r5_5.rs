@@ -169,7 +169,9 @@ fn chemdraw_items_folder_lists_style_sheets_and_templates() {
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["ACS.cds", "Aromatics.CTR", "Rings.ctp"]);
+    // R6-1: a .ctr is ChemDraw's toolbar resource, not a template
+    // document; the .ctp beside it is offered instead.
+    assert_eq!(names, ["ACS.cds", "Rings.ctp"]);
     let e = Editor::default();
     let prefs = Prefs { chemdraw_items_dir: Some(dir.clone()), ..Default::default() };
     let file = crate::prefs::with_test(prefs, || menu_layout(&e, Menu::File));

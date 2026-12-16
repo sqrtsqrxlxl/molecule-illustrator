@@ -19,7 +19,34 @@ use crate::{
     model::Doc,
 };
 
-pub const HEADER: &[u8] = b"VjCD0100\x04\x03\x02\x01\0\0\0\0\0\0\0\0\0\0";
+/// The 28-byte CDX header: signature, byte-order mark and 16 reserved
+/// bytes (as ChemDraw writes it; R6-1).
+pub const HEADER: &[u8] = b"VjCD0100\x04\x03\x02\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// The object stream after the header. Accepts ChemDraw's 28-byte header,
+/// the 22-byte header older Bondpaper versions wrote, and documents whose
+/// document object tag is left out (style sheets) (R6-1).
+fn body(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    if !data.starts_with(b"VjCD") || data.len() < 22 {
+        return Err("Expected a CDX binary document".into());
+    }
+    let doc_at = |i: usize| data.get(i..i + 2) == Some(&[0x00, 0x80][..]);
+    if doc_at(28) {
+        Ok(std::borrow::Cow::Borrowed(&data[28..]))
+    } else if doc_at(22) {
+        Ok(std::borrow::Cow::Borrowed(&data[22..]))
+    } else if data.len() >= 28 && data[22..28].iter().all(|&b| b == 0) {
+        let mut v = vec![0x00, 0x80, 0, 0, 0, 0];
+        v.extend_from_slice(&data[28..]);
+        Ok(std::borrow::Cow::Owned(v))
+    } else {
+        Err("Expected a CDX document object".into())
+    }
+}
+thread_local! {
+    /// True while decoding a CDX written by Bondpaper before round 6 (3D
+    /// points z, y, x; arrowheads in `LEGACY_PROPS`).
+    static LEGACY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// Private property: `name\0value` (UTF-8) for an attribute without a binary form.
 const PRIVATE_ATTR: u16 = 0x7bd0;
 /// Private property: element name of a private object.
@@ -68,6 +95,11 @@ const OBJECTS: &[(&str, u16)] = &[
     ("tlcspot", 0x801f),
     ("chemicalproperty", 0x8020),
     ("arrow", 0x8021),
+    // BioDraw objects (R6-5); 0x8025 checked against ChemDraw's templates.
+    ("bioshape", 0x8025),
+    ("plasmidmap", 0x8026),
+    ("plasmidmarker", 0x8027),
+    ("plasmidregion", 0x8028),
 ];
 
 type Names = &'static [(&'static str, i32)];
@@ -75,7 +107,7 @@ type Names = &'static [(&'static str, i32)];
 enum Ty {
     /// "x y" as CDXPoint2D (y, x).
     Point,
-    /// "x y z" as CDXPoint3D (z, y, x).
+    /// "x y z" as CDXPoint3D (x, y, z, as ChemDraw stores it).
     Point3,
     /// "left top right bottom" as CDXRectangle (top, left, bottom, right).
     Rect,
@@ -97,10 +129,14 @@ enum Ty {
     Str,
     /// Counted INT16 list.
     I16List,
+    /// Space-separated object ids as an INT32 array (R6-1).
+    IdList,
     Enum8(Names),
     Enum16(Names),
     /// Space-separated flag names, OR-ed into an UINT16.
     Bits16(Names),
+    /// One FLOAT64 (spectrum axes, R6-6).
+    F64,
 }
 use Ty::*;
 
@@ -262,6 +298,43 @@ const HEADS: Names = &[
     ("HalfRight", 4),
 ];
 const HEAD_TYPE: Names = &[("Unspecified", 0), ("Solid", 1), ("Hollow", 2), ("Angle", 3)];
+const FILL_TYPE: Names = &[("Unspecified", 0), ("None", 1), ("Solid", 2), ("Shaded", 4), ("Gradient", 8), ("Pattern", 16)];
+/// Property numbers CDX files written by Bondpaper before round 6 used for
+/// arrowheads (read back only).
+const LEGACY_PROPS: &[(&str, u16, Ty)] = &[
+    ("ArrowheadHead", 0x0a2f, Enum16(HEADS)),
+    ("ArrowheadTail", 0x0a30, Enum16(HEADS)),
+    ("ArrowShaftSpacing", 0x0a35, I16),
+    ("EquilibriumRatio", 0x0a36, I16),
+    ("ArrowheadType", 0x0a37, Enum16(HEAD_TYPE)),
+];
+/// Private document property marking CDX written with ChemDraw's numbering.
+const MARK: &str = "#bondpaper-cdx";
+/// BioDraw shape types (R6-5), in CDX order.
+const BIO_SHAPES: Names = &[
+    ("Undefined", 0),
+    ("1SubstrateEnzyme", 1),
+    ("2SubstrateEnzyme", 2),
+    ("Receptor", 3),
+    ("GProteinAlpha", 4),
+    ("GProteinBeta", 5),
+    ("GProteinGamma", 6),
+    ("Immunoglobin", 7),
+    ("IonChannel", 8),
+    ("EndoplasmicReticulum", 9),
+    ("Golgi", 10),
+    ("MembraneLine", 11),
+    ("MembraneArc", 12),
+    ("MembraneEllipse", 13),
+    ("MembraneMicelle", 14),
+    ("DNA", 15),
+    ("HelixProtein", 16),
+    ("Mitochondrion", 17),
+    ("Cloud", 18),
+    ("tRNA", 19),
+    ("RibosomeA", 20),
+    ("RibosomeB", 21),
+];
 
 const PROPS: &[(&str, u16, Ty)] = &[
     ("Z", 0x000a, I16),
@@ -315,12 +388,57 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("HeadSize", 0x0a20, I16),
     ("AngularSize", 0x0a21, Tenths),
     ("CurvePoints", 0x0a23, Points),
-    ("ArrowheadHead", 0x0a2f, Enum16(HEADS)),
-    ("ArrowheadTail", 0x0a30, Enum16(HEADS)),
-    ("ArrowShaftSpacing", 0x0a35, I16),
-    ("EquilibriumRatio", 0x0a36, I16),
-    ("ArrowheadType", 0x0a37, Enum16(HEAD_TYPE)),
+    // Arrowheads as ChemDraw numbers them (round-6 review: every arrow in
+    // the installed .ctp files has 0x0a2f = type and 0x0a30/0x0a31 = centre
+    // size and width; Bondpaper before had head, tail and type elsewhere,
+    // see `LEGACY_PROPS`).
+    ("ArrowheadType", 0x0a2f, Enum16(HEAD_TYPE)),
+    ("ArrowheadCenterSize", 0x0a30, I16),
+    ("ArrowheadWidth", 0x0a31, I16),
+    ("ArrowShaftSpacing", 0x0a33, I16),
+    ("EquilibriumRatio", 0x0a34, I16),
+    ("ArrowheadHead", 0x0a35, Enum16(HEADS)),
+    ("ArrowheadTail", 0x0a36, Enum16(HEADS)),
+    ("FillType", 0x0a37, Enum16(FILL_TYPE)),
+    // BioDraw shapes (R6-5). Shape type, size and fade numbers as stored
+    // in ChemDraw's own template files; plasmid properties stay private.
+    ("FadePercent", 0x0303, I16),
+    ("BioShapeType", 0x0ac0, Enum16(BIO_SHAPES)),
+    ("EnzymeReceptorSize", 0x0ac1, Coord),
+    ("NeckWidth", 0x0ac2, Coord),
+    ("CylinderWidth", 0x0ac3, Coord),
+    ("CylinderHeight", 0x0ac4, Coord),
+    ("CylinderDistance", 0x0ac5, Coord),
+    ("PipeWidth", 0x0ac6, Coord),
+    ("HelixProteinExtra", 0x0ac7, Coord),
+    ("MembraneElementSize", 0x0ac8, Coord),
+    ("MembraneStartAngle", 0x0ac9, Angle),
+    ("MembraneEndAngle", 0x0aca, Angle),
+    ("DNAWaveLength", 0x0acb, Coord),
+    ("DNAWaveWidth", 0x0acc, Coord),
+    ("DNAWaveOffset", 0x0acd, Coord),
+    ("DNAWaveHeight", 0x0ace, Coord),
+    ("GproteinUpperHeight", 0x0acf, Coord),
+    // Reaction steps (R6-1).
+    ("ReactionStepReactants", 0x0c01, IdList),
+    ("ReactionStepProducts", 0x0c02, IdList),
+    ("ReactionStepPlusses", 0x0c03, IdList),
+    ("ReactionStepArrows", 0x0c04, IdList),
+    ("ReactionStepObjectsAboveArrow", 0x0c05, IdList),
+    ("ReactionStepObjectsBelowArrow", 0x0c06, IdList),
+    // Spectra (R6-6); the data points are the element's text (`SPECTRUM_DATA`).
+    ("XSpacing", 0x1000, F64),
+    ("XLow", 0x1001, F64),
+    ("XType", 0x1002, Enum16(crate::spectrum::XTYPE_NAMES)),
+    ("YType", 0x1003, Enum16(crate::spectrum::YTYPE_NAMES)),
+    ("XAxisLabel", 0x1004, Str),
+    ("YAxisLabel", 0x1005, Str),
+    ("Class", 0x1007, Enum16(crate::spectrum::CLASS_NAMES)),
+    ("YLow", 0x1008, F64),
+    ("YScale", 0x1009, F64),
 ];
+/// Spectrum data points: FLOAT64 values, the `<spectrum>` element's text.
+const SPECTRUM_DATA: u16 = 0x1006;
 const CHARSETS: &[(&str, u16)] = &[
     ("iso-8859-1", 1252),
     ("windows-1252", 1252),
@@ -411,7 +529,7 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
         Point3 => {
             let v = nums(s)?;
             (v.len() == 3).then_some(())?;
-            [coord(v[2])?, coord(v[1])?, coord(v[0])?].concat()
+            [coord(v[0])?, coord(v[1])?, coord(v[2])?].concat()
         }
         Rect => {
             let v = nums(s)?;
@@ -460,6 +578,13 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
             }
             out
         }
+        IdList => {
+            let mut out = vec![];
+            for x in s.split_whitespace() {
+                out.extend(x.parse::<u32>().ok()?.to_le_bytes())
+            }
+            out
+        }
         Enum8(names) => vec![name_value(names, s)? as i8 as u8],
         Enum16(names) => (name_value(names, s)? as u16).to_le_bytes().to_vec(),
         Bits16(names) => {
@@ -469,6 +594,7 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
             }
             (bits as u16).to_le_bytes().to_vec()
         }
+        F64 => s.trim().parse::<f64>().ok().filter(|v| v.is_finite())?.to_le_bytes().to_vec(),
     })
 }
 
@@ -477,11 +603,19 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
     let ushort = || b.get(..2).map(|x| u16::from_le_bytes([x[0], x[1]]));
     Some(match ty {
         Point => format!("{} {}", number(coord_at(b, 1)?), number(coord_at(b, 0)?)),
-        Point3 => format!(
+        // ChemDraw stores x, y, z; Bondpaper before round 6 (22-byte
+        // header) wrote z, y, x (round-6 review).
+        Point3 if LEGACY.with(|c| c.get()) => format!(
             "{} {} {}",
             number(coord_at(b, 2)?),
             number(coord_at(b, 1)?),
             number(coord_at(b, 0)?)
+        ),
+        Point3 => format!(
+            "{} {} {}",
+            number(coord_at(b, 0)?),
+            number(coord_at(b, 1)?),
+            number(coord_at(b, 2)?)
         ),
         Rect => format!(
             "{} {} {} {}",
@@ -522,6 +656,11 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?
                 .join(" ")
         }
+        IdList => b
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]).to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
         Enum8(names) => value_name(names, i32::from(*b.first()? as i8))?.into(),
         Enum16(names) => {
             let v = ushort()?;
@@ -546,6 +685,10 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
                 return None;
             }
             out.join(" ")
+        }
+        F64 => {
+            let x = f64::from_le_bytes(b.get(..8)?.try_into().ok()?);
+            x.is_finite().then(|| format!("{x}"))?
         }
     })
 }
@@ -700,7 +843,10 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         prop(out, PRIVATE_NAME, name.as_bytes())
     }
     if name == "CDXML" {
-        tables(n, out, utf8)
+        tables(n, out, utf8);
+        if depth == 0 {
+            private(out, MARK, "2")
+        }
     }
     // Document label and caption font styles are one CDXFontStyle each.
     let mut folded = vec![];
@@ -728,6 +874,16 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
     if name == "t" {
         if let Some(v) = styled_text(n, utf8) {
             prop(out, TEXT, &v)
+        }
+    }
+    if name == "spectrum" {
+        let text: String = n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+        let v: Vec<u8> = text
+            .split_whitespace()
+            .flat_map(|x| x.parse::<f64>().ok().filter(|y| y.is_finite()).unwrap_or(0.).to_le_bytes())
+            .collect();
+        if !v.is_empty() {
+            prop(out, SPECTRUM_DATA, &v)
         }
     }
     // `<represent object=… attribute=…/>` children become one property.
@@ -837,6 +993,70 @@ fn xml_name(s: &str) -> bool {
     let mut c = s.chars();
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '#')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-')
+}
+/// True for CDX written by Bondpaper before round 6: no mark, and private
+/// properties (only Bondpaper writes them), 3D points stored reversed, or
+/// arrowhead values ChemDraw's numbering cannot have.
+fn legacy_bondpaper(root: &Obj) -> bool {
+    let marked = root.props.iter().any(|(t, v)| *t == PRIVATE_ATTR && v.starts_with(MARK.as_bytes()));
+    if marked {
+        return false;
+    }
+    fn any(o: &Obj, f: &dyn Fn(&Obj) -> bool, depth: usize) -> bool {
+        f(o) || depth < MAX_DEPTH && o.children.iter().any(|c| any(c, f, depth + 1))
+    }
+    let value = |o: &Obj, t: u16| o.props.iter().find(|p| p.0 == t).filter(|p| p.1.len() >= 2).map(|p| u16_of(&p.1));
+    any(root, &|o| o.tag == PRIVATE_OBJECT || o.props.iter().any(|p| p.0 == PRIVATE_ATTR), 0)
+        || any(root, &|o| o.tag == 0x8021 && (value(o, 0x0a2f) == Some(4) || value(o, 0x0a37) == Some(3)), 0)
+        || point3_reversed(root)
+}
+/// True when the 3D points of a CDX document are stored z, y, x (Bondpaper
+/// before round 6) rather than x, y, z (ChemDraw): each node's `xyz` is
+/// compared with its 2D position and each arrow head with its bounding box.
+fn point3_reversed(root: &Obj) -> bool {
+    fn visit(o: &Obj, votes: &mut [usize; 2], seen: &mut usize) {
+        if *seen > 4096 {
+            return;
+        }
+        *seen += 1;
+        let prop = |t: u16| o.props.iter().find(|p| p.0 == t).map(|p| &p.1[..]);
+        let c = |b: &[u8], i| coord_at(b, i);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        let mut vote = |fwd: bool, rev: bool| match (fwd, rev) {
+            (true, false) => votes[0] += 1,
+            (false, true) => votes[1] += 1,
+            _ => {}
+        };
+        // A flat drawing has z = 0: stored last (x, y, z) or first (z, y, x).
+        for (t, v) in &o.props {
+            if matches!(*t, 0x0201 | 0x0207 | 0x0208 | 0x020d | 0x020e | 0x020f) {
+                if let (Some(a), Some(z)) = (c(v, 0), c(v, 2)) {
+                    vote(z == 0. && a != 0., a == 0. && z != 0.)
+                }
+            }
+        }
+        if let (Some(p), Some(q)) = (prop(0x0200), prop(0x0201)) {
+            if let (Some(x), Some(y), Some(q0), Some(q1), Some(q2)) = (c(p, 1), c(p, 0), c(q, 0), c(q, 1), c(q, 2)) {
+                vote(near(q0, x) && near(q1, y), near(q2, x) && near(q1, y))
+            }
+        }
+        if let (Some(r), Some(h)) = (prop(0x0204), prop(0x0207)) {
+            if let (Some(top), Some(left), Some(bottom), Some(right), Some(h0), Some(h1), Some(h2)) =
+                (c(r, 0), c(r, 1), c(r, 2), c(r, 3), c(h, 0), c(h, 1), c(h, 2))
+            {
+                let inside = |x: f64, y: f64| {
+                    x >= left.min(right) - 1. && x <= left.max(right) + 1. && y >= top.min(bottom) - 1. && y <= top.max(bottom) + 1.
+                };
+                vote(inside(h0, h1), inside(h2, h1))
+            }
+        }
+        for ch in &o.children {
+            visit(ch, votes, seen)
+        }
+    }
+    let mut votes = [0, 0];
+    visit(root, &mut votes, &mut 0);
+    votes[1] > votes[0]
 }
 fn find_utf8(o: &Obj) -> bool {
     o.props.iter().any(|(t, v)| {
@@ -968,6 +1188,13 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
                     inner = s + &inner
                 }
             }
+            SPECTRUM_DATA if o.tag == 0x8010 => {
+                let ys: Vec<String> = v
+                    .chunks_exact(8)
+                    .map(|c| format!("{}", f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])))
+                    .collect();
+                inner += &ys.join(" ")
+            }
             REPRESENTS => {
                 for r in v.chunks_exact(6) {
                     let id = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
@@ -989,7 +1216,9 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
                 );
             }
             _ => {
-                if let Some(&(k, _, ty)) = PROPS.iter().find(|p| p.1 == *t) {
+                let legacy = LEGACY.with(|c| c.get());
+                let table = if legacy { LEGACY_PROPS.iter().chain(PROPS) } else { [].iter().chain(PROPS) };
+                if let Some(&(k, _, ty)) = table.into_iter().find(|p| p.1 == *t) {
                     if let Some(val) = decode(ty, v, utf8) {
                         add(&mut attrs, k.into(), val)
                     }
@@ -1024,16 +1253,16 @@ pub fn unknown_objects(data: &[u8]) -> usize {
             1
         }
     }
-    let Some(mut src) = data.strip_prefix(HEADER) else { return 0 };
+    let Ok(body) = body(data) else { return 0 };
+    let mut src = &body[..];
     let Ok(t) = take(&mut src, 2).map(u16_of) else { return 0 };
     read_object(&mut src, t, 0).map_or(0, |root| count(&root))
 }
 
 /// Decodes a CDX document to CDXML text.
 pub fn to_cdxml(data: &[u8]) -> Result<String> {
-    let mut src = data
-        .strip_prefix(HEADER)
-        .ok_or("Expected a CDX binary document")?;
+    let body = body(data)?;
+    let mut src = &body[..];
     let t = u16_of(take(&mut src, 2)?);
     if t != 0x8000 {
         return Err("Expected a CDX document object".into());
@@ -1042,7 +1271,11 @@ pub fn to_cdxml(data: &[u8]) -> Result<String> {
     // Trailing bytes after the document object (some writers pad) are ignored.
     let utf8 = find_utf8(&root);
     let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    // Bondpaper before round 6 wrote 3D points reversed and numbered
+    // arrowheads its own way.
+    LEGACY.with(|c| c.set(legacy_bondpaper(&root)));
     write_xml(&root, &mut out, utf8);
+    LEGACY.with(|c| c.set(false));
     Ok(out)
 }
 

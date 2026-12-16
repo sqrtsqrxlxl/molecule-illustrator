@@ -46,6 +46,26 @@ pub fn to_xml(
     palette: &mut Vec<[u8; 3]>,
 ) -> String {
     use FigureKind::*;
+    if let Some(s) = &f.spectrum {
+        // A spectrum figure is ChemDraw's <spectrum> (R6-6).
+        let c = f.corners();
+        let (mut lo, mut hi) = (pos(c[0]), pos(c[0]));
+        for &q in &c[1..] {
+            lo = lo.min(pos(q));
+            hi = hi.max(pos(q));
+        }
+        return crate::spectrum::to_cdxml(s, id, lo, hi, color_index(palette, f.pen.rgb), f.pen.width * k);
+    }
+    if let Some(e) = &f.embedded {
+        // A ChemDraw picture placeholder writes the picture back (R6-1).
+        let c = f.corners();
+        let (mut lo, mut hi) = (pos(c[0]), pos(c[0]));
+        for &q in &c[1..] {
+            lo = lo.min(pos(q));
+            hi = hi.max(pos(q));
+        }
+        return crate::cdxml_compat::embedded_xml(e, id, lo, hi);
+    }
     let p = |v: Vec2| {
         let q = pos(v);
         format!("{:.4} {:.4}", q.x, q.y)
@@ -204,13 +224,32 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             .chunks_exact(2)
             .map(|c| vec2(c[0], c[1]) * scale)
             .collect();
+        // A closed outline with curved handles, or too few points for a
+        // polygon, is a closed curve (R6-1: ChemDraw's BioDraw shapes).
+        let smooth = pts.len().is_multiple_of(3)
+            && pts.chunks_exact(3).any(|c| (c[0] - c[1]).length() > 1e-3 || (c[2] - c[1]).length() > 1e-3);
         let curve = n.attribute("BondpaperKind") == Some("Curve")
-            || n.attribute("Closed") != Some("yes");
+            || n.attribute("Closed") != Some("yes")
+            || smooth
+            || pts.len() < 10;
         if curve {
             // In-handle, anchor, out-handle per anchor (3n points); Bondpaper
             // keeps anchor, out, in, anchor… (3n - 2).
-            let ctrl: &[Vec2] = if pts.len().is_multiple_of(3) && pts.len() >= 6 {
+            // A closed ChemDraw outline also curves from its last anchor
+            // back to the first (R6-1).
+            let looped: Vec<Vec2>;
+            let ctrl: &[Vec2] = if n.attribute("Closed") == Some("yes")
+                && n.attribute("BondpaperKind").is_none()
+                && pts.len().is_multiple_of(3)
+                && pts.len() >= 6
+            {
+                looped = pts[1..].iter().copied().chain([pts[0], pts[1]]).collect();
+                &looped
+            } else if pts.len().is_multiple_of(3) && pts.len() >= 6 {
                 &pts[1..pts.len() - 1]
+            } else if pts.len() % 3 == 2 && pts.len() >= 5 {
+                // A leading in-handle without a trailing out-handle.
+                &pts[1..]
             } else {
                 &pts[..]
             };
@@ -250,12 +289,25 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             shadow: false,
             label: String::new(),
             semantic: None,
+            embedded: None,
+            bio: None,
+            spectrum: None,
         };
-        return if f.valid() {
-            Ok(Some(f))
-        } else {
-            Err("Invalid CDXML polygon".into())
-        };
+        if f.valid() {
+            return Ok(Some(f));
+        }
+        // A self-crossing outline (ChemDraw allows it) stays a closed
+        // curve through the same points (R6-1).
+        let ctrl: &[Vec2] = if pts.len().is_multiple_of(3) { &pts[1..pts.len() - 1] } else { &pts[..] };
+        if crate::curves::valid_points_len(ctrl.len()) {
+            let mut pen = f.pen;
+            pen.closed = true;
+            let c = crate::curves::new_curve(ctrl, pen);
+            if c.valid() {
+                return Ok(Some(c));
+            }
+        }
+        return Err("Invalid CDXML polygon".into());
     }
     if n.attribute("ArrowType").is_some() || n.attribute("SymbolType").is_some() {
         return Ok(None);
@@ -303,6 +355,9 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             shadow: false,
             label: String::new(),
             semantic: None,
+            embedded: None,
+            bio: None,
+            spectrum: None,
         }
     } else if let (Some(c), Some(x), Some(y)) = (
         point("Center3D"),
@@ -319,11 +374,17 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             shadow: false,
             label: String::new(),
             semantic: None,
+            embedded: None,
+            bio: None,
+            spectrum: None,
         }
     } else {
         Figure::new(kind, a, b, pen)
     };
     f.pen.width = f.pen.width.clamp(0.25, 16.);
+    if !f.valid() {
+        crate::cdxml_compat::regularize(&mut f)
+    }
     if f.valid() {
         Ok(Some(f))
     } else {

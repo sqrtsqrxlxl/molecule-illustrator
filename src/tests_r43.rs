@@ -466,9 +466,10 @@ fn open_save_and_directory_preferences() {
         assert_eq!(f[0].1, vec!["cdxml"]);
         assert_eq!(f.len(), 2);
     });
-    // Save format of a new document; a project stays .bond.
+    // Save format of a new document (automatic since R6-3: CDXML when it
+    // holds the drawing, an empty one included since R6-1); a project stays .bond.
     let mut e = Editor::default();
-    assert_eq!(prefs::save_ext(&e), "bond");
+    assert_eq!(prefs::save_ext(&e), "cdxml");
     prefs::with_test(with(|p| p.save_format = "cdxml".into()), || {
         assert_eq!(prefs::save_ext(&e), "cdxml");
         e.path = Some("x.bond".into());
@@ -529,7 +530,9 @@ fn old_files_and_preferences_still_load() {
     // A prefs.json from before round 4 keeps the new defaults.
     let p: Prefs = serde_json::from_str(r#"{"undo_depth": 9}"#).unwrap();
     assert!(p.iupac_numbering && p.auto_reaction_map && p.show_atom_map && p.mdl_show_flags);
-    assert_eq!((p.nmr_mhz, p.save_format.as_str()), (300, "bond"));
+    // Without the key, new documents save automatically (CDXML when it
+    // keeps everything, R6-3).
+    assert_eq!((p.nmr_mhz, p.save_format.as_str()), (300, "auto"));
     // Example documents load without object styles.
     for f in ["examples/steps.bond", "examples/captions.bond"] {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/").to_string() + f).unwrap();

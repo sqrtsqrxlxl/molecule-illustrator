@@ -111,6 +111,10 @@ pub fn tool_help(t: Tool) -> &'static str {
         }
         Lasso => "Drag a loop around objects to select them; Shift+drag adds or removes; drag a selection to move it",
         Figure(k) => figure_help(k),
+        Bio(crate::bioshapes::BioKind::MembraneArc) => {
+            "Click for an upper half membrane; drag from end to end to set its width and direction"
+        }
+        Bio(_) => "Click for the default size; drag from one side to the other to set its width and direction",
         Erase => "Click to delete; a bond loses one order per click and a label goes before its atom",
         Draw(k) => bond_help(k),
         Ring(6, true) | Ring(5, true) | Cyclopentadiene => {
@@ -138,6 +142,7 @@ pub fn tool_help(t: Tool) -> &'static str {
         SynthCut(false) => "Drag across product bonds: the fragments, a forward arrow, then the product",
         SynthCut(true) => "Drag across product bonds: a retrosynthetic arrow and the precursors to the right",
         Table => "Drag: 2 × 2 table; click: Insert Table…; click a cell to edit it; drag a border to resize",
+        PeakAssign => "Click a spectrum peak, then an atom (or drag between them) to link them; again to unlink",
         Gel => "Click: 4-lane gel; drag: one lane per 40 pt; Alt+click in a lane adds a band; Alt+drag: shift a lane or move a size label; Ctrl+drag a band or lane label copies it",
     }
 }

@@ -234,7 +234,7 @@ fn chemical_properties_report_pka_estimates() {
     assert!((10. ..=11.5).contains(&v));
     assert!(row("c1ccncc1", base).contains("pyridine, estimate"));
     assert!(row("CCCC", acid).starts_with("none found"));
-    // Henry's law and critical constants stay unavailable.
+    // Henry's law and critical constants are estimated since R6-4.
     let rows = p("CCO").rows();
-    assert!(rows.iter().any(|r| r.0 == "Henry's law constant" && r.1 == "not available"));
+    assert!(rows.iter().any(|r| r.0.starts_with("Henry's law constant") && r.1.contains("estimate")));
 }

@@ -283,7 +283,7 @@ fn expand_and_contract() {
 
 #[test]
 fn every_builtin_nickname_builds() {
-    for (name, smiles) in crate::nicknames::BUILTIN {
+    for (name, smiles) in crate::nicknames::BUILTIN.iter() {
         let f = fragment(name).unwrap_or_else(|| panic!("{name} {smiles}"));
         let d = frag_doc(&f, false).0;
         let a = d.analyze();

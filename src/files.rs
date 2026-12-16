@@ -109,6 +109,9 @@ impl Doc {
             "rdf" => crate::rdf::read(s)?,
             "rgf" | "rg" => Self::mol(s)?,
             "smi" => Self::from_smiles(s)?,
+            // JCAMP-DX spectra and CIF crystal structures (R6-6).
+            "jdx" | "dx" | "jcamp" => crate::spectrum::doc_from_jcamp(s)?,
+            "cif" => crate::cif::read(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
         };
@@ -205,32 +208,37 @@ impl Doc {
         crate::attach::sanitize(&mut d);
         crate::annotate::sync(&mut d);
         crate::docprops::sanitize(&mut d);
+        crate::cdxml_compat::sanitize(&mut d);
+        crate::spectrum::prune(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
+        Self::xml_report(s).map(|r| r.0)
+    }
+    /// Reads CDXML, skipping (and counting) objects that cannot be read
+    /// instead of failing the whole document (R6-1).
+    pub fn xml_report(s: &str) -> Result<(Self, crate::cdxml_compat::Skipped)> {
+        let (text, mut skipped) = crate::cdxml_compat::normalize(s)?;
         let xml = roxmltree::Document::parse_with_options(
-            s,
+            &text,
             roxmltree::ParsingOptions {
                 allow_dtd: true,
-                nodes_limit: 100000,
+                nodes_limit: 4_000_000,
             },
         )
         .map_err(|e| e.to_string())?;
         let root = xml.root_element();
-        if !root.has_tag_name("CDXML")
-            || root
-                .descendants()
-                .filter(|n| n.has_tag_name("page"))
-                .count()
-                != 1
-        {
-            return Err("Expected one CDXML page".into());
+        if !root.has_tag_name("CDXML") {
+            return Err("Expected a CDXML document".into());
         }
         let scale = L / root
             .attribute("BondLength")
             .unwrap_or("30")
+            .trim()
             .parse::<f32>()
-            .map_err(|_| "Bad bond length")?;
+            .ok()
+            .filter(|b| b.is_finite() && *b > 0.)
+            .unwrap_or(30.);
         let mut d = Self::default();
         let mut map = HashMap::new();
         let colors = crate::captions::palette(root);
@@ -248,129 +256,212 @@ impl Doc {
             n.ancestors().skip(1).any(|a| labeled.contains(&a.id()))
         };
         for n in root.descendants().filter(|n| n.is_element()) {
-            if inside_label(n, &labeled) {
+            // Plasmid map contents are read with the map (R6-5).
+            if inside_label(n, &labeled) || crate::plasmid::inside(n) {
                 continue;
             }
             match n.tag_name().name() {
                 "n" => {
-                    let label = crate::exchange_labels::node_label(n);
+                    let mut label = crate::exchange_labels::node_label(n);
                     if label.is_none() && n.attribute("NodeType") == Some("Fragment") {
-                        nested.push(n);
-                        continue;
+                        // A one-port expanded group is expanded; others (a
+                        // residue joined on two sides) keep their label.
+                        if crate::cdxml_compat::ports(n) == 1 {
+                            nested.push(n);
+                            continue;
+                        }
+                        label = crate::cdxml_compat::text_label(n);
+                        if label.is_none() {
+                            nested.push(n);
+                            continue;
+                        }
                     }
-
-                    let e = match (&label, n.attribute("NodeType").unwrap_or("Element")) {
-                        (Some(text), _) => {
-                            labeled.push(n.id());
-                            text.as_str()
-                        }
-                        (None, "ExternalConnectionPoint") => "*",
-                        (None, "MultiAttachment" | "VariableAttachment") => "*",
-                        (None, "ElementList")
-                            if matches!(n.attribute("ElementList"), Some("7 8" | "8 7")) =>
-                        {
-                            "[N,O]"
-                        }
-                        (None, "GenericNickname") if n.attribute("GenericNickname") == Some("R") => {
-                            "R"
-                        }
-                        (None, "ElementList" | "GenericNickname")
-                            if crate::query::cdxml_node_element(n).is_some() =>
-                        {
-                            crate::query::cdxml_node_element(n).unwrap_or("C")
-                        }
-                        (None, "Element") => {
-                            let z: usize = n
-                                .attribute("Element")
-                                .unwrap_or("6")
-                                .parse()
-                                .map_err(|_| "Bad element")?;
-                            ELEMENTS
-                                .iter()
-                                .find(|e| e.1 == z)
-                                .ok_or("Unsupported element")?
-                                .0
-                        }
-                        _ => return Err("Expand nicknames or query atoms before import".into()),
-                    };
-                    let i = d.add(
-                        point(n.attribute("p").ok_or("Missing position")?)? * scale,
-                        e,
-                    );
-                    if let Some(text) = n.attribute("AtomNumber").filter(|t| !t.is_empty()) {
-                        let show = n
-                            .ancestors()
-                            .find_map(|parent| parent.attribute("ShowAtomNumber"))
-                            .unwrap_or("no");
-                        d.atoms[i].number.text = text.into();
-                        d.atoms[i].number.hidden = !matches!(show, "yes" | "true" | "1");
-                    }
-                    d.atoms[i].fixed_h = n
-                        .attribute("NumHydrogens")
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| "Invalid hydrogen count")?;
-                    d.atoms[i].radical =
-                        Radical::from_xml(n.attribute("Radical").unwrap_or("None"))?;
-                    d.atoms[i].isotope = n
-                        .attribute("Isotope")
-                        .unwrap_or("0")
-                        .parse()
-                        .map_err(|_| "Invalid isotope")?;
-                    d.atoms[i].q = n
-                        .attribute("Charge")
-                        .unwrap_or("0")
-                        .parse()
-                        .map_err(|_| "Bad charge")?;
-                    crate::query::read_cdxml_atom(n, &mut d.atoms[i]);
-                    pending.extend(crate::attach::cdxml_pending(n, i));
-                    d.atoms[i].color = cdxml_color(n, &colors);
-                    crate::reaction_flags::read_cdxml_atom(n, &mut d.atoms[i]);
-                    crate::objsettings::read_cdxml_atom(n, &mut d.atoms[i], scale);
-                    crate::perspective::read_cdxml_atom(n, &mut d.atoms[i], scale);
-                    if map
-                        .insert(n.attribute("id").ok_or("Missing id")?, i)
-                        .is_some()
+                    if label.is_none()
+                        && !matches!(
+                            n.attribute("NodeType").unwrap_or("Element"),
+                            "Element"
+                                | "ExternalConnectionPoint"
+                                | "MultiAttachment"
+                                | "VariableAttachment"
+                                | "ElementList"
+                                | "GenericNickname"
+                        )
                     {
-                        return Err("Duplicate id".into());
+                        // Node kinds Bondpaper has no model for keep their text.
+                        label = crate::cdxml_compat::text_label(n);
+                    }
+                    let read = (|| -> Result<()> {
+                        let e = match (&label, n.attribute("NodeType").unwrap_or("Element")) {
+                            (Some(text), _) => text.as_str(),
+                            (None, "ExternalConnectionPoint") => "*",
+                            (None, "MultiAttachment" | "VariableAttachment") => "*",
+                            (None, "ElementList")
+                                if matches!(n.attribute("ElementList"), Some("7 8" | "8 7")) =>
+                            {
+                                "[N,O]"
+                            }
+                            (None, "GenericNickname") if n.attribute("GenericNickname") == Some("R") => {
+                                "R"
+                            }
+                            (None, "ElementList" | "GenericNickname")
+                                if crate::query::cdxml_node_element(n).is_some() =>
+                            {
+                                crate::query::cdxml_node_element(n).unwrap_or("C")
+                            }
+                            (None, "Element") => {
+                                let z: usize = n
+                                    .attribute("Element")
+                                    .unwrap_or("6")
+                                    .parse()
+                                    .map_err(|_| "Bad element")?;
+                                ELEMENTS
+                                    .iter()
+                                    .find(|e| e.1 == z)
+                                    .ok_or("Unsupported element")?
+                                    .0
+                            }
+                            _ => return Err("Expand nicknames or query atoms before import".into()),
+                        };
+                        let id = n.attribute("id").ok_or("Missing id")?;
+                        if map.contains_key(id) {
+                            return Err("Duplicate id".into());
+                        }
+                        let p = point(n.attribute("p").ok_or("Missing position")?)? * scale;
+                        let mut a = Self::default();
+                        let i = a.add(p, e);
+                        let atom = &mut a.atoms[i];
+                        if let Some(text) = n.attribute("AtomNumber").filter(|t| !t.is_empty()) {
+                            let show = n
+                                .ancestors()
+                                .find_map(|parent| parent.attribute("ShowAtomNumber"))
+                                .unwrap_or("no");
+                            atom.number.text = text.into();
+                            atom.number.hidden = !matches!(show, "yes" | "true" | "1");
+                        }
+                        atom.fixed_h = n
+                            .attribute("NumHydrogens")
+                            .map(str::parse)
+                            .transpose()
+                            .map_err(|_| "Invalid hydrogen count")?;
+                        atom.radical = Radical::from_xml(n.attribute("Radical").unwrap_or("None"))?;
+                        atom.isotope = n
+                            .attribute("Isotope")
+                            .unwrap_or("0")
+                            .parse()
+                            .map_err(|_| "Invalid isotope")?;
+                        atom.q = n
+                            .attribute("Charge")
+                            .unwrap_or("0")
+                            .parse()
+                            .map_err(|_| "Bad charge")?;
+                        let mut atom = a.atoms.pop().ok_or("No atom")?;
+                        let i = d.atoms.len();
+                        crate::query::read_cdxml_atom(n, &mut atom);
+                        atom.color = cdxml_color(n, &colors);
+                        crate::reaction_flags::read_cdxml_atom(n, &mut atom);
+                        crate::objsettings::read_cdxml_atom(n, &mut atom, scale);
+                        crate::perspective::read_cdxml_atom(n, &mut atom, scale);
+                        d.atoms.push(atom);
+                        pending.extend(crate::attach::cdxml_pending(n, i));
+                        map.insert(id, i);
+                        Ok(())
+                    })();
+                    match read {
+                        Ok(()) => {
+                            if label.is_some() {
+                                labeled.push(n.id())
+                            }
+                        }
+                        Err(_) => skipped.add("atom"),
                     }
                 }
                 "t" if !n.ancestors().any(|x| x.has_tag_name("n") || x.has_tag_name("table") || x.has_tag_name("objecttag")) => {
-                    d.notes.push(crate::captions::Caption::from_xml(
-                        n,
-                        point(n.attribute("p").ok_or("Missing label position")?)? * scale,
-                        scale,
-                        &colors,
-                    )?);
-                    objects.push((n.id(), crate::groups::Kind::Note, d.notes.len() - 1))
+                    let note = n
+                        .attribute("p")
+                        .ok_or_else(|| "Missing label position".to_string())
+                        .and_then(point)
+                        .and_then(|p| crate::captions::Caption::from_xml(n, p * scale, scale, &colors));
+                    match note {
+                        Ok(c) => {
+                            d.notes.push(c);
+                            objects.push((n.id(), crate::groups::Kind::Note, d.notes.len() - 1))
+                        }
+                        Err(_) => skipped.add("caption"),
+                    }
                 }
                 "arrow" => {
-                    let mut a = crate::arrows::Shaft::from_xml(
-                        n,
-                        point(n.attribute("Tail3D").ok_or("Missing arrow tail")?)? * scale,
-                        point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale,
-                    )?;
-                    a.5.color = cdxml_color(n, &colors);
-                    d.arrows.push(a);
-                    objects.push((n.id(), crate::groups::Kind::Arrow, d.arrows.len() - 1))
+                    let ends = n
+                        .attribute("Tail3D")
+                        .ok_or_else(|| "Missing arrow tail".to_string())
+                        .and_then(point)
+                        .and_then(|t| Ok((t * scale, point(n.attribute("Head3D").ok_or("Missing arrow head")?)? * scale)));
+                    let Ok((tail, head)) = ends else {
+                        skipped.add("arrow");
+                        continue;
+                    };
+                    match crate::arrows::Shaft::from_xml(n, tail, head) {
+                        Ok(mut a) => {
+                            a.5.color = cdxml_color(n, &colors);
+                            d.arrows.push(a);
+                            objects.push((n.id(), crate::groups::Kind::Arrow, d.arrows.len() - 1))
+                        }
+                        // An arrow style Bondpaper has no kind for is drawn
+                        // as a line with the same arrowheads.
+                        Err(_) => match crate::cdxml_compat::arrow_line(n, tail, head, scale, &colors) {
+                            Some(f) => {
+                                d.figures.push(f);
+                                objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
+                            }
+                            None => skipped.add("arrow"),
+                        },
+                    }
                 }
                 "graphic" if crate::cdxml_doc::deferred(n) => deferred.push(n),
-                "tlcplate" => d.plates.push(crate::cdxml_doc::plate_from(n, scale, &colors)?),
+                "tlcplate" => match crate::cdxml_doc::plate_from(n, scale, &colors) {
+                    Ok(p) => d.plates.push(p),
+                    Err(_) => skipped.add("TLC plate"),
+                },
                 "table" if crate::stoich::is_grid_xml(n) => grids.push(n),
-                "gepplate" => d.gels.push(crate::gel::Gel::from_cdxml(n, scale, &colors)?),
-                "graphic" | "curve" => {
-                    match crate::figure_xml::from_xml(n, scale, &colors)? {
+                "gepplate" => match crate::gel::Gel::from_cdxml(n, scale, &colors) {
+                    Ok(g) => d.gels.push(g),
+                    Err(_) => skipped.add("gel"),
+                },
+                "graphic" | "curve" => match crate::figure_xml::from_xml(n, scale, &colors) {
+                    Ok(Some(f)) => {
+                        d.figures.push(f);
+                        objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
+                    }
+                    Ok(None) | Err(_) => skipped.add(n.tag_name().name()),
+                },
+                "embeddedobject" => match crate::cdxml_compat::picture(n, scale) {
+                    Some(f) => {
+                        d.figures.push(f);
+                        objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
+                    }
+                    None => skipped.add("embedded picture"),
+                },
+                "spectrum" => match crate::spectrum::from_cdxml(n, scale, &colors) {
+                    Some(f) => {
+                        d.figures.push(f);
+                        objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
+                    }
+                    None => skipped.add("spectrum"),
+                },
+                "bracketedgroup" => bracketed.push(n),
+                // BioDraw shapes and plasmid maps (R6-5).
+                "bioshape" | "plasmidmap" => {
+                    let f = if n.has_tag_name("bioshape") {
+                        crate::bioshapes::from_cdxml(n, scale, &colors)
+                    } else {
+                        crate::plasmid::from_cdxml(n, scale, &colors)
+                    };
+                    match f {
                         Some(f) => {
                             d.figures.push(f);
                             objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
                         }
-                        None if n.has_tag_name("curve") => {}
-                        None => return Err("Unsupported CDXML graphic or reaction metadata".into()),
+                        None => skipped.add(if n.has_tag_name("bioshape") { "bio shape" } else { "plasmid map" }),
                     }
-                }
-                "bracketedgroup" => bracketed.push(n),
-                "embeddedobject" | "scheme" => {
-                    return Err("Unsupported CDXML graphic or reaction metadata".into())
                 }
                 _ => {}
             }
@@ -378,19 +469,22 @@ impl Doc {
         // A one-port expanded group aliases its enclosing ID to the atom beside the port.
         let mut ports = vec![];
         for group in nested.into_iter().rev() {
-            let mut external = group
+            let external: Vec<&str> = group
                 .children()
                 .filter(|n| n.has_tag_name("fragment"))
                 .flat_map(|n| n.children())
-                .filter(|n| n.attribute("NodeType") == Some("ExternalConnectionPoint"));
-            let port = external
-                .next()
-                .and_then(|n| n.attribute("id"))
-                .ok_or("No group attachment")?;
-            if external.next().is_some() {
-                return Err("Multiple group ports".into());
-            }
-            let mut links = group
+                .filter(|n| n.attribute("NodeType") == Some("ExternalConnectionPoint"))
+                .filter_map(|n| n.attribute("id"))
+                .collect();
+            // Ports are never atoms of the drawing.
+            ports.extend(external.iter().filter_map(|p| map.get(p).copied()));
+            let [port] = external[..] else {
+                if !external.is_empty() {
+                    skipped.add("expanded group")
+                }
+                continue;
+            };
+            let links: Vec<&str> = group
                 .descendants()
                 .filter(|n| n.has_tag_name("b"))
                 .filter_map(|n| {
@@ -403,38 +497,47 @@ impl Doc {
                     } else {
                         None
                     }
-                });
-            let atom = *map
-                .get(links.next().ok_or("Unconnected port")?)
-                .ok_or("Unknown port neighbor")?;
-            if links.next().is_some()
-                || map
-                    .insert(group.attribute("id").ok_or("Missing group ID")?, atom)
-                    .is_some()
-            {
-                return Err("Invalid expanded group".into());
+                })
+                .collect();
+            let (Some(id), [link]) = (group.attribute("id"), &links[..]) else {
+                skipped.add("expanded group");
+                continue;
+            };
+            match map.get(link).copied() {
+                Some(atom) if !map.contains_key(id) => {
+                    map.insert(id, atom);
+                }
+                _ => skipped.add("expanded group"),
             }
-            ports.push(*map.get(port).ok_or("Unknown port")?);
         }
         let mut z = vec![];
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
             if inside_label(n, &labeled) {
                 continue;
             }
-            let id = |k: &str| {
-                map.get(n.attribute(k).unwrap_or(""))
-                    .copied()
-                    .ok_or("Unknown bond endpoint")
+            let id = |k: &str| map.get(n.attribute(k).unwrap_or("")).copied();
+            let (Some(mut a), Some(mut b)) = (id("B"), id("E")) else {
+                skipped.add("bond");
+                continue;
             };
-            let (mut a, mut b) = (id("B")?, id("E")?);
-            let (k, reverse) = match crate::query::cdxml_bond_kind(n) {
-                Some(k) => (k, false),
+            let kind = match crate::query::cdxml_bond_kind(n) {
+                Some(k) => Ok((k, false)),
                 None => crate::exchange::bond_kind(
                     n.attribute("Order").unwrap_or(""),
                     n.attribute("Display").unwrap_or(""),
                     n.attribute("Display2").unwrap_or(""),
-                )?,
+                ),
             };
+            let (k, reverse) = match kind {
+                Ok(x) => x,
+                // A bond style without a Bondpaper kind stays a bond of
+                // its order.
+                Err(_) => crate::exchange::bond_kind(n.attribute("Order").unwrap_or(""), "", "").unwrap_or((1, false)),
+            };
+            if a == b || d.bonds.iter().any(|x| (x.0, x.1) == (a, b) || (x.0, x.1) == (b, a)) {
+                skipped.add("bond");
+                continue;
+            }
             if reverse {
                 std::mem::swap(&mut a, &mut b)
             }
@@ -455,27 +558,34 @@ impl Doc {
         if ports.is_empty() {
             crate::exchange::apply_z(&mut d, &z);
         }
-        crate::attach::resolve_cdxml(&mut d, pending, &map)?;
-        crate::cdxml_doc::finish(root, &mut d, deferred, &map, &mut objects, scale, &colors)?;
+        let mut step = |r: Result<()>, what: &str| {
+            if r.is_err() {
+                skipped.add(what)
+            }
+        };
+        step(crate::attach::resolve_cdxml(&mut d, pending, &map), "attachment");
+        step(
+            crate::cdxml_doc::finish(root, &mut d, deferred, &map, &mut objects, scale, &colors),
+            "graphic",
+        );
         crate::stoich::read_cdxml(&mut d, &grids, scale);
-        crate::annotate::read_cdxml(root, &mut d, &map, &objects, scale, &colors)?;
+        step(crate::annotate::read_cdxml(root, &mut d, &map, &objects, scale, &colors), "annotation");
         crate::docprops::read_cdxml(root, &mut d);
         d.style = crate::cdxml_doc::style_from(root);
         crate::objsettings::read_cdxml_root(root, &mut d);
-        crate::brackets::resolve_cdxml(&mut d, &bracketed, &map)?;
+        step(crate::brackets::resolve_cdxml(&mut d, &bracketed, &map), "bracket");
         crate::molquery::adopt_flag_captions(&mut d);
+        let (ids, arrow_ids) = crate::cdxml_compat::step_ids(root, &d, &map, &objects);
+        crate::cdxml_compat::read_schemes(root, &mut d, &ids, &arrow_ids);
+        crate::spectrum::read_links(root, &mut d, &map, &objects);
+        crate::cdxml_compat::read_colored_areas(root, &mut d, &map, &colors, &mut skipped);
+        ports.sort_unstable();
+        ports.dedup();
         d.remove(ports);
-        if d.atoms.is_empty()
-            && d.notes.is_empty()
-            && d.arrows.is_empty()
-            && d.figures.is_empty()
-            && d.plates.is_empty()
-            && d.tables.is_empty()
-            && d.gels.is_empty()
-        {
-            return Err("No supported objects".into());
-        }
-        Ok(d)
+        crate::cdxml_compat::repair(&mut d, &mut skipped);
+        // A document with nothing Bondpaper can read opens empty; the
+        // open status lists what was left out.
+        Ok((d, skipped))
     }
     /// The drawing as CDXML (`crate::cdxml_doc`).
     pub fn cdxml(&self) -> String {
@@ -783,7 +893,7 @@ impl Doc {
             .atoms
             .iter()
             .map(|a| a.p)
-            .chain(self.figures.iter().flat_map(|f| f.corners()))
+            .chain(self.figures.iter().flat_map(crate::bioshapes::extent))
             .chain(self.plates.iter().flat_map(|p| p.corners()))
             .chain(crate::annotate::extent(self))
             .chain(self.gels.iter().flat_map(|g| g.extent()))

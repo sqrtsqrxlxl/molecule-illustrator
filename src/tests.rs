@@ -78,11 +78,11 @@ fn invalid_inputs() {
     let mut d = benzene();
     d.bonds[0].0 = 999;
     assert!(Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").is_err());
-    assert!(Doc::parse(
-        "<CDXML><page><n id='1' p='1 2' Element='7' Isotope='999'/></page></CDXML>",
-        "cdxml"
-    )
-    .is_err());
+    // R6-1: an impossible isotope is dropped and reported, not fatal.
+    let (read, skipped) =
+        Doc::xml_report("<CDXML><page><n id='1' p='1 2' Element='7' Isotope='999'/></page></CDXML>").unwrap();
+    assert_eq!((read.atoms[0].e.as_str(), read.atoms[0].isotope), ("N", 0));
+    assert!(skipped.total() >= 1);
     assert!(Doc::parse("bad", "mol").is_err());
 }
 #[test]
@@ -1373,7 +1373,11 @@ fn invalid_and_ambiguous_h_counts() {
     d.atoms[0].fixed_h = Some(6);
     assert!(d.expand_h(&[]).is_err());
     let xml = "<CDXML><page><n id='2' p='0 0' NumHydrogens='20'/></page></CDXML>";
-    assert!(Doc::parse(xml, "cdxml").is_err());
+    // R6-1: like ChemDraw, one impossible count does not reject the whole
+    // file; the count is dropped and reported.
+    let (read, skipped) = Doc::xml_report(xml).unwrap();
+    assert_eq!(read.atoms[0].fixed_h, None);
+    assert!(skipped.total() >= 1);
     let mol = Doc::from_smiles("[OH]").unwrap().to_mol().unwrap();
     assert!(Doc::parse(
         &mol.replace("M  RAD  1   1   2", "M  RAD  1   1   8"),

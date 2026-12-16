@@ -56,8 +56,13 @@ pub fn sample(c: &[V], closed: bool) -> Vec<V> {
     }
     let mut out = vec![c[0]];
     for s in segs {
-        for k in 1..=24 {
-            out.push(cubic(s, k as f32 / 24.))
+        // Up to 24 points per segment, fewer for short ones: ChemDraw
+        // outlines have hundreds of small segments, drawn and filled every
+        // frame (round-6 review).
+        let len = (s[1] - s[0]).length() + (s[2] - s[1]).length() + (s[3] - s[2]).length();
+        let n = if len.is_finite() { (len / 1.5).ceil().clamp(4., 24.) as usize } else { 24 };
+        for k in 1..=n {
+            out.push(cubic(s, k as f32 / n as f32))
         }
     }
     out

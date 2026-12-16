@@ -154,7 +154,10 @@ pub struct Prefs {
     pub ignore_chiral_flag: bool,
     /// Open/Save: file type selected first in the Open dialog ("" = all).
     pub open_filter: String,
-    /// Open/Save: format written by Save for a new document.
+    /// Open/Save: format written by Save for a new document: "auto" (CDXML
+    /// when it keeps everything in the drawing, else .bond; the default
+    /// since R6-3), "cdxml" or "bond". A prefs file that has the key keeps
+    /// its value.
     pub save_format: String,
     /// Open/Save: ask for a document comment on Save.
     pub prompt_comment: bool,
@@ -186,11 +189,20 @@ pub struct Prefs {
     /// Directories: a ChemDraw Items folder listed under File ▸ ChemDraw Items.
     #[serde(default)]
     pub chemdraw_items_dir: Option<PathBuf>,
+    // ------------------------------------------------ R6-3
+    /// Building/Display: fully systematic names ("ethanoic acid") instead
+    /// of the retained names ("acetic acid", `crate::name_style`).
+    #[serde(default)]
+    pub systematic_names: bool,
 }
 /// Save formats offered by Open/Save ▸ default save format.
-pub const SAVE_FORMATS: [(&str, &str); 2] = [("bond", "Bondpaper (.bond)"), ("cdxml", "CDXML (.cdxml)")];
+pub const SAVE_FORMATS: [(&str, &str); 3] = [
+    ("auto", "CDXML, or .bond when CDXML would lose something"),
+    ("cdxml", "CDXML (.cdxml)"),
+    ("bond", "Bondpaper (.bond)"),
+];
 /// Open dialog filters: (extension, name); "" lists every chemical file.
-pub const OPEN_FILTERS: [(&str, &str); 13] = [
+pub const OPEN_FILTERS: [(&str, &str); 15] = [
     ("", "All chemical drawings"),
     ("bond", "Bondpaper"),
     ("cdxml", "CDXML"),
@@ -204,6 +216,8 @@ pub const OPEN_FILTERS: [(&str, &str); 13] = [
     ("rgf", "RGfile"),
     ("emf", "Enhanced metafile"),
     ("wmf", "Windows metafile"),
+    ("jdx", "JCAMP-DX spectrum"),
+    ("cif", "Crystallographic (CIF)"),
 ];
 /// ChemNMR solvents.
 pub const SOLVENTS: [&str; 6] = ["CDCl3", "DMSO-d6", "CD3OD", "D2O", "C6D6", "acetone-d6"];
@@ -247,7 +261,7 @@ impl Default for Prefs {
             mdl_suppress_abs: false,
             ignore_chiral_flag: false,
             open_filter: String::new(),
-            save_format: "bond".into(),
+            save_format: "auto".into(),
             prompt_comment: false,
             items_dir: None,
             recovery_dir: None,
@@ -260,6 +274,7 @@ impl Default for Prefs {
             welcome_at_startup: false,
             template_strips: vec![],
             chemdraw_items_dir: None,
+            systematic_names: false,
         }
     }
 }
@@ -420,12 +435,17 @@ pub fn with_test<T>(p: Prefs, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Building/Display name options applied to a generated name: the
+/// Building/Display name options applied to a generated name: retained
+/// names ("acetic acid") unless fully systematic names are on (R6-3), the
 /// traditional locant order when IUPAC numbering is off, and stereo
 /// descriptors without parentheses when that option is off.
 pub fn style_name(name: &str) -> String {
-    let (iupac, parens) = lookup(|p| (p.iupac_numbering, p.stereo_parens));
-    let mut out = name.to_string();
+    let (iupac, parens, systematic) = lookup(|p| (p.iupac_numbering, p.stereo_parens, p.systematic_names));
+    let mut out = if systematic {
+        name.to_string()
+    } else {
+        crate::name_style::retained(name)
+    };
     if !parens {
         out = strip_stereo_parens(&out)
     }
@@ -688,13 +708,20 @@ pub fn open_filters() -> Vec<(String, Vec<&'static str>)> {
 /// Format Save writes: a project keeps .bond, an opened .cdxml, .cdx, .mol,
 /// .rxn or .cml file keeps its format (R5-1); a new document uses Open/Save
 /// ▸ "Save new documents as".
+#[allow(dead_code)] // Save itself uses `save_choice`.
 pub fn save_ext(e: &Editor) -> &'static str {
+    save_choice(e).0
+}
+/// The format Save writes and, when "Save new documents as" is automatic
+/// and the drawing needs a .bond project, the reason for the status bar.
+pub fn save_choice(e: &Editor) -> (&'static str, Option<String>) {
     if let Some(ext) = crate::savefmt::in_place_ext(e) {
-        return ext;
+        return (ext, None);
     }
     match lookup(|p| p.save_format.clone()).as_str() {
-        "cdxml" => "cdxml",
-        _ => "bond",
+        "cdxml" => ("cdxml", None),
+        "bond" => ("bond", None),
+        _ => crate::savefmt::new_document_format(&e.doc),
     }
 }
 thread_local! {
@@ -887,7 +914,9 @@ impl Editor {
                         ui.checkbox(&mut p.iupac_numbering, "IUPAC locant placement (butan-2-ol, not 2-butanol)");
                         ui.checkbox(&mut p.stereo_parens, "Parentheses around stereo descriptors");
                         ui.checkbox(&mut p.zwitterion_neutral, "Name zwitterions as the neutral compound")
-                            .on_hover_text("On: 2-aminoethanoic acid. Off: 2-azaniumylethanoate, as drawn");
+                            .on_hover_text("On: 2-aminoacetic acid. Off: 2-azaniumylacetate, as drawn");
+                        ui.checkbox(&mut p.systematic_names, "Fully systematic names (ethanoic acid, not acetic acid)")
+                            .on_hover_text("Off: retained names such as acetic acid, ethyl acetate, N,N-dimethylformamide and 2-aminoacetic acid");
                         ui.separator();
                         ui.strong("Display");
                         ui.checkbox(&mut p.hide_alt_rank, "Hide attachment-point ranks of alternative groups");
@@ -930,7 +959,7 @@ impl Editor {
                                 });
                             ui.end_row();
                             ui.label("Save new documents as");
-                            let name = |e: &str| SAVE_FORMATS.iter().find(|f| f.0 == e).map_or("Bondpaper (.bond)", |f| f.1);
+                            let name = |e: &str| SAVE_FORMATS.iter().find(|f| f.0 == e).map_or(SAVE_FORMATS[0].1, |f| f.1);
                             ComboBox::from_id_salt("save_format")
                                 .selected_text(name(&p.save_format))
                                 .show_ui(ui, |ui| {

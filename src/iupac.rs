@@ -1460,7 +1460,10 @@ impl Mol {
                 with_n += self.extras(a, None, &mut d)?;
             }
             for &(x, _) in &self.nb[a] {
-                if c.atoms.contains(&x) || own && self.el[x] != "C" {
+                // A ketone's ring nitrogen ("1-(piperidin-1-yl)ethan-1-one")
+                // is a substituent, not part of the group (R6-3).
+                let ring_n = self.fc[a] == Some(Ketone) && self.el[x] == "N" && self.in_ring[x];
+                if c.atoms.contains(&x) || own && self.el[x] != "C" && !ring_n {
                     continue;
                 }
                 if let Some(p) = p {
@@ -3783,7 +3786,9 @@ fn normalize(name: &str) -> Option<String> {
         return None;
     }
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Common names, replaced at the end of a word.
+    // Retained simple prefixes ("acetamido", "acetoxy"; R6-3).
+    let s = crate::name_style::systematic_prefixes(&s);
+    // Common and retained names, replaced at the end of a word.
     let mut words: Vec<String> = s.split(' ').map(String::from).collect();
     for (a, b) in [
         ("acetic acid", "ethanoic acid"),
@@ -3801,7 +3806,10 @@ fn normalize(name: &str) -> Option<String> {
         ("ethoxide", "ethanolate"),
         ("tert-butoxide", "2-methylpropan-2-olate"),
         ("azobenzene", "1,2-diphenyldiazene"),
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::name_style::WORD_ENDS)
+    {
         let n = a.split(' ').count();
         let mut k = 0;
         while k + n <= words.len() {

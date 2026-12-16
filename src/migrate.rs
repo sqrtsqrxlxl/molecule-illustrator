@@ -4,9 +4,11 @@
 //!   a CDX container; CDXML text is accepted too) and keeps its drawing and
 //!   text settings as a Bondpaper style sheet under the file's name.
 //! - **Import ChemDraw Templates…** reads a template document (`.ctp`,
-//!   `.ctr`, `.cts`) into a new template set: one template per structure
-//!   group (a top-level group, or a single connected structure outside any
-//!   group). A caption inside the group names the template.
+//!   `.cts`) into a new template set: one template per structure group (a
+//!   top-level group, or a single connected structure outside any group,
+//!   with the group's shapes and arrows), plus one per drawing-only group
+//!   or loose shape. A caption inside the group names the template. A
+//!   `.ctr` (ChemDraw's toolbar resource) stands for the `.ctp` beside it.
 //! - Imported sets live as template libraries in the items folder
 //!   (`template sets\<name>.bondlib`); they appear in the template library
 //!   window and under View ▸ Templates, which docks any set (built-in or
@@ -30,8 +32,9 @@ use std::sync::{Arc, Mutex};
 const LIMIT: u64 = 32 * 1024 * 1024;
 /// ChemDraw style sheet extensions.
 pub const STYLE_EXTS: [&str; 1] = ["cds"];
-/// ChemDraw template document extensions.
-pub const TEMPLATE_EXTS: [&str; 3] = ["ctp", "ctr", "cts"];
+/// ChemDraw template document extensions. ChemDraw's `.ctr` files are
+/// toolbar resources beside each `.ctp`, not documents (R6-1).
+pub const TEMPLATE_EXTS: [&str; 2] = ["ctp", "cts"];
 
 /// A template set: name and templates.
 pub type Set = (String, Vec<(String, Doc)>);
@@ -41,11 +44,15 @@ pub type Set = (String, Vec<(String, Doc)>);
 /// The CDXML text of a ChemDraw item: binary CDX (any reserved header
 /// bytes) or CDXML text.
 pub fn cdxml_text(bytes: &[u8]) -> Result<String> {
-    let head = crate::cdx::HEADER;
-    if bytes.len() >= head.len() && bytes.starts_with(&head[..8]) {
-        let mut b = head.to_vec();
-        b.extend_from_slice(&bytes[head.len()..]);
-        return crate::cdx::to_cdxml(&b);
+    if bytes.starts_with(b"VjCD") {
+        return crate::cdx::to_cdxml(bytes);
+    }
+    // ChemDraw toolbar resources (.ctr) and pre-CDX template stationery.
+    if bytes.starts_with(b"CHMR") {
+        return Err("This is a ChemDraw toolbar resource (.ctr), not a template document; import the .ctp file of the same name".into());
+    }
+    if bytes.starts_with(b"VY\0") {
+        return Err("This is a template file in the binary format of ChemDraw versions before CDX; open it in ChemDraw and save it as .ctp".into());
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "Not a ChemDraw document")?;
     let text = text.trim_start_matches('\u{feff}');
@@ -170,7 +177,13 @@ pub fn import_style_sheet_in(dir: &Path, path: &Path) -> Result<String> {
 
 /// The templates of a ChemDraw template document, `set` naming those
 /// without a caption ("<set> 1", "<set> 2", …). Every page is read.
+#[cfg(test)]
 pub fn templates(set: &str, bytes: &[u8]) -> Result<Vec<(String, Doc)>> {
+    templates_report(set, bytes).map(|r| r.0)
+}
+/// `templates`, plus the number of objects (or whole pages) that could not
+/// be read and were left out (R6-1).
+pub fn templates_report(set: &str, bytes: &[u8]) -> Result<(Vec<(String, Doc)>, usize)> {
     let xml = cdxml_text(bytes)?;
     let doc = parse(&xml)?;
     let root = doc.root_element();
@@ -189,9 +202,20 @@ pub fn templates(set: &str, bytes: &[u8]) -> Result<Vec<(String, Doc)>> {
     }
     let mut out: Vec<(String, Doc)> = vec![];
     let mut unnamed = 0;
+    let mut skipped = 0;
     for page in root.children().filter(|n| n.has_tag_name("page")) {
         let text = format!("{head}{}</CDXML>", &xml[page.range()]);
-        let d = Doc::parse(&text, "cdxml")?;
+        // A page that cannot be read is left out, not the whole set.
+        let d = match Doc::xml_report(&text).and_then(|(d, s)| d.validate().map(|d| (d, s))) {
+            Ok((d, s)) => {
+                skipped += s.total();
+                d
+            }
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
         for (name, t) in split(&d) {
             let name = name.unwrap_or_else(|| {
                 unnamed += 1;
@@ -207,7 +231,7 @@ pub fn templates(set: &str, bytes: &[u8]) -> Result<Vec<(String, Doc)>> {
         return Err("A template set can hold up to 1000 templates".into());
     }
     unique_names(&mut out);
-    Ok(out)
+    Ok((out, skipped))
 }
 /// One template per structure group: atoms of a top-level group form one
 /// template, other connected structures one each. A caption in the group
@@ -256,6 +280,24 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
             None => sets.push((root, c.clone())),
         }
     }
+    // Drawing objects (shapes, curves, arrows) of a top-level group go with
+    // its structure; a group with drawing objects only, or a drawing object
+    // outside any group, is a template of its own (R6-1).
+    let top: Vec<&crate::groups::Group> = d.groups.iter().filter(|g| g.parent.is_none()).collect();
+    let mut grouped_figures = vec![false; d.figures.len()];
+    let mut grouped_arrows = vec![false; d.arrows.len()];
+    for g in &top {
+        for &f in &g.figures {
+            if let Some(x) = grouped_figures.get_mut(f) {
+                *x = true
+            }
+        }
+        for &a in &g.arrows {
+            if let Some(x) = grouped_arrows.get_mut(a) {
+                *x = true
+            }
+        }
+    }
     let mut out = vec![];
     for (root, mut ids) in sets {
         ids.sort_unstable();
@@ -263,17 +305,71 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
             .iter()
             .find(|(a, _)| find(&mut parent, comp[*a]) == root)
             .map(|x| x.1.clone());
-        let mut t = d.subset(&ids);
-        // Centred on the origin, as the built-in templates are.
-        let (lo, hi) = t.bounds();
-        let c = (lo + hi) * 0.5;
-        for a in &mut t.atoms {
-            a.p -= c
+        let (mut figures, mut arrows) = (vec![], vec![]);
+        for g in top.iter().filter(|g| g.atoms.iter().any(|a| ids.binary_search(a).is_ok())) {
+            figures.extend(g.figures.iter().copied().filter(|&f| f < d.figures.len()));
+            arrows.extend(g.arrows.iter().copied().filter(|&a| a < d.arrows.len()));
         }
-        out.push((ids[0], name, t))
+        let mut t = d.subset(&ids);
+        add_drawing(d, &mut t, &figures, &arrows);
+        out.push((ids[0], name, center(t)))
+    }
+    let base = d.atoms.len();
+    for (k, g) in top.iter().enumerate().filter(|(_, g)| g.atoms.is_empty()) {
+        let figures: Vec<usize> = g.figures.iter().copied().filter(|&f| f < d.figures.len()).collect();
+        let arrows: Vec<usize> = g.arrows.iter().copied().filter(|&a| a < d.arrows.len()).collect();
+        if figures.is_empty() && arrows.is_empty() {
+            continue;
+        }
+        let name = g
+            .notes
+            .iter()
+            .filter_map(|&k| d.notes.get(k))
+            .filter_map(|c| c.1.lines().map(str::trim).find(|l| !l.is_empty()))
+            .map(|l| l.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
+            .find(|l| !l.trim().is_empty());
+        let mut t = Doc::default();
+        add_drawing(d, &mut t, &figures, &arrows);
+        out.push((base + k, name, center(t)))
+    }
+    for (f, _) in grouped_figures.iter().enumerate().filter(|x| !*x.1) {
+        let mut t = Doc::default();
+        add_drawing(d, &mut t, &[f], &[]);
+        out.push((base + top.len() + f, None, center(t)))
+    }
+    for (a, _) in grouped_arrows.iter().enumerate().filter(|x| !*x.1) {
+        let mut t = Doc::default();
+        add_drawing(d, &mut t, &[], &[a]);
+        out.push((base + top.len() + d.figures.len() + a, None, center(t)))
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|(_, n, t)| (n, t)).collect()
+}
+fn add_drawing(d: &Doc, t: &mut Doc, figures: &[usize], arrows: &[usize]) {
+    for &f in figures {
+        t.figures.push(d.figures[f].clone())
+    }
+    for &a in arrows {
+        let mut s = d.arrows[a].clone();
+        s.6 = Default::default();
+        t.arrows.push(s)
+    }
+}
+/// Centred on the origin, as the built-in templates are.
+fn center(mut t: Doc) -> Doc {
+    let (lo, hi) = t.bounds();
+    let c = (lo + hi) * 0.5;
+    for a in &mut t.atoms {
+        a.p -= c
+    }
+    for f in &mut t.figures {
+        f.map(&|v| v - c)
+    }
+    for a in &mut t.arrows {
+        a.0 -= c;
+        a.1 -= c
+    }
+    t
 }
 /// Makes template names unique (case-insensitively) with " (2)", " (3)"….
 fn unique_names(list: &mut [(String, Doc)]) {
@@ -374,13 +470,30 @@ fn reload_sets() {
 }
 /// Imports the ChemDraw template document at `path` as set `<file name>`
 /// in `dir`; returns the set name and template count.
+#[cfg(test)]
 pub fn import_templates_in(dir: &Path, path: &Path) -> Result<(String, usize)> {
-    let name = item_name(path);
-    let list = templates(&name, &read(path)?)?;
+    import_templates_counted(dir, path).map(|(name, n, _)| (name, n))
+}
+/// The template document to read for `path`: a ChemDraw toolbar resource
+/// (`.ctr`) stands for the `.ctp` beside it (R6-1).
+pub fn template_source(path: &Path) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ctr")) {
+        let ctp = path.with_extension("ctp");
+        if ctp.is_file() {
+            return ctp;
+        }
+    }
+    path.to_path_buf()
+}
+/// `import_templates_in`, plus the number of objects left out.
+pub fn import_templates_counted(dir: &Path, path: &Path) -> Result<(String, usize, usize)> {
+    let path = template_source(path);
+    let name = item_name(&path);
+    let (list, skipped) = templates_report(&name, &read(&path)?)?;
     let n = list.len();
     save_set_in(dir, &name, list)?;
     reload_sets();
-    Ok((name, n))
+    Ok((name, n, skipped))
 }
 
 /// Names of every set View ▸ Templates offers: built-in palettes, then
@@ -451,6 +564,8 @@ pub enum MAct {
     DocProperties,
     /// A disabled hint line.
     Hint,
+    /// File ▸ ChemDraw Items ▸ Import ChemDraw Nicknames… (R6-2).
+    ImportNicknames,
 }
 
 /// File, View and Help entries of this package (one call in
@@ -475,7 +590,12 @@ pub fn menu_extras(_e: &Editor, menu: Menu, v: &mut Vec<Item>) {
                     items.push(Item::Cmd(Cmd::ImportStyleSheet));
                 }
             }
-            let mut items = vec![Item::Cmd(Cmd::ImportStyleSheet), Item::Cmd(Cmd::ImportTemplates), Item::Sep];
+            let mut items = vec![
+                Item::Cmd(Cmd::ImportStyleSheet),
+                Item::Cmd(Cmd::ImportTemplates),
+                act("Import ChemDraw Nicknames…".into(), MAct::ImportNicknames, None, true),
+                Item::Sep,
+            ];
             match crate::prefs::lookup(|p| p.chemdraw_items_dir.clone()).filter(|d| d.is_dir()) {
                 Some(dir) => {
                     let files = items_in(&dir);
@@ -557,6 +677,7 @@ impl Editor {
             MAct::Import(p) => self.import_item(&p, is_style(&p)),
             MAct::DocProperties => self.open_doc_properties(None),
             MAct::Hint => {}
+            MAct::ImportNicknames => self.import_chemdraw_nicknames_dialog(),
         }
     }
     /// Imports a ChemDraw style sheet (`style`) or template document.
@@ -566,13 +687,18 @@ impl Editor {
                 format!("Imported style sheet {name}; apply it from File ▸ Style Sheets")
             })
         } else {
-            sets_dir().and_then(|dir| import_templates_in(&dir, path)).map(|(name, n)| {
+            sets_dir().and_then(|dir| import_templates_counted(&dir, path)).map(|(name, n, skipped)| {
                 crate::prefs::set(|p| {
                     if !p.template_strips.contains(&name) {
                         p.template_strips.push(name.clone())
                     }
                 });
-                format!("Imported {n} templates as the set {name} (View ▸ Templates)")
+                let left = match skipped {
+                    0 => String::new(),
+                    1 => " · 1 object not read".into(),
+                    k => format!(" · {k} objects not read"),
+                };
+                format!("Imported {n} templates as the set {name} (View ▸ Templates){left}")
             })
         };
         match result {
@@ -596,7 +722,7 @@ impl Editor {
     }
     /// File ▸ Import ChemDraw Templates….
     pub fn import_templates_dialog(&mut self) {
-        let exts = [TEMPLATE_EXTS[0], TEMPLATE_EXTS[1], TEMPLATE_EXTS[2], "cdx", "cdxml"];
+        let exts = [TEMPLATE_EXTS[0], TEMPLATE_EXTS[1], "cdx", "cdxml"];
         if let Some(list) = Self::items_dialog("ChemDraw templates", &exts).pick_files() {
             for p in list {
                 self.import_item(&p, false);

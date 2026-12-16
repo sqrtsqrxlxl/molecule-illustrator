@@ -447,7 +447,7 @@ impl Editor {
                 self.status = if picture_only {
                     "The pasted picture has no structure".into()
                 } else {
-                    "Pasted from the clipboard".into()
+                    crate::cdxml_compat::paste_status(&incoming)
                 };
                 Ok(())
             }

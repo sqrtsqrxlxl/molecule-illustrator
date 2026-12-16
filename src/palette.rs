@@ -162,7 +162,11 @@ pub fn groups() -> Vec<Group> {
             v.push(Choice::Tool(AtomMap));
             v
         }),
-        g("tlc", "Chromatography", tools(&[Tlc, Gel])),
+        // Peak assignment for spectra (R6-6) beside the other analytical
+        // objects.
+        g("tlc", "Chromatography", tools(&[Tlc, Gel, PeakAssign])),
+        // BioDraw shapes (R6-5).
+        g("bio", "Bio shapes", tools(&crate::bioshapes::BioKind::PALETTE.map(Bio))),
         // The Table tool has its own button (R5-1).
         g("table", "Table", tools(&[Table])),
     ]
@@ -281,6 +285,13 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
         Choice::Tool(t) => t,
     };
     match t {
+        Bio(kind) => {
+            if let Some(f) = crate::bioshapes::icon(kind, active) {
+                for m in f.marks() {
+                    m.draw(p, o, k, active)
+                }
+            }
+        }
         Figure(kind) => {
             let mut pen = figures::Pen::default();
             if active {
@@ -443,6 +454,19 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        PeakAssign => {
+            // A small spectrum with one peak tied to an atom.
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -13. + i as f32 * 1.4;
+                    let y = 8. - 14. * (-(x + 5.) * (x + 5.) / 4.).exp();
+                    o + vec2(x, y)
+                })
+                .collect();
+            p.add(Shape::line(pts, Stroke::new(1.2, color)));
+            p.extend(Shape::dashed_line(&[o + vec2(-5., -7.), o + vec2(9., -2.)], Stroke::new(1., color), 2.5, 1.5));
+            p.circle_stroke(o + vec2(10., -1.), 3.5, Stroke::new(1.3, color));
         }
         Gel => {
             let r = Rect::from_center_size(o, vec2(22., 20.));
@@ -730,7 +754,7 @@ mod tests {
         for k in 1..=18u8 {
             assert!(reach(Draw(k)), "bond {k}");
         }
-        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Gel, Pen(false), Pen(true), AtomMap, Table] {
+        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Gel, Pen(false), Pen(true), AtomMap, Table, PeakAssign] {
             assert!(reach(t), "{}", t.name());
         }
         for n in 3..=8 {

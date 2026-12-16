@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Hand-written fixture (Bondpaper tests): an old-style document whose
+     arrows are line graphics with an ArrowType, an unknown graphic, an
+     object Bondpaper does not model, a ring fill, a highlight, a table
+     whose cells are pages, and a second page. -->
+<CDXML BondLength="14.40">
+<colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="1" g="1" b="0"/><color r="0.6" g="0.8" b="1"/></colortable>
+<page id="1" BoundingBox="0 0 540 720">
+<graphic id="2" BoundingBox="100 50 40 50" GraphicType="Line" ArrowType="FullHead"/>
+<graphic id="3" BoundingBox="100 80 40 80" GraphicType="Line" ArrowType="Equilibrium"/>
+<graphic id="4" BoundingBox="100 110 40 110" GraphicType="Line" ArrowType="Resonance"/>
+<graphic id="5" BoundingBox="100 140 40 140" GraphicType="Line" ArrowType="Hollow"/>
+<graphic id="6" BoundingBox="100 170 40 170" GraphicType="Line" ArrowType="RetroSynthetic"/>
+<graphic id="7" BoundingBox="300 300 320 320" GraphicType="Spiral"/>
+<spectrum id="8" BoundingBox="300 400 400 450"/>
+<fragment id="100">
+<n id="101" p="200 100"/><n id="102" p="212.47 92.8"/><n id="103" p="224.94 100"/>
+<n id="104" p="224.94 114.4"/><n id="105" p="212.47 121.6"/><n id="106" p="200 114.4"/>
+<b id="111" B="101" E="102"/><b id="112" B="102" E="103" Order="2"/><b id="113" B="103" E="104"/>
+<b id="114" B="104" E="105" Order="2"/><b id="115" B="105" E="106"/><b id="116" B="106" E="101" Order="2"/>
+<ColoredMolecularArea id="120" bgcolor="5" BasisObjects="111 112 113 114 115 116"/>
+</fragment>
+<fragment id="200">
+<n id="201" p="300 100"/><n id="202" p="312.47 92.8"/><n id="203" p="324.94 100" Element="7"/>
+<b id="211" B="201" E="202"/><b id="212" B="202" E="203"/>
+<ColoredMolecularArea id="220" bgcolor="4" BasisObjects="202 203 212"/>
+</fragment>
+<table id="300" BoundingBox="40 500 240 540">
+<page id="301" BoundingBox="40 500 140 540" BoundsInParent="40 500 140 540"><t id="302" p="10 20"><s font="3" size="10">Yield</s></t><border id="303" Side="top" LineWidth="1"/><border id="304" Side="left" LineWidth="0"/></page>
+<page id="311" BoundingBox="140 500 240 540" BoundsInParent="140 500 240 540"><t id="312" p="10 20"><s font="3" size="10">92%</s></t><border id="313" Side="bottom" LineWidth="1"/></page>
+</table>
+</page>
+<page id="2000" BoundingBox="0 0 540 720">
+<t id="2001" p="50 50"><s font="3" size="10">Second page</s></t>
+</page>
+</CDXML>

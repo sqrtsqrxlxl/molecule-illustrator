@@ -37,7 +37,9 @@ fn saving_over_a_cdxml_with_unread_objects_asks_and_keeps_the_file() {
     let p = dir.join("x.cdxml");
     let original = cdxml_with_spectrum();
     std::fs::write(&p, &original).unwrap();
-    assert_eq!(savefmt::unread_in(&p).as_deref(), Some("1 spectrum, 1 border"));
+    // R6-6 reads spectra; this one has no bounds and no data, so the
+    // reader skips it (and lists it after the unknown elements).
+    assert_eq!(savefmt::unread_in(&p).as_deref(), Some("1 border, 1 spectrum"));
     let mut e = Editor::default();
     e.load(p.clone()).unwrap();
     add_methyl(&mut e);

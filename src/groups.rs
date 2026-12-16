@@ -115,6 +115,8 @@ pub fn forget(d: &mut Doc, k: Kind, removed: &[usize]) {
         // Stoichiometry grids follow their arrow (R4-2).
         crate::stoich::arrows_removed(d, removed)
     }
+    // Stored ChemDraw reaction steps follow their arrow and captions.
+    crate::cdxml_compat::objects_removed(d, k, removed);
     crate::annotate::forget(d, k, removed);
     if d.groups.is_empty() || removed.is_empty() {
         return;
@@ -154,6 +156,7 @@ pub fn permute(d: &mut Doc, k: Kind, new_of_old: &[usize]) {
     if k == Kind::Arrow {
         crate::stoich::arrows_permuted(d, new_of_old)
     }
+    crate::cdxml_compat::objects_permuted(d, k, new_of_old);
     crate::annotate::permuted(d, k, new_of_old);
     for g in &mut d.groups {
         for i in g.list_mut(k).iter_mut() {

@@ -1,0 +1,11 @@
+<?xml version="1.0"?><CDXML BondLength="30"><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="1" g="0" b="0"/><color r="0" g="0" b="1"/></colortable><page id="1">
+<t id="1" p="100 20"><s font="3" size="16">Test vector</s></t>
+<plasmidmap id="2" NumberBasePairs="2000" RingRadius="6553600" p="200 200" Z="1">
+<t id="3" p="200 204" BoundingBox="185 194 215 206" Justification="Center"><s font="4" size="12">2000bp</s></t>
+<graphic id="4" BoundingBox="300 200 200 200" GraphicType="Oval" OvalType="Circle" Center3D="200 200 0" MajorAxisEnd3D="300 200 0" MinorAxisEnd3D="200 300 0"/>
+<plasmidmarker id="5" MarkerOffset="3000" MarkerAngle="0" TagType="Long" Name="marker" Value="500"><t id="6" p="330 200" BoundingBox="330 190 380 203"><s font="4" size="12">EcoRI(500)</s></t><curve id="7" ArrowheadType="Solid" CurvePoints="300 200 300 200 300 200 328 198 328 198 328 198"/></plasmidmarker>
+<plasmidmarker id="8" MarkerOffset="3000" MarkerAngle="0" TagType="Long" Name="marker" Value="1500"><t id="9" p="60 200" BoundingBox="20 190 60 203" Justification="Right"><s font="4" size="12">BamHI(1500)</s></t><curve id="10" ArrowheadType="Solid" CurvePoints="100 200 100 200 100 200 62 198 62 198 62 198"/></plasmidmarker>
+<plasmidregion id="11" RegionStart="100" RegionEnd="400" RegionOffset="0" color="4" FillType="None" ArrowheadTail="Full" ArrowheadType="Hollow" HeadSize="1000" ArrowheadCenterSize="1000" ArrowheadWidth="200" ArrowShaftSpacing="800" AngularSize="54" Head3D="0 0 0" Tail3D="0 0 0" Center3D="200 200 0" MajorAxisEnd3D="300 200 0" MinorAxisEnd3D="200 300 0" FadePercent="300"/>
+<plasmidregion id="12" RegionStart="1000" RegionEnd="1300" RegionOffset="0" color="5" FillType="Solid" ArrowheadHead="Full" ArrowheadType="Hollow" HeadSize="1000" ArrowheadWidth="200" ArrowShaftSpacing="800" Center3D="200 200 0" MajorAxisEnd3D="300 200 0" MinorAxisEnd3D="200 300 0"/>
+<plasmidregion id="13" RegionStart="1800" RegionEnd="1900" RegionOffset="0" FillType="None" ArrowheadType="Hollow" HeadSize="600" ArrowShaftSpacing="600" Center3D="200 200 0" MajorAxisEnd3D="300 200 0" MinorAxisEnd3D="200 300 0"/>
+</plasmidmap></page></CDXML>

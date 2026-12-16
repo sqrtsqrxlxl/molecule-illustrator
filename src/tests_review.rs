@@ -77,6 +77,24 @@ pub fn assert_consistent(e: &Editor, what: &str) {
     for f in &d.stereo_flags {
         assert!(f.atom < n, "{what}: stereo flag on atom {} of {n}", f.atom);
     }
+    // Peak assignments point at atoms (R6-6).
+    for f in &d.figures {
+        assert!(f.valid(), "{what}: invalid figure");
+        for p in f.spectrum.iter().flat_map(|s| &s.peaks) {
+            assert!(p.atoms.iter().all(|&a| a < n), "{what}: peak linked to {:?} of {n}", p.atoms);
+        }
+    }
+    // Stored ChemDraw reaction steps (R6-1, round-6 review).
+    for s in &d.schemes {
+        assert!(s.arrow < d.arrows.len(), "{what}: reaction step on arrow {} of {}", s.arrow, d.arrows.len());
+        for r in s.reactants.iter().chain(&s.products).chain(&s.above).chain(&s.below) {
+            let ok = match r {
+                crate::cdxml_compat::StepRef::Atom(a) => *a < n,
+                crate::cdxml_compat::StepRef::Note(i, _) => *i < d.notes.len(),
+            };
+            assert!(ok, "{what}: reaction step part {r:?}");
+        }
+    }
     for (k, c) in d.notes.iter().enumerate() {
         if let Some(l) = &c.2.link {
             assert!(l.anchor < n, "{what}: linked caption {k} anchor {} of {n}", l.anchor);
@@ -194,6 +212,18 @@ const TOOLS: &[Tool] = &[
     Tool::Gel,
     // Round 5 (R5-4): Structure Perspective (select, trackball, bond axis).
     Tool::Perspective,
+    // Round 6 (R6-5): BioDraw shapes.
+    Tool::Bio(crate::bioshapes::BioKind::MembraneArc),
+    Tool::Bio(crate::bioshapes::BioKind::Receptor),
+    Tool::Bio(crate::bioshapes::BioKind::Dna),
+    // Round-6 review: the thin, closed and many-part shapes too.
+    Tool::Bio(crate::bioshapes::BioKind::MembraneLine),
+    Tool::Bio(crate::bioshapes::BioKind::MembraneMicelle),
+    Tool::Bio(crate::bioshapes::BioKind::Golgi),
+    Tool::Bio(crate::bioshapes::BioKind::TRna),
+    Tool::Bio(crate::bioshapes::BioKind::Cloud),
+    // Round 6 (R6-6): peak assignment (links are made on release).
+    Tool::PeakAssign,
 ];
 const CMDS: &[Cmd] = &[
     // R4-1 commands (the dictionary command only opens its dialog).
@@ -260,6 +290,8 @@ const CMDS: &[Cmd] = &[
     Cmd::ToolbarCurves,
     Cmd::DocumentProperties,
     Cmd::Welcome,
+    // R6-6: the second view.
+    Cmd::Splitter,
 ];
 const KEYS: &str = "chnwoqspfClbBidrxLSmeAPFNOEMZHQy!10237a456789zvuKkjJ>+-.'gDWHylrcf";
 
@@ -397,7 +429,106 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
     random_selection(r, e);
     let sel = format!("{:?}", e.selection);
     let n = e.doc.atoms.len();
-    let what = match r.below(33) {
+    let what = match r.below(35) {
+        // Round-6 review: ChemDraw-read content in the session. A reaction
+        // scheme with stored roles, legacy arrows, a picture, ring fills,
+        // BioDraw shapes and a plasmid map are opened or inserted; ChemDraw
+        // nicknames and one-letter residue keys relabel atoms; the drawing
+        // then saves without phantom losses and reads back.
+        34 => {
+            const FILES: [&str; 4] = [
+                include_str!("../tests/fixtures/chemdraw/reaction_scheme.cdxml"),
+                include_str!("../tests/fixtures/chemdraw/legacy_and_pages.cdxml"),
+                include_str!("../tests/fixtures/chemdraw/biodraw_cell.cdxml"),
+                include_str!("../tests/fixtures/chemdraw/plasmid_map.cdxml"),
+            ];
+            let d = Doc::parse(FILES[r.below(4)], "cdxml").unwrap();
+            match r.below(3) {
+                // "Open": the stored reaction steps come along.
+                0 if e.doc.atoms.len() < 40 => {
+                    e.selection = Default::default();
+                    e.change(d)
+                }
+                1 => e.insert_doc(d),
+                _ => {}
+            }
+            let n = e.doc.atoms.len();
+            if n > 0 {
+                let i = r.below(n);
+                let label = ["Troc", "Trt", "Ns", "Teoc", "PEG3", "dA", "Ala", "Gly", "rU", "TBDPS", "MEM"][r.below(11)];
+                let mut d = e.doc.clone();
+                if d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count() <= 1 {
+                    d.atoms[i].e = label.into();
+                    e.change(d);
+                }
+                // A one-letter residue key on a residue label.
+                let label = e.doc.atoms[i].e.clone();
+                if let Some(p) = crate::residue_keys::kind_of(&label) {
+                    let letter = ['A', 'C', 'G', 'T', 'U', 'K', 'W'][r.below(7)];
+                    if let Some(next) = crate::residue_keys::relabel(&label, p, letter) {
+                        let mut d = e.doc.clone();
+                        d.atoms[i].e = next;
+                        e.change(d);
+                    }
+                }
+            }
+            if let Some(k) = (!e.doc.arrows.is_empty()).then(|| r.below(e.doc.arrows.len())) {
+                let mut d = e.doc.clone();
+                d.arrows[k].1 += vec2(r.f(-20., 20.), r.f(-20., 20.));
+                if d.arrows[k].valid() {
+                    e.change(d)
+                }
+            }
+            // Stored steps always point at existing arrows; the ones a save
+            // writes back are the ones the CDXML holds again.
+            assert!(e.doc.schemes.iter().all(|s| s.arrow < e.doc.arrows.len()), "scheme arrow");
+            let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+            assert_eq!(back.schemes.len(), crate::cdxml_compat::live_steps(&e.doc), "live reaction steps");
+            assert_eq!(crate::savefmt::unread_cdxml(&e.doc.cdxml()), None, "own CDXML reads completely");
+            "R6 ChemDraw content, nicknames and residues"
+        }
+        // R6-6: a spectrum joins the drawing; a peak is linked to an atom
+        // (click-click or drag), the view and threshold change, and the
+        // drawing goes through CDXML.
+        33 => {
+            if !e.doc.figures.iter().any(|f| f.spectrum.is_some()) || r.below(4) == 0 {
+                let d = crate::spectrum::doc_from_jcamp(include_str!("../tests/fixtures/spectra/methanol_ms.jdx")).unwrap();
+                e.insert_doc(d);
+            }
+            let spectra: Vec<usize> = (0..e.doc.figures.len()).filter(|&i| e.doc.figures[i].spectrum.is_some()).collect();
+            if let Some(&fi) = spectra.get(r.below(spectra.len().max(1))) {
+                let f = &e.doc.figures[fi];
+                let peaks = f.spectrum.as_deref().map_or(0, |s| s.peaks.len());
+                if peaks > 0 && n > 0 {
+                    let tip = crate::spectrum::tip(f, r.below(peaks)).unwrap();
+                    let atom = e.doc.atoms[r.below(n)].p;
+                    e.tool = Tool::PeakAssign;
+                    if r.below(2) == 0 {
+                        crate::spectrum::release(e, tip, tip);
+                        crate::spectrum::release(e, atom, atom);
+                    } else {
+                        crate::spectrum::release(e, atom, tip);
+                    }
+                    e.tool = Tool::Select;
+                }
+                if r.below(2) == 0 {
+                    let mut d = e.doc.clone();
+                    if let Some(s) = d.figures[fi].spectrum.as_deref_mut() {
+                        s.threshold = r.f(0., 0.6);
+                        s.find_peaks();
+                        s.view = [r.f(0., 20.) as f64, r.f(25., 60.) as f64];
+                        s.show_y_axis = r.below(2) == 0;
+                    }
+                    e.change(d);
+                }
+            }
+            let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+            assert_eq!(
+                back.figures.iter().filter(|f| f.spectrum.is_some()).count(),
+                e.doc.figures.iter().filter(|f| f.spectrum.is_some()).count()
+            );
+            "R6-6 spectrum and peak assignment"
+        }
         // R5 review: Save-in-place checks, status-bar help, identifiers
         // warnings, pKa, 3D turns about a bond axis and Flatten on whatever
         // is drawn. Bondpaper's own CDXML never holds unread objects.
@@ -908,7 +1039,9 @@ fn step(r: &mut Rng, e: &mut Editor, ctx: &Context) -> String {
                     format!("overlap atom {j} on {i}")
                 }
                 0 => {
-                    e.apply_label(&[i], ["OMe", "CO2Me", "Ph", "NHBoc", "OH", "Xyz"][r.below(6)]);
+                    // R6-2: divalent, residue and nucleotide nicknames too.
+                    let labels = ["OMe", "CO2Me", "Ph", "NHBoc", "OH", "Xyz", "Troc", "PEG3", "dA", "C2H4", "TIPDS", "DNAG"];
+                    e.apply_label(&[i], labels[r.below(labels.len())]);
                     format!("label {i}")
                 }
                 1 => {

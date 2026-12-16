@@ -154,7 +154,11 @@ pub fn write(d: &Doc) -> String {
     let insert = s.len();
     let mut colors = vec![[255, 255, 255], [0, 0, 0]];
     let size = (hi - lo) * k + V::splat(90.);
-    let at = |p: V| (p - lo) * k + V::splat(45.);
+    // Page coordinates start at the drawing's corner, except for a drawing
+    // that reaches across most of the ±1e6 range: read back from 0 it would
+    // pass the limit, so it is written centred on the origin instead.
+    let origin = if (hi - lo).max_elem() + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
+    let at = |p: V| (p - origin) * k + V::splat(45.);
     let pos = |p: V| {
         let v = at(p);
         format!("{:.4} {:.4}", v.x, v.y)
@@ -171,15 +175,22 @@ pub fn write(d: &Doc) -> String {
     let mut items: Vec<(String, Vec<(Kind, usize)>)> = vec![];
     let mut bond_ids: HashMap<(usize, usize), usize> = HashMap::new();
     let mut seen = vec![false; d.atoms.len()];
+    // CDXML ids of each atom's fragment, of captions and of arrows, for
+    // reaction schemes (R6-1).
+    let mut fragment_of = vec![0; d.atoms.len()];
+    let mut note_ids = vec![];
+    let mut arrow_ids = vec![];
     for i in 0..d.atoms.len() {
         if seen[i] {
             continue;
         }
+        let frag = next;
         let mut x = format!(r#"<fragment id="{next}">"#);
         next += 1;
         let group = d.component(i);
         for &j in &group {
             seen[j] = true;
+            fragment_of[j] = frag;
             if let Some(xml) = labels.node(j, &pos, &mut next) {
                 x += &xml;
                 continue;
@@ -210,6 +221,17 @@ pub fn write(d: &Doc) -> String {
                 next += 1
             }
         }
+        // Ring fills and highlights (R6-1).
+        x += &crate::cdxml_compat::colored_areas_xml(
+            d,
+            &group,
+            &|a, b| bond_ids.get(&(a.min(b), a.max(b))).copied(),
+            &mut |rgb| {
+                let tag = color_attribute(Some(rgb), &mut colors);
+                tag.trim_start_matches(" color=\"").trim_end_matches('"').parse().unwrap_or(0)
+            },
+            &mut next,
+        );
         x += "</fragment>";
         for sym in d.symbols.iter().filter(|s| group.contains(&s.atom)) {
             let (ty, private, represents) = symbol_names(sym.kind);
@@ -277,6 +299,7 @@ pub fn write(d: &Doc) -> String {
     }
     for (i, note) in d.notes.iter().enumerate() {
         items.push((note.xml(&pos(note.0), next, d.style, &mut colors), vec![(Kind::Note, i)]));
+        note_ids.push(next);
         next += 1;
     }
     let target_id = |t: crate::arrows::Target| match t {
@@ -298,14 +321,19 @@ pub fn write(d: &Doc) -> String {
             ),
             vec![(Kind::Arrow, i)],
         ));
+        arrow_ids.push(next);
         next += 1
     }
     for (i, f) in d.figures.iter().enumerate() {
-        items.push((
-            crate::figure_xml::to_xml(f, next, &at, k, &mut colors),
-            vec![(Kind::Figure, i)],
-        ));
-        next += 1
+        // Bio shapes and plasmid maps number their own elements (R6-5).
+        let xml = match &f.bio {
+            Some(b) => crate::bioshapes::to_xml(f, b, &mut next, &at, k, &mut colors),
+            None => {
+                next += 1;
+                crate::figure_xml::to_xml(f, next - 1, &at, k, &mut colors)
+            }
+        };
+        items.push((xml, vec![(Kind::Figure, i)]));
     }
     for p in &d.plates {
         items.push((plate_xml(p, &mut next, k, &at, &mut colors), vec![]));
@@ -398,6 +426,7 @@ pub fn write(d: &Doc) -> String {
         }
     }
     emit(d, None, &items, &home, &mut next, &mut s, 0);
+    s += &crate::cdxml_compat::schemes_xml(d, &fragment_of, &note_ids, &arrow_ids, &mut next);
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
@@ -461,7 +490,9 @@ pub fn plate_from(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Result<
         _ => return Err("TLC plate without corners".into()),
     };
     let lo = a.min(c);
-    let size = (a - c).abs();
+    // A plate drawn at another bond length can come out below the smallest
+    // plate size once scaled; it is read at that size instead of refused.
+    let size = (a - c).abs().max(V::new(20., 40.));
     let yes = |k: &str, default: bool| n.attribute(k).map_or(default, |v| v == "yes");
     let mut p = Plate::new(lo, 1);
     p.size = size;

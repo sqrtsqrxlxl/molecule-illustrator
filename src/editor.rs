@@ -53,6 +53,12 @@ pub enum Tool {
     /// Structure Perspective (R5-4, `crate::perspective`): selects like the
     /// Lasso; dragging inside the selection turns it in 3D.
     Perspective,
+    /// BioDraw shapes (R6-5, `crate::bioshapes`): click for the default
+    /// size, drag along the shape's width.
+    Bio(crate::bioshapes::BioKind),
+    /// Peak Assignment (R6-6, `crate::spectrum`): click a spectrum peak,
+    /// then an atom, to link them.
+    PeakAssign,
 }
 use Tool::*;
 impl Tool {
@@ -112,6 +118,8 @@ impl Tool {
             Table => "Table",
             Gel => "Gel plate",
             Perspective => "Structure Perspective",
+            Bio(k) => k.name(),
+            PeakAssign => "Peak assignment",
         }
     }
 }
@@ -220,6 +228,10 @@ pub struct Editor {
     pub save_flow: crate::savefmt::SaveFlow,
     /// Welcome panel and Document Properties dialog (R5-5).
     pub r55: crate::migrate::R55Ui,
+    /// Peak Assignment tool state (R6-6).
+    pub assign: crate::spectrum::AssignState,
+    /// View ▸ Add Splitter: the second view of the document (R6-6).
+    pub split: crate::splitter::Split,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -288,6 +300,8 @@ impl Default for Editor {
             help_bar: Default::default(),
             save_flow: Default::default(),
             r55: Default::default(),
+            assign: Default::default(),
+            split: Default::default(),
         }
     }
 }
@@ -299,6 +313,7 @@ impl Editor {
         crate::attach::sync(&mut d);
         crate::colors::prune(&mut d);
         crate::annotate::sync(&mut d);
+        crate::spectrum::prune(&mut d);
         // An edit that moves anything past the coordinate limit would make
         // a file that cannot be opened again: refuse it (R5 review).
         if !d.in_range() && self.doc.in_range() {
@@ -406,10 +421,13 @@ impl Editor {
         // Linked captions describe the pasted molecules, not the originals.
         crate::linked::remap(&mut d.notes[first_note..], |a| Some(a + offset));
         crate::linked::copy_flags(&self.clip, &mut d, |a| Some(a + offset));
+        let first_figure = d.figures.len();
         for f in &mut self.clip.figures {
             f.center += delta;
             d.figures.push(f.clone())
         }
+        // Peak assignments follow the pasted atoms (R6-6).
+        crate::spectrum::remap(&mut d.figures[first_figure..], |a| Some(a + offset));
         for arrow in &mut self.clip.arrows {
             arrow.0 += delta;
             arrow.1 += delta;
@@ -441,6 +459,7 @@ impl Editor {
         };
         match tool {
             Pen(edit) => crate::curves::gesture(self, edit, &mut d, &mut ids, p, q),
+            Bio(k) => crate::bioshapes::place(&mut d, k, p, q, self.pen, &mut ids),
             Figure(k) if crate::figures::place(&mut d, k, p, q, self.pen, self.zoom, &mut ids) => {}
             Figure(k) => {
                 let end = if click {
@@ -566,6 +585,8 @@ impl Editor {
                 crate::gel::tool_gesture(self, &mut d, p, q, free);
             }
             Perspective => return crate::perspective::gesture(self, p, q),
+            // Links are made on release (`crate::spectrum::release`).
+            PeakAssign => {}
         }
         (d, ids)
     }
@@ -740,7 +761,10 @@ impl Editor {
                         if let Some(i) = self.doc.near(p, 12.) {
                             self.open_label_editor(i)
                         }
-                    } else if crate::chains::release(self, p, q, free) || crate::table::release(self, p, q) {
+                    } else if crate::chains::release(self, p, q, free)
+                        || crate::table::release(self, p, q)
+                        || crate::spectrum::release(self, p, q)
+                    {
                     } else if self.tool == Text {
                         let index = self.doc.notes.iter().rposition(|note| {
                             note.layout(self.doc.style)
@@ -830,6 +854,7 @@ impl Editor {
         crate::transform::paint_handles(self, d, &painter, o, z);
         crate::tlc::highlight(self, d, &painter, o, z);
         crate::annotate::paint(self, d, &painter, o, z);
+        crate::spectrum::paint(self, d, &painter, o, z, q, response.hovered());
         if self.start.is_none() {
             if response.hovered() {
                 crate::arrows::paint_hover(d, q, &painter, o, z);
@@ -861,8 +886,11 @@ impl Editor {
         crate::reaction_view::paint(self, d, &painter, o, z, q, response.hovered());
         crate::chains::overlay(self, &painter, o, z, q, free);
         crate::fragment::overlay(self, &painter, o, z, q, free);
-        crate::templates::drop_payload(self, &response, q);
-        crate::labels::inline_editor(self, ui, &response, o, z);
+        // The second view of the splitter only draws (R6-6).
+        if !self.split.passive {
+            crate::templates::drop_payload(self, &response, q);
+            crate::labels::inline_editor(self, ui, &response, o, z);
+        }
         if self.doc.atoms.is_empty()
             && self.doc.notes.is_empty()
             && self.doc.figures.is_empty()

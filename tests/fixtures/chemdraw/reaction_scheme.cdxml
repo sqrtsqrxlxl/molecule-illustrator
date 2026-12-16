@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE CDXML SYSTEM "http://www.cambridgesoft.com/xml/cdxml.dtd" >
+<!-- Hand-written fixture (Bondpaper tests): a reaction the way ChemDraw
+     stores it, with a legacy arrow graphic superseded by an <arrow>, an
+     interpreted reaction scheme and a picture. -->
+<CDXML BondLength="14.40" LabelFont="3" LabelSize="10" CaptionFont="3" CaptionSize="10">
+<colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="0.8" g="0.1" b="0.1"/></colortable>
+<fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable>
+<page id="900" BoundingBox="0 0 540 720" WidthPages="1" HeightPages="1">
+<fragment id="10" BoundingBox="100 100 130 110">
+<n id="11" p="100 110" Z="1"/>
+<n id="12" p="112.47 102.8" Z="2"/>
+<n id="13" p="124.94 110" Z="3" Element="8" NumHydrogens="1"><t p="121 113.5"><s font="3" size="10" face="96">OH</s></t></n>
+<b id="14" Z="4" B="11" E="12"/>
+<b id="15" Z="5" B="12" E="13"/>
+</fragment>
+<graphic id="20" SupersededBy="21" BoundingBox="220 106 150 106" Z="6" GraphicType="Line" ArrowType="FullHead" HeadSize="1000"/>
+<arrow id="21" BoundingBox="150 102 220 110" Z="6" ArrowheadHead="Full" ArrowheadType="Solid" HeadSize="1000" Head3D="220 106 0" Tail3D="150 106 0"/>
+<t id="22" p="170 98" BoundingBox="170 90 198 99" Z="7"><s font="3" size="10" face="0">PCC</s></t>
+<fragment id="30" BoundingBox="240 100 270 110">
+<n id="31" p="240 110" Z="8"/>
+<n id="32" p="252.47 102.8" Z="9"/>
+<n id="33" p="264.94 110" Z="10" Element="8"/>
+<b id="34" Z="11" B="31" E="32"/>
+<b id="35" Z="12" B="32" E="33" Order="2"/>
+</fragment>
+<embeddedobject id="40" BoundingBox="100 200 180 260" Z="13" PNG="iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGP4z8AARww4OQD1MQv1NXv7ggAAAABJRU5ErkJggg=="/>
+<scheme id="50"><step id="51" ReactionStepReactants="10" ReactionStepProducts="30" ReactionStepArrows="20" ReactionStepObjectsAboveArrow="22"/></scheme>
+</page>
+</CDXML>

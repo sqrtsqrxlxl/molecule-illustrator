@@ -117,6 +117,11 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
     let back = encode(d, ext, false, "").and_then(|b| decode(&b, ext))?;
     let numbers = |d: &Doc| d.atoms.iter().filter(|a| !a.number.empty()).count();
     let maps = |d: &Doc| d.atoms.iter().filter(|a| a.map != 0).count();
+    // Highlights (R6-1): atoms and bonds with a highlight colour.
+    let highlights = |d: &Doc| {
+        d.atoms.iter().filter(|a| a.highlight.is_some()).count()
+            + (0..d.bonds.len()).filter(|&k| d.meta(k).highlight.is_some()).count()
+    };
     let counts = |d: &Doc| {
         [
             (d.atoms.len(), "atoms"),
@@ -132,6 +137,8 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
             (d.groups.len(), "groups"),
             (d.ring_circles.len(), "ring circles"),
             (d.ring_fills.len(), "ring fills"),
+            (highlights(d), "highlights"),
+            (crate::cdxml_compat::live_steps(d), "reaction steps"),
             (d.attachments.len(), "multicenter attachments"),
             (d.stereo_flags.len(), "stereo flags"),
             (d.annotations.len(), "annotations"),
@@ -153,6 +160,17 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
     Ok((!lost.is_empty()).then(|| lost.join(", ")))
 }
 
+/// Format for the first save of a new document when "Save new documents
+/// as" is automatic (R6-3): CDXML, which ChemDraw users can open, when it
+/// keeps everything in the drawing; otherwise .bond, with the reason.
+pub fn new_document_format(d: &Doc) -> (&'static str, Option<String>) {
+    match losses(d, "cdxml") {
+        Ok(None) => ("cdxml", None),
+        Ok(Some(lost)) => ("bond", Some(format!("Saved as .bond because CDXML would lose {lost}"))),
+        Err(e) => ("bond", Some(format!("Saved as .bond because CDXML cannot hold this drawing: {e}"))),
+    }
+}
+
 /// CDXML elements the reader turns into drawing objects, plus those that
 /// only carry formatting or are rebuilt from the structure (bracket
 /// attachments and crossing bonds). Anything else in an opened file is
@@ -161,6 +179,13 @@ const READ_TAGS: &[&str] = &[
     "CDXML", "page", "fragment", "n", "b", "t", "s", "font", "fonttable", "color", "colortable", "represent",
     "group", "graphic", "curve", "arrow", "tlcplate", "tlclane", "tlcspot", "gepplate", "geplane", "gepband",
     "table", "objecttag", "annotation", "property", "bracketedgroup", "bracketattachment", "crossingbond",
+    // R6-1: reaction schemes, pictures, ring fills and highlights, table
+    // cells (merged into the page) and their borders (drawn as lines).
+    "scheme", "step", "embeddedobject", "ColoredMolecularArea",
+    // R6-5: BioDraw shapes and plasmid maps.
+    "bioshape", "plasmidmap", "plasmidregion", "plasmidmarker",
+    // R6-6: spectra.
+    "spectrum",
 ];
 /// Objects in CDXML text that Bondpaper drops on reading, as "2 spectrum,
 /// 1 curve" (element name and count), or `None`.
@@ -169,12 +194,11 @@ pub fn unread_cdxml(text: &str) -> Option<String> {
         text,
         roxmltree::ParsingOptions {
             allow_dtd: true,
-            nodes_limit: 100000,
+            nodes_limit: 4_000_000,
         },
     )
     .ok()?;
     let root = xml.root_element();
-    let colors = crate::captions::palette(root);
     let mut seen: Vec<(String, usize)> = vec![];
     let mut note = |name: &str| match seen.iter_mut().find(|x| x.0 == name) {
         Some(x) => x.1 += 1,
@@ -182,19 +206,19 @@ pub fn unread_cdxml(text: &str) -> Option<String> {
     };
     for n in root.descendants().filter(|n| n.is_element()) {
         let name = n.tag_name().name();
-        if !READ_TAGS.contains(&name) {
-            note(name);
-        } else if name == "curve" && matches!(crate::figure_xml::from_xml(n, 1., &colors), Ok(None)) {
-            // A curve the reader cannot shape is skipped.
+        // Cell borders of a table are drawn as lines (R6-1).
+        let cell_border = name == "border" && n.ancestors().any(|a| a.has_tag_name("table"));
+        if !READ_TAGS.contains(&name) && !cell_border {
             note(name);
         }
     }
-    (!seen.is_empty()).then(|| {
-        seen.iter()
-            .map(|(k, c)| format!("{c} {k}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    // Objects the reader skipped (unknown graphics, curves it cannot
+    // shape, unreadable atoms…) (R6-1).
+    let mut all = crate::cdxml_compat::Skipped(seen);
+    if let Ok((_, skipped)) = Doc::xml_report(text) {
+        all.merge(&skipped)
+    }
+    all.list()
 }
 /// Objects in the file at `p` that Bondpaper cannot read (CDX and CDXML).
 pub fn unread_in(p: &Path) -> Option<String> {
@@ -263,16 +287,21 @@ pub fn dialog(e: &Editor, ext: &str, native: bool) -> Option<PathBuf> {
             d = d.add_filter(*name, &[*x]);
         }
     }
+    if let Some(dir) = e.path.as_ref().or(e.source.as_ref()).and_then(|p| p.parent()).filter(|p| p.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    d.set_file_name(proposed_name(e, ext)).save_file()
+}
+/// The file name the Save dialog proposes: the document's own name, or
+/// "Structure", with the extension of the format being written.
+pub fn proposed_name(e: &Editor, ext: &str) -> String {
     let stem = e
         .path
         .as_ref()
         .or(e.source.as_ref())
         .and_then(|p| p.file_stem())
         .map_or_else(|| "Structure".to_string(), |s| s.to_string_lossy().into_owned());
-    if let Some(dir) = e.path.as_ref().or(e.source.as_ref()).and_then(|p| p.parent()).filter(|p| p.is_dir()) {
-        d = d.set_directory(dir);
-    }
-    d.set_file_name(format!("{stem}.{ext}")).save_file()
+    format!("{stem}.{ext}")
 }
 
 impl Editor {
@@ -284,7 +313,7 @@ impl Editor {
         if self.hold_save_for_properties(save_as, then) {
             return false;
         }
-        let ext = crate::prefs::save_ext(self);
+        let (ext, why) = crate::prefs::save_choice(self);
         if !save_as && ext != "bond" {
             if let Some(p) = target(self, ext) {
                 // Objects in the file that Bondpaper did not read would be
@@ -310,7 +339,11 @@ impl Editor {
                 }
             }
         }
-        self.finish_save(ext, save_as, then)
+        let ok = self.finish_save(ext, save_as, then);
+        if let Some(why) = why.filter(|_| ok) {
+            self.status = format!("{} · {why}", self.status);
+        }
+        ok
     }
     fn finish_save(&mut self, ext: &str, save_as: bool, then: Option<&'static str>) -> bool {
         let ok = self.write_native(ext, save_as);
@@ -517,7 +550,9 @@ mod tests {
         // new file.
         e.source = Some("a.sdf".into());
         assert_eq!(in_place_ext(&e), None);
-        assert_eq!(crate::prefs::save_ext(&e), "bond");
+        // A new file in the format for new documents: CDXML by default
+        // since R6-3; an empty drawing is a valid CDXML document since R6-1.
+        assert_eq!(crate::prefs::save_ext(&e), "cdxml");
         let d = Doc::from_smiles("CCO").unwrap();
         for ext in IN_PLACE.iter().filter(|x| **x != "rxn") {
             assert_eq!(losses(&d, ext), Ok(None), "{ext}");

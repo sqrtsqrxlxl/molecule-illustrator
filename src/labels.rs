@@ -293,14 +293,17 @@ fn build_fragment(smiles: &str) -> Option<Frag> {
     Some(Frag { doc: out, second })
 }
 
-/// Fragment with the second attachment either kept open or capped with OH.
+/// Fragment with the second attachment either kept open or capped: OH on an
+/// acyl or phosphoryl atom (a residue's C terminus), H elsewhere (R6-2).
 fn frag_doc(f: &Frag, keep_second: bool) -> (Doc, Option<usize>) {
     let mut d = f.doc.clone();
     match f.second {
         Some((s, _)) if keep_second => (d, Some(s)),
         Some((s, p)) => {
-            let o = d.add(p, "O");
-            d.link(s, o, 1);
+            if crate::nickname_import::acyl_end(&d, s) {
+                let o = d.add(p, "O");
+                d.link(s, o, 1);
+            }
             (d, None)
         }
         None => (d, None),
@@ -1458,6 +1461,19 @@ pub struct Chooser {
     pub targets: Vec<usize>,
     pub read_only: bool,
     focus: bool,
+    /// Section shown (R6-2); `None` lists every section.
+    pub group: Option<crate::nicknames::Group>,
+}
+
+/// Choose Nickname order: section by section (alkyl, aryl, functional,
+/// protecting groups, amino acids, nucleotides, linkers, my nicknames),
+/// alphabetical inside each, optionally one section only.
+pub fn chooser_order(group: Option<crate::nicknames::Group>) -> Vec<String> {
+    crate::nicknames::grouped()
+        .into_iter()
+        .filter(|g| group.is_none_or(|x| x == g.0))
+        .flat_map(|g| g.1)
+        .collect()
 }
 
 /// Index of the first name that starts with `typed` (case-insensitive), else
@@ -1569,6 +1585,7 @@ impl Editor {
             targets,
             read_only,
             focus: true,
+            group: None,
         })
     }
     pub fn expand_labels(&mut self) {
@@ -1727,15 +1744,29 @@ impl Editor {
     /// Nickname chooser, nickname list, Contract and Define dialogs.
     pub fn labels_ui(&mut self, ctx: &Context) {
         if let Some(mut ch) = self.labels.chooser.take() {
-            let names = crate::nicknames::names();
+            let names = chooser_order(ch.group);
             let mut keep = true;
             let mut apply = None;
             let title = if ch.read_only { "Nicknames" } else { "Choose nickname" };
             Window::new(title)
                 .collapsible(false)
                 .resizable(false)
-                .default_width(300.)
+                .default_width(340.)
                 .show(ctx, |ui| {
+                    // Section filter (R6-2).
+                    ui.horizontal_wrapped(|ui| {
+                        let mut pick = |ui: &mut Ui, g: Option<crate::nicknames::Group>, text: &str| {
+                            if ui.selectable_label(ch.group == g, text).clicked() && ch.group != g {
+                                ch.group = g;
+                                ch.picked = 0;
+                                ch.query.clear();
+                            }
+                        };
+                        pick(ui, None, "All");
+                        for (g, _) in crate::nicknames::grouped() {
+                            pick(ui, Some(g), g.title());
+                        }
+                    });
                     let r = ui.add(TextEdit::singleline(&mut ch.query).hint_text("Type to jump"));
                     if ch.focus {
                         r.request_focus();
@@ -1759,13 +1790,27 @@ impl Editor {
                         ch.picked = (ch.picked + 1).min(names.len().saturating_sub(1))
                     }
                     ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        let mut section = None;
                         for (k, n) in names.iter().enumerate() {
+                            let g = crate::nicknames::group(n);
+                            if section != Some(g) {
+                                section = Some(g);
+                                ui.add_space(2.);
+                                ui.strong(g.title());
+                            }
                             let formula = parse_ctx(n, 0, 0)
                                 .expansion
                                 .or_else(|| parse(n).expansion)
                                 .map(|d| d.analyze().formula())
                                 .unwrap_or_default();
-                            let r = ui.selectable_label(k == ch.picked, format!("{n}    {formula}"));
+                            let mut r = ui.selectable_label(k == ch.picked, format!("{n}    {formula}"));
+                            if r.hovered() {
+                                let same: Vec<&str> =
+                                    crate::nicknames::aliases(n).into_iter().filter(|x| x != n).collect();
+                                if !same.is_empty() {
+                                    r = r.on_hover_text(format!("Same group: {}", same.join(", ")));
+                                }
+                            }
                             if k == ch.picked && (up || down || r.changed() || !ch.query.is_empty()) {
                                 r.scroll_to_me(Some(Align::Center))
                             }

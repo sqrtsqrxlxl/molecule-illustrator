@@ -131,6 +131,8 @@ pub struct Table {
     pub atom: Vec<(char, Action)>,
     pub bond: Vec<(char, Action)>,
     pub generic: Vec<(char, Action)>,
+    /// AA1 / DNA / RNA residue keys (R6-5, `crate::residue_keys`).
+    pub residues: crate::residue_keys::Tables,
 }
 impl Table {
     pub fn entries(&self, o: Object) -> &Vec<(char, Action)> {
@@ -175,6 +177,9 @@ impl Table {
             Ok(p) => {
                 for o in p.present {
                     *t.entries_mut(o) = p.table.entries(o).clone()
+                }
+                for (k, v) in p.table.residues.0 {
+                    t.residues.0.insert(k, v);
                 }
                 let note = (!p.warnings.is_empty()).then(|| {
                     format!(
@@ -333,6 +338,11 @@ pub fn parse_xml(text: &str) -> Result<ParsedXml, String> {
     };
     for obj in root.children().filter(|n| n.has_tag_name("Object")) {
         let ty = obj.attribute("type").unwrap_or("");
+        // Residue object types set one-letter residues (R6-5).
+        if let Some(p) = crate::residue_keys::Polymer::from_type(ty) {
+            out.table.residues.read(p, obj, &mut out.warnings);
+            continue;
+        }
         let Some(o) = Object::from_name(ty) else {
             if !ty.is_empty() {
                 out.warnings.push(format!("object type {ty} is not supported"))
@@ -674,6 +684,17 @@ impl Editor {
     /// had an entry. Keys without an entry do nothing.
     pub fn hotkey_char(&mut self, c: char) -> bool {
         let target = self.hot();
+        // Over a sequence residue, the AA1 / DNA / RNA keys come first (R6-5).
+        if let Some(Hot::Atom(i)) = target {
+            let t = &self.keys.table.residues;
+            let label = &self.doc.atoms[i].e;
+            if crate::residue_keys::handles(t, label, c) {
+                if let Some(label) = crate::residue_keys::key_label(t, label, c) {
+                    self.run_hotkey(target, Action::Label(label));
+                }
+                return true;
+            }
+        }
         let t = &self.keys.table;
         let dialog = |a: &&Action| matches!(a, Action::Dialog(_));
         let action = match target {

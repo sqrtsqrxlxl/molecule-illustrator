@@ -253,6 +253,17 @@ pub struct Figure {
     /// `crate::brackets`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<Box<crate::brackets::Semantic>>,
+    /// Picture data of a ChemDraw embedded object this rectangle stands in
+    /// for (R6-1, `crate::cdxml_compat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<Box<crate::cdxml_compat::Embedded>>,
+    /// A ChemDraw bio shape or plasmid map drawn in this figure's frame
+    /// (R6-5, `crate::bioshapes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<Box<crate::bioshapes::Bio>>,
+    /// Spectrum drawn in this rectangle (R6-6, `crate::spectrum`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<Box<crate::spectrum::Spectrum>>,
 }
 
 pub fn regular(n: usize) -> Vec<Vec2> {
@@ -313,20 +324,31 @@ pub fn fill_mesh(points: &[Pos2], color: Color32) -> Mesh {
     ys.sort_unstable_by(f32::total_cmp);
     ys.dedup();
     let mut mesh = Mesh::default();
+    // Sweep over the bands with the edges that cross each one (round-6
+    // review: testing every edge against every band was quadratic, and
+    // ChemDraw's filled outlines have thousands of points, every frame).
+    let mut all: Vec<(Pos2, Pos2)> = points
+        .windows(2)
+        .map(|w| if w[0].y < w[1].y { (w[0], w[1]) } else { (w[1], w[0]) })
+        .filter(|(a, b)| a.y < b.y && a.is_finite() && b.is_finite())
+        .collect();
+    all.sort_unstable_by(|p, q| p.0.y.total_cmp(&q.0.y));
+    let mut next = 0;
+    let mut active: Vec<(Pos2, Pos2)> = vec![];
     let mut edges = vec![];
     for pair in ys.windows(2) {
         let (top, bottom) = (pair[0], pair[1]);
+        while next < all.len() && all[next].0.y <= top {
+            active.push(all[next]);
+            next += 1
+        }
+        // Band edges are consecutive vertex heights, so an edge reaching
+        // below `top` reaches `bottom`.
+        active.retain(|(_, b)| b.y >= bottom);
         edges.clear();
-        for w in points.windows(2) {
-            let (a, b) = if w[0].y < w[1].y {
-                (w[0], w[1])
-            } else {
-                (w[1], w[0])
-            };
-            if a.y <= top && b.y >= bottom {
-                let x = |y| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y));
-                edges.push((x(top), x(bottom)));
-            }
+        for &(a, b) in &active {
+            let x = |y| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y));
+            edges.push((x(top), x(bottom)));
         }
         edges.sort_unstable_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
         for e in edges.chunks_exact(2) {
@@ -438,9 +460,14 @@ impl Figure {
             shadow: false,
             label: String::new(),
             semantic: None,
+            embedded: None,
+            bio: None,
+            spectrum: None,
         }
     }
     pub fn valid(&self) -> bool {
+        // Bio shapes may be very thin (a membrane arc of almost no width).
+        let min = if self.bio.is_some() { 0.05 } else { 1. };
         self.corners()
             .iter()
             .all(|p| p.is_finite() && p.abs().max_elem() < 1e6)
@@ -455,12 +482,14 @@ impl Figure {
             && (0.25..=16.).contains(&self.pen.width)
             && self.label.chars().count() <= 64
             && self.semantic.as_ref().is_none_or(|s| s.valid())
-            && self.x.length() >= 1.
+            && self.x.length() >= min
+            && self.spectrum.as_ref().is_none_or(|s| s.valid())
             && if self.kind.linear() {
                 self.y == Vec2::ZERO
             } else {
-                self.y.length() >= 1. && self.x.normalized().dot(self.y.normalized()).abs() < 0.01
+                self.y.length() >= min && self.x.normalized().dot(self.y.normalized()).abs() < 0.01
             }
+            && self.bio.as_ref().is_none_or(|b| b.valid())
     }
     pub fn corners(&self) -> [Vec2; 4] {
         let (c, x, y) = (self.center, self.x, self.y);
@@ -494,6 +523,9 @@ impl Figure {
         self.center = anchor + v;
     }
     pub fn paths(&self) -> Vec<Vec<Vec2>> {
+        if let Some(b) = &self.bio {
+            return crate::bioshapes::paths(self, b);
+        }
         let pt = |x: f32, y: f32| self.center + self.x * x + self.y * y;
         let curve = |n: usize, f: &dyn Fn(f32) -> Vec2| {
             (0..=n).map(|i| f(i as f32 / n as f32)).collect::<Vec<_>>()
@@ -665,6 +697,13 @@ impl Figure {
         }
     }
     pub fn touches(&self, p: Vec2) -> bool {
+        // A spectrum is picked anywhere inside its frame (R6-6).
+        if self.spectrum.is_some() {
+            let c = self.corners();
+            if inside(&[c[0], c[1], c[2], c[3], c[0]], p) {
+                return true;
+            }
+        }
         self.paths().iter().any(|line| {
             (self.pen.filled && self.kind.closed() && inside(line, p))
                 || line
@@ -677,6 +716,12 @@ impl Figure {
         self.kind.closed() || self.pen.closed && self.kind != Polygon
     }
     pub fn marks(&self) -> impl Iterator<Item = Mark> {
+        if let Some(b) = &self.bio {
+            return crate::bioshapes::marks(self, b).into_iter();
+        }
+        if let Some(s) = &self.spectrum {
+            return crate::spectrum::marks(self, s).into_iter();
+        }
         let mut pen = self.pen;
         let closed = self.is_closed();
         pen.filled &= closed;
@@ -748,6 +793,7 @@ impl Figure {
             out.push(Mark::Path(path, style))
         }
         out.extend(heads);
+        out.extend(crate::cdxml_compat::placeholder_marks(self));
         if self.kind.paired() && !self.label.is_empty() {
             let [r, g, b] = pen.rgb;
             let corner = self.corners()[2];
@@ -920,7 +966,9 @@ impl Editor {
         if let Some(front) = order {
             self.stack_figures(front)
         }
-        self.figure_extras(ui)
+        self.figure_extras(ui);
+        // The Spectrum bar for a selected spectrum (R6-6).
+        crate::spectrum::options_ui(self, ui)
     }
     pub fn stack_figures(&mut self, front: bool) {
         let mut d = self.doc.clone();

@@ -21,8 +21,18 @@
 //! character hash. [`parse`] turns an InChI back into a structure (Paste
 //! Special ▸ InChI).
 //!
-//! Not covered: isotopic and fixed-H layers, radicals, metal disconnection,
-//! and keto-enol (non-standard) tautomerism.
+//! - Isotopic layer: `/i` for labelled atoms and `/hD` / `/hT` counts for
+//!   isotopic hydrogen.
+//! - Metal disconnection: bonds from metals to non-metals are broken, with
+//!   the charges standard InChI assigns (see `disconnect_metals`).
+//! - A doublet radical is the atom with one hydrogen fewer; standard InChI
+//!   has no radical layer.
+//!
+//! Outside the validated scope, and reported by [`unvalidated`] in the
+//! status bar: singlet and triplet radicals, enhanced stereo groups and the
+//! other cases `inchi_checked` notes. Not produced: the non-standard
+//! fixed-H (`/f`) and reconnected-metal (`/r`) layers and keto-enol
+//! tautomerism, none of which belong to standard InChI.
 use crate::model::*;
 use std::collections::BTreeMap;
 

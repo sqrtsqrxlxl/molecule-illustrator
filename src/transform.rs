@@ -376,10 +376,14 @@ pub fn duplicate(d: &Doc, ids: &Selection, delta: V) -> (Doc, Selection) {
         copy.notes.push(out.notes.len());
         out.notes.push(d.notes[i].clone())
     }
+    let first_figure = out.figures.len();
     for &i in &ids.figures {
         copy.figures.push(out.figures.len());
         out.figures.push(d.figures[i].clone())
     }
+    // A duplicated spectrum links to the duplicated atoms, or keeps its
+    // links to atoms that were not copied (R6-6).
+    crate::spectrum::remap(&mut out.figures[first_figure..], |a| Some(index.get(a).copied().flatten().unwrap_or(a)));
     let first_arrow = out.arrows.len();
     for &i in &ids.arrows {
         copy.arrows.push(out.arrows.len());

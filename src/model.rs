@@ -209,6 +209,9 @@ pub struct Doc {
     /// File ▸ Document Properties: typed name/value pairs (R5-5, `crate::docprops`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<crate::docprops::DocProperty>,
+    /// Reaction steps read from a ChemDraw scheme (R6-1, `crate::cdxml_compat`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<crate::cdxml_compat::SchemeStep>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -288,6 +291,8 @@ impl Doc {
             self.atoms.remove(i);
             crate::aromatic::forget_atom(self, i);
             crate::colors::forget_atom(self, i);
+            crate::cdxml_compat::atom_removed(self, i);
+            crate::spectrum::atom_removed(self, i);
             crate::symbols::atom_removed(self, i);
             crate::attach::atom_removed(self, i);
             for k in (0..self.bonds.len()).rev() {

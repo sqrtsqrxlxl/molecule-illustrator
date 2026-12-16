@@ -7,6 +7,7 @@
 use crate::{editor::Editor, model::*};
 use eframe::egui::*;
 mod estimates;
+mod henry;
 mod pka;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -792,7 +793,7 @@ impl Mol {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ChemProps {
     pub formula: String,
     pub mw: f64,
@@ -820,9 +821,50 @@ pub struct ChemProps {
     /// Estimated pKa of the most acidic and the most basic site (R5-6).
     pub pka_acid: Option<pka::Site>,
     pub pka_base: Option<pka::Site>,
+    /// Joback critical constants, or why there are none (R6-4).
+    pub critical: Result<estimates::Critical, String>,
+    /// Henry's law constant by bond contributions, or why there is none (R6-4).
+    pub henry: Result<henry::Henry, String>,
 }
 fn pka_text(s: &Option<pka::Site>) -> String {
     s.as_ref().map_or("none found (no group in the estimate table)".into(), pka::Site::text)
+}
+impl Default for ChemProps {
+    fn default() -> Self {
+        ChemProps {
+            formula: String::new(),
+            mw: 0.,
+            exact: None,
+            logp: 0.,
+            mr: 0.,
+            tpsa: 0.,
+            tpsa_sp: 0.,
+            hbd: 0,
+            hba: 0,
+            rotatable: 0,
+            heavy: 0,
+            rings: 0,
+            aromatic_rings: 0,
+            fsp3: None,
+            violations: 0,
+            untyped: vec![],
+            bp: None,
+            mp: None,
+            joback_note: String::new(),
+            logs: 0.,
+            pka_acid: None,
+            pka_base: None,
+            critical: Err("not computed".into()),
+            henry: Err("not computed".into()),
+        }
+    }
+}
+/// A computed value, or "not available (reason)".
+fn or_reason<T>(r: &Result<T, String>, f: impl Fn(&T) -> String) -> String {
+    match r {
+        Ok(v) => f(v),
+        Err(e) => format!("not available ({e})"),
+    }
 }
 fn kelvin(t: Option<f64>, note: &str) -> String {
     match t {
@@ -860,8 +902,22 @@ impl ChemProps {
             ("LogS (ESOL)", format!("{:.2} (S in mol/L)", self.logs)),
             ("pKa, most acidic site", pka_text(&self.pka_acid)),
             ("pKa, most basic site (conjugate acid)", pka_text(&self.pka_base)),
-            ("Henry's law constant", "not available".into()),
-            ("Critical temperature, pressure, volume", "not available".into()),
+            (
+                "Critical temperature (Joback)",
+                or_reason(&self.critical, |c| kelvin(Some(c.tc), "")),
+            ),
+            (
+                "Critical pressure (Joback)",
+                or_reason(&self.critical, |c| format!("{:.2} bar", c.pc)),
+            ),
+            (
+                "Critical volume (Joback)",
+                or_reason(&self.critical, |c| format!("{:.1} cm³/mol", c.vc)),
+            ),
+            (
+                "Henry's law constant (bond contributions)",
+                or_reason(&self.henry, henry::Henry::text),
+            ),
         ];
         if !self.untyped.is_empty() {
             v.push(("No Crippen type", self.untyped.join(", ")))
@@ -965,6 +1021,8 @@ pub fn chem_props(doc: &Doc) -> Result<ChemProps, String> {
     }
     p.logs = estimates::esol(p.logp, p.mw, p.rotatable, &m);
     (p.pka_acid, p.pka_base) = pka::estimate(&m);
+    p.critical = estimates::critical(&m);
+    p.henry = henry::estimate(&m);
     p.violations = usize::from(p.mw > 500.)
         + usize::from(p.logp > 5.)
         + usize::from(p.hbd > 5)
@@ -1097,7 +1155,9 @@ impl Editor {
                         ui.small(
                             "cLogP and MR: Wildman–Crippen atom contributions. tPSA: Ertl \
                              fragments. Donors count N–H and O–H; acceptors count N and O \
-                             (Lipinski). Rule of 5 uses MW, cLogP, donors and acceptors.",
+                             (Lipinski). Rule of 5 uses MW, cLogP, donors and acceptors. \
+                             Boiling, melting and critical points: Joback groups. Henry's \
+                             law constant: bond-contribution estimate at 25 °C.",
                         );
                     }
                 }

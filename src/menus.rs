@@ -335,6 +335,7 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
     crate::annotate::menu_extras(e, menu, &mut v);
     crate::perspective::menu_extras(menu, &mut v);
     crate::migrate::menu_extras(e, menu, &mut v);
+    crate::splitter::menu_extras(menu, &mut v);
     v
 }
 fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {

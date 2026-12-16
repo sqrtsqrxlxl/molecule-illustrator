@@ -58,6 +58,7 @@ mod ringsys;
 mod layout;
 mod mapping;
 mod model;
+mod name_style;
 mod names;
 mod names_ui;
 mod nicknames;
@@ -120,12 +121,28 @@ mod toolhelp;
 mod savefmt;
 mod atombar;
 mod migrate;
+mod cdxml_compat;
 mod docprops;
 mod welcome;
+mod nickname_import;
+mod bioshapes;
+mod plasmid;
+mod residue_keys;
+#[cfg(test)]
+mod tests_r6_5;
+// Spectra, the second view and CIF import (R6-6).
+mod jcamp;
+mod spectrum;
+mod splitter;
+mod cif;
+#[cfg(test)]
+mod tests_r6_2;
 #[cfg(test)]
 mod tests_r5_1;
 #[cfg(test)]
 mod tests_r5_5;
+#[cfg(test)]
+mod tests_r6_1;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::ELEMENTS;
@@ -188,6 +205,13 @@ impl Editor {
             .to_string_lossy()
             .to_lowercase();
         let d = shell::read_doc(&path)?;
+        let unread = savefmt::unread_in(&path);
+        // R6-6: what a spectrum or crystal structure file gave.
+        let imported = match ext.as_str() {
+            "jdx" | "dx" | "jcamp" => spectrum::summary(&d),
+            "cif" => Some(format!("Imported crystal structure • {} atoms in perspective (Alt+D)", d.atoms.len())),
+            _ => None,
+        };
         *self = Self {
             saved: d.clone(),
             doc: d,
@@ -197,13 +221,19 @@ impl Editor {
             // Objects Bondpaper drops on reading make Save ask before
             // writing over the file (R5-1 review).
             save_flow: savefmt::SaveFlow {
-                unread: savefmt::unread_in(&path),
+                unread: unread.clone(),
                 ..Default::default()
             },
             status: if ext == "sdf" {
                 "2D only • SDF metadata omitted".into()
             } else if ext == "bond" {
                 "Opened project".into()
+            } else if matches!(ext.as_str(), "cdxml" | "cdx") {
+                // R6-1: what ChemDraw content was left out.
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                cdxml_compat::open_status(&name, unread.as_deref())
+            } else if let Some(s) = imported {
+                s
             } else {
                 "Imported geometry • Check labels and valences".into()
             },
@@ -461,7 +491,7 @@ impl Editor {
         self.template_strips_ui(ctx);
         CentralPanel::default()
             .frame(Frame::NONE)
-            .show(ctx, |ui| self.canvas(ui));
+            .show(ctx, |ui| splitter::show(self, ui));
         self.library_ui(ctx);
         self.chain_dialog_ui(ctx);
         crate::gestures::scale_prompt_ui(self, ctx);
@@ -549,4 +579,12 @@ mod tests_r5_2;
 #[cfg(test)]
 mod tests_r5_6;
 #[cfg(test)]
+mod tests_r6_4;
+#[cfg(test)]
 mod tests_r5_review;
+#[cfg(test)]
+mod tests_r6_3;
+#[cfg(test)]
+mod tests_r6_6;
+#[cfg(test)]
+mod tests_r6_review;
