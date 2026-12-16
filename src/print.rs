@@ -146,15 +146,7 @@ pub fn expand(code: &str, file: &str, page: usize, when: (u16, u16, u16, u16, u1
 }
 
 fn paper(s: &DrawingStyle) -> Vec2 {
-    let p = match s.paper {
-        Paper::Letter => vec2(612., 792.),
-        _ => vec2(595.28, 841.89),
-    };
-    if s.landscape {
-        vec2(p.y, p.x)
-    } else {
-        p
-    }
+    crate::pagesize::page_size(s)
 }
 
 /// Placement of the drawing over the page grid: page size, printable area of
@@ -204,9 +196,11 @@ pub fn layout_at(d: &Doc, zoom: Option<f32>) -> Layout {
         Vec2::splat(120.)
     };
     let rules = d.print.page_def.params();
+    // Page Setup ▸ Scaling multiplies the document scale (R4-4).
+    let nominal = s.scale * s.page_scale;
     let mut k = match zoom {
-        Some(z) => s.scale * z,
-        None => (total.x / size.x).min(total.y / size.y).min(s.scale),
+        Some(z) => nominal * z,
+        None => (total.x / size.x).min(total.y / size.y).min(nominal),
     };
     if let Some(w) = rules.max_width {
         k = k.min(w / size.x)
@@ -450,12 +444,17 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
         .unwrap_or_else(|| Draft(d.style, d.print.clone()));
     let Draft(style, setup) = &mut draft;
     ui.heading("Page Setup");
-    ui.horizontal(|ui| {
-        ui.label("Paper");
-        ui.selectable_value(&mut style.paper, Paper::A4, "A4");
-        ui.selectable_value(&mut style.paper, Paper::Letter, "Letter");
-        ui.selectable_value(&mut style.paper, Paper::Drawing, "Fit drawing");
+    // Paper bins of the default printer, queried once per dialog.
+    let bins_id = egui::Id::new("page_setup_bins");
+    let bins = ui.ctx().data(|m| m.get_temp::<Vec<crate::pagesize::Bin>>(bins_id)).unwrap_or_else(|| {
+        let b = crate::printing::printers()
+            .first()
+            .map(|p| crate::pagesize::bins(p))
+            .unwrap_or_default();
+        ui.ctx().data_mut(|m| m.insert_temp(bins_id, b.clone()));
+        b
     });
+    crate::pagesize::setup_rows(ui, style, &bins);
     ui.add_enabled_ui(style.paper != Paper::Drawing, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut style.landscape, false, "Portrait");
@@ -529,6 +528,7 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
 /// The document with the Page Setup draft applied (None when unchanged);
 /// clears the draft. Call on OK.
 pub fn page_setup_apply(ctx: &egui::Context, d: &Doc) -> Option<Doc> {
+    ctx.data_mut(|m| m.remove_temp::<Vec<crate::pagesize::Bin>>(egui::Id::new("page_setup_bins")));
     let draft = ctx.data_mut(|m| m.remove_temp::<Draft>(egui::Id::new("page_setup_draft")))?;
     let mut setup = draft.1;
     setup.header.retain(|c| !c.is_control());
@@ -549,6 +549,7 @@ pub fn page_setup_apply(ctx: &egui::Context, d: &Doc) -> Option<Doc> {
 /// Discards the Page Setup draft (Cancel).
 pub fn page_setup_cancel(ctx: &egui::Context) {
     ctx.data_mut(|m| m.remove_temp::<Draft>(egui::Id::new("page_setup_draft")));
+    ctx.data_mut(|m| m.remove_temp::<Vec<crate::pagesize::Bin>>(egui::Id::new("page_setup_bins")));
 }
 
 #[cfg(test)]

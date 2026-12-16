@@ -1,6 +1,6 @@
 //! Tool palette with flyouts (WP-D).
 //!
-//! Twenty primary buttons, each standing for a group of related tools. A
+//! Twenty-two primary buttons, each standing for a group of related tools. A
 //! button shows the group's last-used variant (persisted in `prefs.json`).
 //! Press and hold a button for 300 ms, or click its corner triangle, to open
 //! the group's flyout; a flyout can be torn off into a floating window.
@@ -71,7 +71,11 @@ pub fn groups() -> Vec<Group> {
         g(
             "multiple",
             "Multiple bonds",
-            tools(&[Draw(2), Draw(3), Draw(10), Draw(11), Draw(12), Draw(13), Draw(14), Draw(18)]),
+            // Query bonds Any, S/D, S/A, D/A (R4-5).
+            tools(&[
+                Draw(2), Draw(3), Draw(10), Draw(11), Draw(12), Draw(13), Draw(14), Draw(18),
+                Draw(32), Draw(36), Draw(40), Draw(44),
+            ]),
         ),
         g("dashed", "Dashed bonds", tools(&[Draw(6), Draw(17)])),
         g("wedge", "Wedged bonds", tools(&[Draw(4), Draw(5), Draw(15), Draw(16)])),
@@ -105,11 +109,31 @@ pub fn groups() -> Vec<Group> {
         g(
             "orbital",
             "Orbitals",
-            shapes(&[F::POrbital, F::DOrbital, F::Hybrid, F::SOrbital, F::Sigma, F::SpLobe, F::Dz2]),
+            shapes(&[
+                F::POrbital,
+                F::DOrbital,
+                F::Dxy,
+                F::Hybrid,
+                F::Hybrid2,
+                F::SOrbital,
+                F::Sigma,
+                F::SpLobe,
+                F::Dz2,
+                F::Dz2Ring,
+            ]),
         ),
         g("drawing", "Drawing elements", drawing),
         g("template", "Templates", vec![Choice::Library]),
-        g("tlc", "TLC plate and reaction map", tools(&[Tlc, AtomMap])),
+        // Mass Fragmentation, Synthesis and Retrosynthesis cuts (R4-2).
+        g("fragment", "Fragmentation", tools(&[MassFrag, SynthCut(false), SynthCut(true)])),
+        // Query Tools flyout (R4-5).
+        g("query", "Query tools", {
+            let mut v: Vec<Choice> =
+                crate::enhanced::QueryTool::ALL.iter().map(|&t| Choice::Tool(Query(t))).collect();
+            v.push(Choice::Tool(AtomMap));
+            v
+        }),
+        g("tlc", "Chromatography, reaction map and table", tools(&[Tlc, Gel, AtomMap, Table])),
     ]
 }
 /// Index of the variant a group button shows.
@@ -335,6 +359,56 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
             p.circle_filled(a, 2.6, color);
             p.circle_stroke(b, 4.5, Stroke::new(1.3, color));
             p.circle_filled(b, 2.2, color);
+        }
+        MassFrag | SynthCut(_) => {
+            // A bond with a cut line across it; the reaction cuts add an
+            // arrow (open for retrosynthesis).
+            p.line_segment([o + vec2(-12., 5.), o + vec2(0., -5.)], Stroke::new(1.5, color));
+            p.line_segment([o + vec2(0., -5.), o + vec2(6., 2.)], Stroke::new(1.5, color));
+            p.extend(Shape::dashed_line(
+                &[o + vec2(-9., -10.), o + vec2(-2., 9.)],
+                Stroke::new(1.2, color),
+                2.5,
+                1.5,
+            ));
+            match t {
+                SynthCut(false) => p.arrow(o + vec2(5., 8.), vec2(9., 0.), Stroke::new(1.2, color)),
+                SynthCut(true) => {
+                    for y in [6.5, 9.5] {
+                        p.line_segment([o + vec2(5., y), o + vec2(13., y)], Stroke::new(1., color));
+                    }
+                    p.line_segment([o + vec2(11., 5.), o + vec2(14., 8.)], Stroke::new(1., color));
+                    p.line_segment([o + vec2(11., 11.), o + vec2(14., 8.)], Stroke::new(1., color));
+                }
+                _ => {
+                    p.text(o + vec2(10., 8.), Align2::CENTER_CENTER, "m/z", FontId::proportional(7.), color);
+                }
+            }
+        }
+        Query(q) => crate::query_ext::paint_icon(p, o, q, color),
+        Table => {
+            // A 3 × 3 grid.
+            let r = Rect::from_center_size(o, vec2(22., 18.));
+            p.rect_stroke(r, 0., Stroke::new(1.2, color), StrokeKind::Inside);
+            for k in [1., 2.] {
+                let x = r.left() + r.width() * k / 3.;
+                let y = r.top() + r.height() * k / 3.;
+                p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(0.8, color));
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(0.8, color));
+            }
+        }
+        Gel => {
+            let r = Rect::from_center_size(o, vec2(22., 20.));
+            p.rect_stroke(r, 1., Stroke::new(1.2, color), StrokeKind::Inside);
+            for x in [-6., 0., 6.] {
+                p.rect_filled(Rect::from_center_size(o + vec2(x, -7.), vec2(4., 2.)), 0., color);
+            }
+            for (x, y) in [(-6., -2.), (-6., 2.), (-6., 6.), (0., 1.), (6., -1.), (6., 5.)] {
+                p.line_segment(
+                    [o + vec2(x - 2., y), o + vec2(x + 2., y)],
+                    Stroke::new(1.4, color),
+                );
+            }
         }
         Tlc => {
             let r = Rect::from_center_size(o, vec2(22., 20.));
@@ -614,9 +688,11 @@ mod tests {
         groups().iter().position(|g| g.id == id).unwrap()
     }
     #[test]
-    fn at_most_twenty_buttons_reach_every_tool() {
+    fn the_palette_reaches_every_tool() {
         let gs = groups();
-        assert!(gs.len() <= 20, "{} primary buttons", gs.len());
+        // The reference program's main toolbar has more than twenty primary
+        // buttons once the Query Tools flyout exists (R4-5).
+        assert!(gs.len() <= 24, "{} primary buttons", gs.len());
         let mut ids: Vec<&str> = gs.iter().map(|g| g.id).collect();
         ids.sort();
         ids.dedup();
@@ -626,7 +702,7 @@ mod tests {
         for k in 1..=18u8 {
             assert!(reach(Draw(k)), "bond {k}");
         }
-        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Pen(false), Pen(true), AtomMap] {
+        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Gel, Pen(false), Pen(true), AtomMap, Table] {
             assert!(reach(t), "{}", t.name());
         }
         for n in 3..=8 {

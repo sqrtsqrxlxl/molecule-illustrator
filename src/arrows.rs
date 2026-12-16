@@ -78,7 +78,12 @@ impl Kind {
         matches!(self, Equilibrium | Unbalanced)
     }
     pub fn reaction(self) -> bool {
-        matches!(self, Forward | Equilibrium | Dashed | Bold | Unbalanced)
+        matches!(self, Forward | Equilibrium | Dashed | Bold | Unbalanced | Retro)
+    }
+    /// A retrosynthetic arrow points from the product to its precursors
+    /// (R4-2): the reactants are at its head.
+    pub fn retro(self) -> bool {
+        self == Retro
     }
 }
 /// Arrowhead size from the catalog (Large is the original geometry).

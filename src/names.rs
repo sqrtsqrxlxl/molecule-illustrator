@@ -74,6 +74,9 @@ pub fn all() -> &'static [(&'static str, &'static str)] {
 }
 /// Returns a SMILES string for a known common name, ignoring case and spacing.
 pub fn lookup(name: &str) -> Option<&'static str> {
+    if let Some(s) = user_lookup(name) {
+        return Some(intern(s));
+    }
     let key = name.trim().to_lowercase();
     let norm = |s: &str| s.replace(['-', ' '], "");
     NAMES
@@ -302,9 +305,137 @@ pub fn name_of(d: &Doc) -> Option<String> {
         return None;
     }
     let g = graph(d);
-    library()
-        .iter()
-        .find(|(_, h)| isomorphic(&g, h))
-        .map(|(n, _)| n.to_string())
+    user_name(&g)
+        .or_else(|| library().iter().find(|(_, h)| isomorphic(&g, h)).map(|(n, _)| n.to_string()))
         .or_else(|| crate::iupac::name(d))
+}
+
+// ---------------------------------------------------------------- user dictionary (R4-1)
+
+/// User dictionary entries (name → SMILES) from
+/// `%APPDATA%\Bondpaper\dictionary.json`, searched before the built-in
+/// names and the systematic-name parser.
+struct UserDict {
+    path: Option<std::path::PathBuf>,
+    entries: std::collections::BTreeMap<String, String>,
+    graphs: Vec<(String, Graph)>,
+}
+fn dict_path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = TEST_DICT.with(|t| t.borrow().clone()) {
+        return Some(p);
+    }
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("Bondpaper").join("dictionary.json"))
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_DICT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+/// Points the user dictionary of this test thread at `path`.
+#[cfg(test)]
+pub fn use_test_dictionary(path: std::path::PathBuf) {
+    TEST_DICT.with(|t| *t.borrow_mut() = Some(path))
+}
+fn with_dict<T>(f: impl FnOnce(&mut UserDict) -> T) -> T {
+    use std::sync::{Mutex, OnceLock};
+    static DICT: OnceLock<Mutex<UserDict>> = OnceLock::new();
+    let mut g = DICT
+        .get_or_init(|| {
+            Mutex::new(UserDict {
+                path: None,
+                entries: Default::default(),
+                graphs: vec![],
+            })
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let path = dict_path();
+    if g.path != path || g.path.is_none() && g.entries.is_empty() && g.graphs.is_empty() {
+        let entries: std::collections::BTreeMap<String, String> = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        g.graphs = graphs_of(&entries);
+        g.entries = entries;
+        g.path = path;
+    }
+    f(&mut g)
+}
+fn graphs_of(entries: &std::collections::BTreeMap<String, String>) -> Vec<(String, Graph)> {
+    entries
+        .iter()
+        .filter_map(|(n, s)| Doc::from_smiles(s).ok().map(|d| (n.clone(), graph(&d))))
+        .collect()
+}
+/// SMILES stored in the user dictionary for `name` (case and spacing ignored).
+pub fn user_lookup(name: &str) -> Option<String> {
+    let key = name.trim().to_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    with_dict(|d| {
+        d.entries
+            .iter()
+            .find(|(n, _)| n.to_lowercase() == key)
+            .map(|(_, s)| s.clone())
+    })
+}
+fn user_name(g: &Graph) -> Option<String> {
+    with_dict(|d| d.graphs.iter().find(|(_, h)| isomorphic(g, h)).map(|(n, _)| n.clone()))
+}
+/// Names in the user dictionary, for suggestions.
+pub fn user_names() -> Vec<String> {
+    with_dict(|d| d.entries.keys().cloned().collect())
+}
+/// Structure ▸ Add Structure to Dictionary…: stores `name` → SMILES of `d`
+/// (replacing an entry with the same name) and saves the file.
+pub fn add_to_dictionary(name: &str, d: &Doc) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name".into());
+    }
+    if d.atoms.is_empty() {
+        return Err("Draw or select a structure first".into());
+    }
+    let smiles = d.smiles()?;
+    with_dict(|dict| {
+        let path = dict.path.clone().ok_or("No settings folder")?;
+        let mut entries = dict.entries.clone();
+        entries.retain(|n, _| n.to_lowercase() != name.to_lowercase());
+        entries.insert(name.to_string(), smiles);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        dict.graphs = graphs_of(&entries);
+        dict.entries = entries;
+        Ok(())
+    })
+}
+/// Structure for a typed name: user dictionary, built-in names, systematic
+/// names (with stereodescriptors), then SMILES.
+pub fn resolve(text: &str) -> Result<Doc, String> {
+    let t = text.trim();
+    if let Some(s) = user_lookup(t) {
+        return Doc::from_smiles(&s);
+    }
+    let key = t.to_lowercase();
+    let norm = |s: &str| s.replace(['-', ' '], "");
+    if let Some((_, s)) = NAMES
+        .iter()
+        .find(|(n, _)| *n == key)
+        .or_else(|| NAMES.iter().find(|(n, _)| norm(n) == norm(&key)))
+    {
+        return Doc::from_smiles(s);
+    }
+    if let Some(d) = crate::iupac::parse_doc(t) {
+        return Ok(d);
+    }
+    Doc::from_smiles(t).map_err(|_| format!("\"{t}\" is not a known name, a supported systematic name or SMILES"))
 }

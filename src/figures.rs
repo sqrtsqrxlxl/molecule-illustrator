@@ -42,6 +42,12 @@ pub enum FigureKind {
     // WP-C addition (add-only): a Bézier curve drawn with the Pen tool. Its
     // control points are `vertices` (see `crate::curves`). Not in `ALL`.
     Curve,
+    // R4-4 orbital variants (add-only): a second sp3 lobe (one slim lobe, no
+    // back lobe), dxy (lobes between the axes) and a second dz² (the
+    // collar drawn as a ring).
+    Hybrid2,
+    Dxy,
+    Dz2Ring,
 }
 use FigureKind::*;
 /// Fill style of a filled shape (Curves > Filled / Shaded / Faded).
@@ -70,7 +76,7 @@ pub fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [0, 1, 2].map(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t).round() as u8)
 }
 impl FigureKind {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 29] = [
         Line,
         Rectangle,
         Rounded,
@@ -97,6 +103,9 @@ impl FigureKind {
         Sigma,
         SpLobe,
         Dz2,
+        Hybrid2,
+        Dxy,
+        Dz2Ring,
     ];
     pub fn closed(self) -> bool {
         matches!(self, Rectangle | Rounded | Ellipse | Polygon) || self.orbital()
@@ -104,7 +113,16 @@ impl FigureKind {
     pub fn orbital(self) -> bool {
         matches!(
             self,
-            POrbital | DOrbital | Hybrid | SOrbital | Sigma | SpLobe | Dz2
+            POrbital
+                | DOrbital
+                | Hybrid
+                | SOrbital
+                | Sigma
+                | SpLobe
+                | Dz2
+                | Hybrid2
+                | Dxy
+                | Dz2Ring
         )
     }
     /// Defined by two end points (no height).
@@ -157,6 +175,9 @@ impl FigureKind {
             SpLobe => "sp lobe",
             Dz2 => "dz² orbital",
             Curve => "Curve",
+            Hybrid2 => "sp3 lobe (single)",
+            Dxy => "dxy orbital",
+            Dz2Ring => "dz² orbital (ring)",
         }
     }
 }
@@ -523,6 +544,39 @@ impl Figure {
                 let a = TAU * t;
                 pt(a.cos(), 0.6 * a.sin() * (0.7 + 0.3 * (2. * a).cos()))
             })],
+            Hybrid2 => vec![curve(64, &|t| {
+                // A slimmer, longer lobe than the sp lobe.
+                let axial = (1. - (t * TAU).cos()) * 0.5;
+                let lateral = (t * TAU).sin() * axial.powf(0.7) * 0.42;
+                pt(axial, lateral)
+            })],
+            Dxy => (0..4)
+                .map(|i| {
+                    curve(64, &|t| {
+                        let angle = TAU * (i as f32 + 0.5) / 4.;
+                        let axial = (1. - (t * TAU).cos()) * 0.5;
+                        let lateral = (t * TAU).sin() * axial.sqrt() * 0.39 * 1.299038;
+                        let v = emath::Rot2::from_angle(angle) * vec2(axial, lateral);
+                        pt(v.x, v.y)
+                    })
+                })
+                .collect(),
+            Dz2Ring => {
+                let lobe = |angle: f32| {
+                    curve(64, &|t| {
+                        let axial = (1. - (t * TAU).cos()) * 0.5;
+                        let lateral = (t * TAU).sin() * axial.sqrt() * 1.1;
+                        let v = emath::Rot2::from_angle(angle) * vec2(axial, lateral);
+                        pt(v.x, v.y)
+                    })
+                };
+                vec![
+                    lobe(0.),
+                    lobe(PI),
+                    curve(64, &|t| pt(0.3 * (TAU * t).sin(), 0.78 * (TAU * t).cos())),
+                    curve(48, &|t| pt(0.12 * (TAU * t).sin(), 0.42 * (TAU * t).cos())),
+                ]
+            }
             SpLobe | Dz2 => {
                 let lobe = |angle: f32| {
                     curve(64, &|t| {

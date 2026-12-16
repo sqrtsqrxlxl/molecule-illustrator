@@ -129,6 +129,10 @@ fn user() -> &'static RwLock<BTreeMap<String, &'static str>> {
 
 /// `%LOCALAPPDATA%\Bondpaper\nicknames.json` (or the platform equivalent).
 pub fn user_file() -> PathBuf {
+    // Preferences ▸ Directories ▸ items folder (R4-3).
+    if let Some(dir) = crate::prefs::items_dir() {
+        return dir.join("nicknames.json");
+    }
     std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_DATA_HOME"))
         .map(PathBuf::from)

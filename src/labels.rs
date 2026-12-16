@@ -1359,7 +1359,8 @@ pub fn clip_nb(doc: &Doc, i: usize, d: V, nb: &[(usize, usize)]) -> f32 {
     let a = &doc.atoms[i];
     // Document Settings ▸ Margin Width widens (or narrows) the clearance
     // along the bond (WP-G).
-    let extra = doc.style.margin_width - crate::style::MARGIN_WIDTH;
+    // Object Settings may override it per atom (R4-3).
+    let extra = crate::objsettings::atom_style(doc, i).margin_width - crate::style::MARGIN_WIDTH;
     if !custom(&a.e) && !crate::textfmt::plain(a) || crate::query::relabeled(a) {
         return (doc.style.label * crate::query::trim(a) + extra).max(0.);
     }

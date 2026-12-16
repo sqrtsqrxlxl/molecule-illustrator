@@ -73,7 +73,7 @@ pub fn job_pages(
     let (pages, size) = if doc.style.paper == Paper::Drawing {
         // Fit drawing: one page the size of the drawing.
         let svg = doc.svg(colored);
-        let k = doc.style.scale * o.zoom().unwrap_or(1.);
+        let k = doc.style.scale * doc.style.page_scale * o.zoom().unwrap_or(1.);
         let tree = crate::style::parse_svg(&svg)?;
         let size = vec2(tree.size().width(), tree.size().height()) * k;
         let (w, h) = (size.x, size.y);
@@ -147,9 +147,17 @@ pub fn render_page(svg: &str, dpi: f32) -> Result<resvg::tiny_skia::Pixmap> {
     Ok(px)
 }
 
-/// Sends the job to `printer` (`copies` collated copies).
-pub fn send(pages: &[String], size: Vec2, printer: &str, copies: u16, title: &str) -> Result<()> {
-    sys::send(pages, size, printer, copies.max(1), title, None)
+/// Sends the job to `printer` (`copies` collated copies), asking the driver
+/// for the paper size, orientation and bin in `media` (Page Setup).
+pub fn send(
+    pages: &[String],
+    size: Vec2,
+    printer: &str,
+    copies: u16,
+    title: &str,
+    media: Option<crate::pagesize::Media>,
+) -> Result<()> {
+    sys::send(pages, size, printer, copies.max(1), title, None, media)
 }
 
 #[cfg(windows)]
@@ -215,6 +223,62 @@ mod sys {
         (ok != 0).then(|| unsafe { from_wide(buf.as_ptr()) })
     }
 
+    /// The printer's DEVMODE (driver part included) with `m` applied, as
+    /// 8-byte aligned storage; `None` when the driver refuses.
+    fn devmode(name: &[u16], m: crate::pagesize::Media) -> Option<Vec<u64>> {
+        use windows_sys::Win32::Foundation::HANDLE;
+        let mut h: HANDLE = std::ptr::null_mut();
+        // SAFETY: `name` is NUL-terminated; `h` receives the handle.
+        if unsafe { OpenPrinterW(name.as_ptr(), &mut h, std::ptr::null()) } == 0 {
+            return None;
+        }
+        let null = std::ptr::null_mut();
+        // SAFETY: size query (fMode 0) on an open printer.
+        let size = unsafe { DocumentPropertiesW(null, h, name.as_ptr(), null.cast(), std::ptr::null(), 0) };
+        let result = (|| {
+            if size < std::mem::size_of::<DEVMODEW>() as i32 {
+                return None;
+            }
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            let dm = buf.as_mut_ptr().cast::<DEVMODEW>();
+            // SAFETY: `buf` holds `size` bytes for the driver's DEVMODE.
+            if unsafe { DocumentPropertiesW(null, h, name.as_ptr(), dm, std::ptr::null(), DM_OUT_BUFFER) } < 0 {
+                return None;
+            }
+            // SAFETY: `dm` points at the DEVMODE just written.
+            unsafe {
+                let d = &mut *dm;
+                let f = &mut d.Anonymous1.Anonymous1;
+                f.dmOrientation = if m.landscape { DMORIENT_LANDSCAPE as i16 } else { DMORIENT_PORTRAIT as i16 };
+                d.dmFields |= DM_ORIENTATION;
+                if m.paper != 0 {
+                    f.dmPaperSize = m.paper;
+                    d.dmFields |= DM_PAPERSIZE;
+                    d.dmFields &= !(DM_PAPERLENGTH | DM_PAPERWIDTH);
+                } else {
+                    f.dmPaperSize = 0;
+                    f.dmPaperWidth = m.size_mm10.0;
+                    f.dmPaperLength = m.size_mm10.1;
+                    d.dmFields |= DM_PAPERLENGTH | DM_PAPERWIDTH;
+                    d.dmFields &= !DM_PAPERSIZE;
+                }
+                if m.source != 0 {
+                    f.dmDefaultSource = m.source as i16;
+                    d.dmFields |= DM_DEFAULTSOURCE;
+                }
+            }
+            // Let the driver validate and merge the changes.
+            // SAFETY: in and out buffers are the same complete DEVMODE.
+            let ok = unsafe {
+                DocumentPropertiesW(null, h, name.as_ptr(), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER)
+            };
+            (ok >= 0).then_some(buf)
+        })();
+        // SAFETY: opened above.
+        unsafe { ClosePrinter(h) };
+        result
+    }
+
     /// `output`: spool to this file instead of the printer port.
     pub fn send(
         pages: &[String],
@@ -223,11 +287,19 @@ mod sys {
         copies: u16,
         title: &str,
         output: Option<&std::path::Path>,
+        media: Option<crate::pagesize::Media>,
     ) -> Result<()> {
         let name = wide(printer);
         let driver = wide("WINSPOOL");
-        // SAFETY: valid NUL-terminated strings; a null DEVMODE uses the defaults.
-        let dc = unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), std::ptr::null(), std::ptr::null()) };
+        // The driver's DEVMODE with the Page Setup paper, orientation and
+        // bin merged in; a null DEVMODE uses the printer defaults.
+        let mode = media.and_then(|m| devmode(&name, m));
+        let mode_ptr = mode
+            .as_ref()
+            .map_or(std::ptr::null(), |b| b.as_ptr().cast::<DEVMODEW>());
+        // SAFETY: valid NUL-terminated strings; `mode` (when set) is a
+        // complete driver DEVMODE that outlives the call.
+        let dc = unsafe { CreateDCW(driver.as_ptr(), name.as_ptr(), std::ptr::null(), mode_ptr) };
         if dc.is_null() {
             return Err(format!("Cannot open printer {printer}"));
         }
@@ -334,6 +406,7 @@ mod sys {
         copies: u16,
         title: &str,
         output: Option<&std::path::Path>,
+        media: Option<crate::pagesize::Media>,
     ) -> Result<()> {
         let pdf = job_pdf(pages, size, 1, false)?;
         let p = std::env::temp_dir().join(format!("bondpaper-print-{}.pdf", std::process::id()));
@@ -342,7 +415,15 @@ mod sys {
         if !printer.is_empty() {
             c.args(["-d", printer]);
         }
-        c.args(["-n", &copies.to_string(), "-t", title]).arg(&p);
+        c.args(["-n", &copies.to_string(), "-t", title]);
+        if let Some(m) = media {
+            // CUPS takes the sheet as a custom portrait size in points (it
+            // turns landscape PDF pages itself); bins are driver-specific
+            // and left to the queue default.
+            let (w, h) = (m.size_mm10.0 as f32 / 254. * 72., m.size_mm10.1 as f32 / 254. * 72.);
+            c.args(["-o", &format!("media=Custom.{w:.0}x{h:.0}")]);
+        }
+        c.arg(&p);
         if let Some(o) = output {
             std::fs::copy(&p, o).map_err(|e| e.to_string())?;
             return Ok(());
@@ -463,7 +544,8 @@ pub fn dialog_apply(e: &mut crate::editor::Editor, ctx: &egui::Context) -> Resul
     if o.printer.is_empty() {
         return Err("No printer is installed".into());
     }
-    send(&pages, size, &o.printer, o.copies, &file)?;
+    let media = crate::pagesize::media(&e.doc.style, size);
+    send(&pages, size, &o.printer, o.copies, &file, Some(media))?;
     e.status = format!(
         "Sent {} page{} to {}",
         pages.len() * o.copies as usize,
@@ -585,7 +667,7 @@ mod tests {
             let (pages, size) = job_pages(&three_pages(), None, &o, false, "x").unwrap();
             let out = std::env::temp_dir().join(format!("bondpaper-gdi-{}.pdf", std::process::id()));
             let _ = std::fs::remove_file(&out);
-            sys::send(&pages, size, pdf_printer, 1, "Bondpaper test", Some(&out)).unwrap();
+            sys::send(&pages, size, pdf_printer, 1, "Bondpaper test", Some(&out), None).unwrap();
             let bytes = std::fs::read(&out).unwrap();
             assert!(bytes.starts_with(b"%PDF"));
             assert_eq!(count_pages(&bytes), 1);

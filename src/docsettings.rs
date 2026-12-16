@@ -31,6 +31,10 @@ pub struct DocSettings {
     /// `None` is white on screen and transparent or white in exports.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<[u8; 3]>,
+    /// Property Labels: renamed analysis property labels, keyed by the
+    /// property's built-in title (R4-3). Missing keys use the title.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub property_labels: std::collections::BTreeMap<String, String>,
 }
 impl DocSettings {
     pub fn is_default(&self) -> bool {
@@ -43,11 +47,27 @@ impl DocSettings {
         };
         face(&self.label_font)
             && face(&self.caption_font)
+            && self
+                .property_labels
+                .values()
+                .all(|v| v.chars().count() <= 64 && !v.chars().any(char::is_control))
             && match self.caption_spacing {
                 LineSpacing::Fixed(v) => (1.0..=500.).contains(&v),
                 _ => true,
             }
     }
+}
+
+/// Text shown before the value of an analysis property in linked captions
+/// and Analysis ▸ Paste (Document Settings ▸ Property Labels).
+pub fn property_label(d: &Doc, prop: crate::linked::Prop) -> String {
+    d.doc_settings
+        .property_labels
+        .get(prop.title())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(prop.title())
+        .to_string()
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {
@@ -130,6 +150,7 @@ pub enum Tab {
     Labels,
     Captions,
     Colors,
+    PropertyLabels,
 }
 
 #[derive(Clone, Default)]
@@ -177,6 +198,7 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
             (Tab::Labels, "Atom Labels"),
             (Tab::Captions, "Text Captions"),
             (Tab::Colors, "Colors"),
+            (Tab::PropertyLabels, "Property Labels"),
         ] {
             ui.selectable_value(&mut draft.tab, t, name);
         }
@@ -276,6 +298,24 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
             });
             ui.checkbox(&mut draft.print_background, "Print background color")
                 .on_hover_text("Off: printouts use white paper whatever the background");
+        }
+        Tab::PropertyLabels => {
+            egui::Grid::new("doc_settings_property_labels").num_columns(2).show(ui, |ui| {
+                for prop in &crate::linked::Prop::ALL[..6] {
+                    let key = prop.title();
+                    ui.label(key);
+                    let mut text = draft.settings.property_labels.get(key).cloned().unwrap_or_else(|| key.into());
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(180.).char_limit(64));
+                    let text = text.trim();
+                    if text.is_empty() || text == key {
+                        draft.settings.property_labels.remove(key);
+                    } else {
+                        draft.settings.property_labels.insert(key.into(), text.into());
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.small("Labels used by linked analysis captions and Analysis ▸ Paste; captions update after OK.");
         }
     }
     if unit != crate::docstyle::prefs().unit {

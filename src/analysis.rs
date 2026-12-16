@@ -220,7 +220,7 @@ impl Editor {
         let a = d.analyze();
         ui.label(RichText::new(a.formula()).strong().size(20.).color(BLUE));
         if groups.contains(&ids) || groups.len() == 1 {
-            match crate::names::name_of(&d) {
+            match crate::names::name_of(&d).map(|n| crate::prefs::style_name(&n)) {
                 Some(n) => {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&n).italics().size(15.));

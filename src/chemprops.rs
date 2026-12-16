@@ -6,6 +6,7 @@
 //! aromaticity itself before assigning atom types.
 use crate::{editor::Editor, model::*};
 use eframe::egui::*;
+mod estimates;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum B {
@@ -809,6 +810,18 @@ pub struct ChemProps {
     pub violations: usize,
     /// Elements without Crippen parameters (contribute zero).
     pub untyped: Vec<String>,
+    /// Joback boiling / melting point in K, or why there is none (R4-2).
+    pub bp: Option<f64>,
+    pub mp: Option<f64>,
+    pub joback_note: String,
+    /// ESOL log S in mol/L (R4-2).
+    pub logs: f64,
+}
+fn kelvin(t: Option<f64>, note: &str) -> String {
+    match t {
+        Some(k) => format!("{k:.1} K ({:.1} °C)", k - 273.15),
+        None => format!("not available ({note})"),
+    }
 }
 
 impl ChemProps {
@@ -835,6 +848,12 @@ impl ChemProps {
                 self.fsp3.map_or("—".into(), |f| format!("{f:.3}")),
             ),
             ("Rule-of-5 violations", self.violations.to_string()),
+            ("Boiling point (Joback)", kelvin(self.bp, &self.joback_note)),
+            ("Melting point (Joback)", kelvin(self.mp, &self.joback_note)),
+            ("LogS (ESOL)", format!("{:.2} (S in mol/L)", self.logs)),
+            ("pKa", "not available".into()),
+            ("Henry's law constant", "not available".into()),
+            ("Critical temperature, pressure, volume", "not available".into()),
         ];
         if !self.untyped.is_empty() {
             v.push(("No Crippen type", self.untyped.join(", ")))
@@ -928,6 +947,15 @@ pub fn chem_props(doc: &Doc) -> Result<ChemProps, String> {
         .filter(|r| r.iter().all(|&k| m.arom_bond[k]))
         .count();
     p.fsp3 = (carbons > 0).then(|| sp3 as f64 / carbons as f64);
+    p.bp = estimates::boiling_point(&m).ok();
+    match estimates::melting_point(&m) {
+        Ok(t) => p.mp = Some(t),
+        Err(e) => p.joback_note = e,
+    }
+    if let Err(e) = estimates::boiling_point(&m) {
+        p.joback_note = e
+    }
+    p.logs = estimates::esol(p.logp, p.mw, p.rotatable, &m);
     p.violations = usize::from(p.mw > 500.)
         + usize::from(p.logp > 5.)
         + usize::from(p.hbd > 5)
@@ -981,6 +1009,34 @@ impl Editor {
         ids.sort_unstable();
         ("Selected structure".into(), self.doc.subset(&ids))
     }
+    /// Report: every property row as a caption under the structure (or the
+    /// drawing) (R4-2).
+    pub fn properties_report(&mut self, p: &ChemProps) {
+        let ids: Vec<usize> = if self.selection.atoms.is_empty() {
+            (0..self.doc.atoms.len()).collect()
+        } else {
+            self.doc
+                .groups()
+                .into_iter()
+                .filter(|g| g.iter().any(|i| self.selection.atoms.contains(i)))
+                .flatten()
+                .collect()
+        };
+        let r = crate::reaction_layout::molecule_box(&self.doc, &ids);
+        let len = self.doc.bond_length().max(1.);
+        let text: Vec<String> = p.rows().into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        let mut d = self.doc.clone();
+        let at = if r.is_finite() {
+            vec2(r.left(), r.bottom() + 0.8 * len)
+        } else {
+            Vec2::ZERO
+        };
+        d.notes.push(crate::captions::Caption::plain(at, text.join("\n")));
+        self.cmds.action = Some("Property Report".into());
+        self.change(d);
+        self.selection = Default::default();
+        self.selection.notes = vec![self.doc.notes.len() - 1];
+    }
     pub fn properties_ui(&mut self, ctx: &Context) {
         let id = Id::new(OPEN);
         let mut open = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -1015,10 +1071,19 @@ impl Editor {
                                 }
                             });
                         ui.add_space(4.);
-                        if ui.button("Copy table").clicked() {
-                            ctx.copy_text(p.table());
-                            self.status = "Copied property table".into()
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Copy table").clicked() {
+                                ctx.copy_text(p.table());
+                                self.status = "Copied property table".into()
+                            }
+                            if ui
+                                .button("Report")
+                                .on_hover_text("Paste every property as a caption under the structure")
+                                .clicked()
+                            {
+                                self.properties_report(&p)
+                            }
+                        });
                         ui.add_space(2.);
                         ui.small(
                             "cLogP and MR: Wildman–Crippen atom contributions. tPSA: Ertl \

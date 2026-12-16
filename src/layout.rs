@@ -9,8 +9,11 @@
 //! then rotated onto the drawing (rotation only, never a mirror image) and
 //! turned to the nearest 15° bond grid, so a second run moves nothing.
 //!
-//! Partly selected molecules, and bridged ring systems that cannot be laid
-//! out as fused polygons, are relaxed with length and angle springs instead;
+//! Bridged and cage ring systems with a stored depiction (norbornane,
+//! bicyclo[2.2.2], [3.3.1], [3.2.1], [3.1.1], adamantane, cubane) are drawn
+//! from that template (`crate::cage`). Partly selected molecules, and other
+//! bridged ring systems that cannot be laid out as fused polygons, are
+//! relaxed with length and angle springs instead;
 //! only the selected atoms move. Repulsion uses a sparse neighbour grid, so
 //! the cost grows linearly with the drawing.
 use crate::{files::Result, model::*};
@@ -43,6 +46,9 @@ fn shoelace(points: &[V]) -> f32 {
         .map(|i| cross(points[i], points[(i + 1) % points.len()]))
         .sum()
 }
+
+/// Atoms of a ring system and its ring bonds (indices within the system).
+type Members = (Vec<usize>, Vec<(usize, usize)>);
 
 /// Connectivity of one molecule in local indices.
 struct Graph {
@@ -236,6 +242,39 @@ impl Graph {
         }
         (rings.len() == need).then_some(rings)
     }
+    /// Atoms of each ring system, in the order of [`Graph::ring_systems`],
+    /// and the ring bonds among them (local indices within the system).
+    fn system_members(&self) -> Vec<Members> {
+        let bridge = self.bridges();
+        let n = self.adj.len();
+        let mut system = vec![usize::MAX; n];
+        let mut out = vec![];
+        for s in 0..n {
+            if system[s] != usize::MAX || !self.adj[s].iter().any(|x| !bridge[x.1]) {
+                continue;
+            }
+            let id = out.len();
+            let mut atoms = vec![s];
+            system[s] = id;
+            let mut k = 0;
+            while k < atoms.len() {
+                for &(w, e) in &self.adj[atoms[k]] {
+                    if !bridge[e] && system[w] == usize::MAX {
+                        system[w] = id;
+                        atoms.push(w)
+                    }
+                }
+                k += 1
+            }
+            let local: HashMap<usize, usize> = atoms.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+            let edges = (0..self.edges.len())
+                .filter(|&e| !bridge[e] && system[self.edges[e].0] == id)
+                .map(|e| (local[&self.edges[e].0], local[&self.edges[e].1]))
+                .collect();
+            out.push((atoms, edges))
+        }
+        out
+    }
     fn linear(&self, i: usize) -> bool {
         let orders: Vec<f32> = self.adj[i]
             .iter()
@@ -398,9 +437,17 @@ fn build(g: &Graph, orig: &[V], len: f32) -> Option<Vec<V>> {
     let all_rings: Vec<&Vec<usize>> = systems.iter().flatten().flatten().collect();
     let mut layouts = vec![];
     let mut member = vec![usize::MAX; n];
+    let members = g.system_members();
     for (s, rings) in systems.iter().enumerate() {
-        let rings = rings.as_ref()?;
-        let layout = ring_layout(g, rings, orig, len)?;
+        // Bridged systems with a stored depiction use it (R4-4,
+        // crate::cage); the rest are fused polygons, or springs when
+        // neither fits.
+        let (atoms, edges) = members.get(s)?;
+        let drawn: Vec<V> = atoms.iter().map(|&i| orig[i]).collect();
+        let layout = match crate::cage::layout(atoms.len(), edges, &drawn, len) {
+            Some(pts) => atoms.iter().copied().zip(pts).collect(),
+            None => ring_layout(g, rings.as_ref()?, orig, len)?,
+        };
         for &i in layout.keys() {
             member[i] = s
         }

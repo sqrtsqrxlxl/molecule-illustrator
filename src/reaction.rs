@@ -82,7 +82,11 @@ impl Doc {
     pub fn step_groups(&self, index: usize) -> Result<(Vec<Vec<usize>>, usize)> {
         let arrows: Vec<_> = self.arrows.iter().filter(|a| a.2.reaction()).collect();
         let arrow = arrows.get(index).ok_or("Choose a reaction arrow")?;
-        let (a, b) = (arrow.0, arrow.1);
+        let (a, b) = if arrow.2.retro() {
+            (arrow.1, arrow.0)
+        } else {
+            (arrow.0, arrow.1)
+        };
         let v = b - a;
         if v.length() < 10. {
             return Err("Arrow too short".into());

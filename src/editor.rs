@@ -38,6 +38,15 @@ pub enum Tool {
     AtomMap,
     /// Query tools (WP-I): Free Site, Alternative Group, stereo flags.
     Query(crate::enhanced::QueryTool),
+    /// Mass Fragmentation (R4-2, `crate::fragment`): drag across bonds.
+    MassFrag,
+    /// Synthesis (`false`) / Retrosynthesis (`true`) cut (R4-2).
+    SynthCut(bool),
+    /// Table tool (R4-6, `crate::table`): drag for a 2 × 2 table, click for
+    /// Insert Table or to edit a cell.
+    Table,
+    /// Gel electrophoresis plate (R4-7, `crate::gel`).
+    Gel,
 }
 use Tool::*;
 impl Tool {
@@ -55,6 +64,7 @@ impl Tool {
             Figure(crate::figures::FigureKind::POrbital) => "(G)",
             Symbol(crate::symbols::SymKind::CirclePlus) => "(E)",
             Tlc => "(g)",
+            MassFrag => "(K)",
             _ => "",
         }
     }
@@ -90,6 +100,11 @@ impl Tool {
             Pen(true) => "Edit curve",
             AtomMap => "Reaction map",
             Query(t) => t.name(),
+            MassFrag => "Mass fragmentation",
+            SynthCut(false) => "Synthesis",
+            SynthCut(true) => "Retrosynthesis",
+            Table => "Table",
+            Gel => "Gel plate",
         }
     }
 }
@@ -186,6 +201,12 @@ pub struct Editor {
     pub paste_settings: Option<Box<Doc>>,
     /// View ▸ Show Reaction Interpretation (WP-F).
     pub rxn_view: crate::reaction_view::ViewState,
+    /// Object Settings and Prompt for Comment dialogs (R4-3).
+    pub objset: crate::objsettings::ObjState,
+    /// Table dialogs (R4-6).
+    pub tables_ui: crate::table::TableState,
+    /// Annotate, Attach Data and Position dialogs (R4-6).
+    pub annot: crate::annotate::AnnotState,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -248,6 +269,9 @@ impl Default for Editor {
             text_tools: Default::default(),
             paste_settings: None,
             rxn_view: Default::default(),
+            objset: Default::default(),
+            tables_ui: Default::default(),
+            annot: Default::default(),
         }
     }
 }
@@ -258,6 +282,7 @@ impl Editor {
         crate::arrows::reroute(&mut d);
         crate::attach::sync(&mut d);
         crate::colors::prune(&mut d);
+        crate::annotate::sync(&mut d);
         if self.doc != d {
             // WP-B: Normalize Aromatic Display, then linked analysis captions.
             crate::textfmt::normalize_new_rings(&self.doc, &mut d);
@@ -274,6 +299,8 @@ impl Editor {
             self.cmds.redo_names.clear();
             let notes = self.doc.notes.len();
             self.selection.notes.retain(|&i| i < notes);
+            let symbols = self.doc.symbols.len();
+            self.selection.symbols.retain(|&j| j < symbols);
         }
     }
     pub fn history(&mut self, back: bool) {
@@ -332,6 +359,7 @@ impl Editor {
             d.ring_circles.push(r.iter().map(|i| i + offset).collect())
         }
         crate::attach::pasted(&mut d, &self.clip, offset);
+        crate::annotate::pasted(&mut d, &self.clip, offset, delta);
         for f in &self.clip.ring_fills {
             d.ring_fills.push(crate::colors::RingFill {
                 atoms: f.atoms.iter().map(|i| i + offset).collect(),
@@ -357,7 +385,9 @@ impl Editor {
         }
         crate::symbols::pasted(&mut d, &self.clip, offset, self.doc.arrows.len());
         crate::groups::pasted(&mut d, &self.clip, &self.doc);
+        let free = crate::symbols::pasted_free(&mut d, &self.clip, delta);
         self.selection = Default::default();
+        self.selection.symbols = free;
         self.selection.atoms = (offset..d.atoms.len()).collect();
         self.selection.notes = (self.doc.notes.len()..d.notes.len()).collect();
         self.selection.figures = (self.doc.figures.len()..d.figures.len()).collect();
@@ -400,6 +430,7 @@ impl Editor {
             }
             Select | Lasso => return self.select_drag(p, q, false),
             Erase if crate::symbols::erase(&mut d, p, self.zoom) => {}
+            Erase if crate::stoich::erase(&mut d, p) => {}
             Erase if crate::enhanced::erase(&mut d, p, self.zoom, self.stereo.show) => {}
             Erase => match h {
                 Hit::Graphic(i) => {
@@ -412,7 +443,9 @@ impl Editor {
                 Hit::Note(i) => crate::groups::remove_object(&mut d, crate::groups::Kind::Note, i),
                 Hit::Arr(i) => crate::groups::remove_object(&mut d, crate::groups::Kind::Arrow, i),
                 Hit::Empty => {
-                    d.erase_plate_item(p);
+                    if !crate::annotate::erase(&mut d, p) {
+                        d.erase_plate_item(p);
+                    }
                 }
             },
             Draw(k) => {
@@ -483,13 +516,19 @@ impl Editor {
             Arrow => crate::arrows::draw(self, &mut d, p, q, free),
             Symbol(k) => crate::symbols::gesture(&mut d, k, p, q, free, self.zoom),
             Tlc => {
-                if let Some(k) = crate::tlc::gesture(&mut d, p, q) {
+                if let Some(k) = crate::tlc::tool_gesture(self, &mut d, p, q) {
                     self.tlc.active.set(Some(k))
                 }
             }
             Query(t) => crate::enhanced::gesture(self, t, &mut d, &mut ids, p, q, free),
             Pan => {}
             AtomMap => crate::reaction_map::gesture(self, &mut d, p, q),
+            MassFrag => crate::fragment::gesture(&mut d, &mut ids, p, q, free),
+            SynthCut(retro) => crate::fragment::synth_gesture(&mut d, &mut ids, p, q, retro),
+            Table => crate::table::gesture(self, &mut d, p, q),
+            Gel => {
+                crate::gel::tool_gesture(self, &mut d, p, q, free);
+            }
         }
         (d, ids)
     }
@@ -594,6 +633,8 @@ impl Editor {
                 } else if let Hit::Note(i) = hit_zoom(&self.doc, q, self.zoom) {
                     self.begin_caption(q, Some(i));
                     self.start = None
+                } else if crate::stoich::double_click(self, ui.ctx(), q) || crate::table::double_click(self, q) {
+                    self.start = None
                 } else if let Some(s) = crate::transform::double_click(self, q) {
                     self.selection = s;
                     self.start = None
@@ -661,7 +702,7 @@ impl Editor {
                         if let Some(i) = self.doc.near(p, 12.) {
                             self.open_label_editor(i)
                         }
-                    } else if crate::chains::release(self, p, q, free) {
+                    } else if crate::chains::release(self, p, q, free) || crate::table::release(self, p, q) {
                     } else if self.tool == Text {
                         let index = self.doc.notes.iter().rposition(|note| {
                             note.layout(self.doc.style)
@@ -744,8 +785,10 @@ impl Editor {
                 crate::arrows::paint_selected(arrow, alone, &painter, o, z)
             }
         }
+        crate::symbols::paint_selected(&self.selection.symbols, d, &painter, o, z);
         crate::transform::paint_handles(self, d, &painter, o, z);
         crate::tlc::highlight(self, d, &painter, o, z);
+        crate::annotate::paint(self, d, &painter, o, z);
         if self.start.is_none() {
             if response.hovered() {
                 crate::arrows::paint_hover(d, q, &painter, o, z);
@@ -776,6 +819,7 @@ impl Editor {
         crate::warnings::paint(self, d, &painter, o, z);
         crate::reaction_view::paint(self, d, &painter, o, z, q, response.hovered());
         crate::chains::overlay(self, &painter, o, z, q, free);
+        crate::fragment::overlay(self, &painter, o, z, q, free);
         crate::templates::drop_payload(self, &response, q);
         crate::labels::inline_editor(self, ui, &response, o, z);
         if self.doc.atoms.is_empty()
@@ -783,6 +827,8 @@ impl Editor {
             && self.doc.figures.is_empty()
             && self.doc.arrows.is_empty()
             && self.doc.plates.is_empty()
+            && self.doc.tables.is_empty()
+            && self.doc.gels.is_empty()
             && preview.is_none()
         {
             painter.text(

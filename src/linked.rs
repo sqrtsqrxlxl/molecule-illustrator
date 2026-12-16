@@ -85,9 +85,15 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
     let line = |p: Prop| -> String {
         let value = match p {
             Prop::Name => {
-                return crate::iupac::name(&sub)
-                    .or_else(|| crate::names::name_of(&sub))
-                    .unwrap_or_else(|| "Name not available".into())
+                // The systematic name, else a dictionary name, else why
+                // the structure cannot be named ("not supported: …").
+                // Names follow the naming preferences (R4-3).
+                return match crate::iupac::name_or_reason(&sub) {
+                    Ok(n) => crate::prefs::style_name(&n),
+                    Err(why) => crate::names::name_of(&sub)
+                        .map(|n| crate::prefs::style_name(&n))
+                        .unwrap_or(why),
+                };
             }
             Prop::Formula => a.formula(),
             Prop::ExactMass => a
@@ -130,7 +136,8 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
             Prop::Elemental => "n/a".into(),
             Prop::All | Prop::Compound => unreachable!(),
         };
-        format!("{}: {value}", p.title())
+        // Document Settings ▸ Property Labels (R4-3).
+        format!("{}: {value}", crate::docsettings::property_label(d, p))
     };
     match prop {
         Prop::All => Prop::ALL[..6]
@@ -144,15 +151,20 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
     }
 }
 
-/// A caption with formula digits lowered.
-pub fn caption(at: Vec2, text: String, align: Justify) -> Caption {
+/// A caption with formula digits lowered; the formula line starts with the
+/// document's Property Labels text.
+pub fn caption_in(d: &Doc, at: Vec2, text: String, align: Justify) -> Caption {
+    caption_labeled(at, text, align, &crate::docsettings::property_label(d, Prop::Formula))
+}
+fn caption_labeled(at: Vec2, text: String, align: Justify, formula: &str) -> Caption {
+    let prefix = format!("{formula}: ");
     let mut c = Caption::plain(at, text);
     c.2.align = align;
     let mut faces = c.faces();
     let mut offset = 0;
     for line in c.1.split('\n') {
         let n = line.chars().count();
-        if let Some(rest) = line.strip_prefix("Chemical Formula: ") {
+        if let Some(rest) = line.strip_prefix(prefix.as_str()) {
             let start = offset + line.chars().count() - rest.chars().count();
             for (k, ch) in rest.chars().enumerate() {
                 if ch == ' ' {
@@ -247,7 +259,7 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
         if l.auto && l.prop != Prop::Compound {
             let t = text(l.prop, new, &ids, l.decimals);
             if t != new.notes[k].1 {
-                let mut c = caption(new.notes[k].0, t, new.notes[k].2.align);
+                let mut c = caption_in(new, new.notes[k].0, t, new.notes[k].2.align);
                 c.2.font = new.notes[k].2.font.clone();
                 c.2.spacing = new.notes[k].2.spacing;
                 new.notes[k] = c
@@ -320,7 +332,7 @@ impl Editor {
                     bottom = bottom.max(n.layout(style).0.max.y)
                 }
                 let at = vec2((lo.x + hi.x) / 2., bottom + 12. + 0.8 * style.caption);
-                let mut c = caption(at, text(prop, &d, ids, decimals), Justify::Center);
+                let mut c = caption_in(&d, at, text(prop, &d, ids, decimals), Justify::Center);
                 c.2.link = Some(Link {
                     prop,
                     anchor: ids[0],
@@ -370,7 +382,7 @@ impl Editor {
     /// Structure ▸ Convert Structure to Name (Ctrl+Alt+N): a name caption
     /// under the structure, linked to it when it is one molecule.
     pub fn structure_to_name(&mut self, d: &Doc) {
-        let Some(name) = crate::iupac::name(d) else {
+        let Some(name) = crate::iupac::name(d).map(|n| crate::prefs::style_name(&n)) else {
             self.status = "No name could be generated for this structure".into();
             return;
         };
@@ -428,7 +440,8 @@ impl Editor {
             .collect::<Vec<_>>()
             .join("\n");
         let at = vec2(lo.x, hi.y + 20. + 0.8 * d.style.caption);
-        d.notes.push(caption(at, t, Justify::Left));
+        let c = caption_in(&d, at, t, Justify::Left);
+        d.notes.push(c);
         self.selection = Default::default();
         self.selection.notes = vec![d.notes.len() - 1];
         self.cmds.action = Some("Paste Analysis".into());

@@ -14,6 +14,8 @@ use std::cell::RefCell;
 pub enum Spot {
     Atom(usize),
     Bond(usize),
+    /// A text caption (unbalanced parentheses, R4-3).
+    Caption(usize),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warning {
@@ -34,6 +36,8 @@ pub fn check(d: &Doc) -> Vec<Warning> {
     let on = |k: &str| prefs.warning(k);
     let mut out = vec![];
     if d.atoms.is_empty() {
+        // Captions are still checked (parentheses).
+        extra_checks(d, &on, &mut out);
         return out;
     }
     let len = if d.bond_length() > 1. {
@@ -52,7 +56,8 @@ pub fn check(d: &Doc) -> Vec<Warning> {
         }
         let a = &d.atoms[i];
         if msg.starts_with("Unrecognized label") {
-            if on("label") {
+            // The more specific parenthesis warning explains this label.
+            if on("label") && !(on("parens") && label_parens(a)) {
                 out.push(Warning {
                     spot: Spot::Atom(i),
                     key: "label",
@@ -244,7 +249,138 @@ pub fn check(d: &Doc) -> Vec<Warning> {
             })
         }
     }
+    extra_checks(d, &on, &mut out);
     out
+}
+
+/// Atoms that can accept a hydrogen bond.
+fn acceptor(a: &Atom) -> bool {
+    let el = |s: &str| matches!(s, "N" | "O" | "F" | "S" | "Se" | "Cl" | "Br" | "I" | "P");
+    if a.q < 0 || el(&a.e) {
+        return true;
+    }
+    // A label such as OMe or NH2 accepts through its first element.
+    let two: String = a.e.chars().take(2).collect();
+    let one: String = a.e.chars().take(1).collect();
+    crate::labels::custom(&a.e) && if element(&two).is_some() { el(&two) } else { el(&one) }
+}
+/// True when the parentheses of `s` do not pair up.
+pub fn unbalanced(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth != 0
+}
+/// An interpreted atom label whose parentheses do not pair up.
+fn label_parens(a: &Atom) -> bool {
+    !crate::textfmt::plain(a) && unbalanced(&a.e)
+}
+
+/// The round-4 categories: hydrogen bonds, linear geometry, parentheses and
+/// isotopes.
+fn extra_checks(d: &Doc, on: &dyn Fn(&str) -> bool, out: &mut Vec<Warning>) {
+    if on("hbond") {
+        for (k, b) in d.bonds.iter().enumerate().filter(|(_, b)| b.2 == 17) {
+            let (from, to) = (&d.atoms[b.0], &d.atoms[b.1]);
+            let text = if from.e != "H" {
+                "A hydrogen bond should start at an explicit hydrogen atom (H) of the donor."
+            } else if !acceptor(to) {
+                "A hydrogen bond should end at an acceptor atom with a lone pair, such as N, O, F or S."
+            } else {
+                continue;
+            };
+            out.push(Warning {
+                spot: Spot::Bond(k),
+                key: "hbond",
+                text: text.into(),
+            })
+        }
+    }
+    if on("linear") {
+        let nodes = crate::attach::nodes(d);
+        let mut at: Vec<Vec<usize>> = vec![vec![]; d.atoms.len()];
+        for (k, b) in d.bonds.iter().enumerate() {
+            at[b.0].push(k);
+            at[b.1].push(k);
+        }
+        for (i, ks) in at.iter().enumerate() {
+            if ks.len() != 2 || nodes[i] {
+                continue;
+            }
+            let kinds = [d.bonds[ks[0]].2, d.bonds[ks[1]].2];
+            let triple = kinds.contains(&3);
+            let cumulated = kinds.iter().all(|k| matches!(k, 2 | 11 | 18));
+            if !triple && !cumulated {
+                continue;
+            }
+            let other = |k: usize| {
+                let b = &d.bonds[k];
+                d.atoms[b.0 + b.1 - i].p - d.atoms[i].p
+            };
+            let (u, v) = (other(ks[0]), other(ks[1]));
+            if u.length() < 1e-3 || v.length() < 1e-3 {
+                continue;
+            }
+            let angle = u.normalized().dot(v.normalized()).clamp(-1., 1.).acos().to_degrees();
+            if angle < 170. {
+                out.push(Warning {
+                    spot: Spot::Atom(i),
+                    key: "linear",
+                    text: format!(
+                        "This atom has {}, so its two bonds should form a straight line (180°); they meet at {angle:.0}°.",
+                        if triple { "a triple bond" } else { "two double bonds" }
+                    ),
+                })
+            }
+        }
+    }
+    if on("parens") {
+        for (i, a) in d.atoms.iter().enumerate() {
+            if label_parens(a) {
+                out.push(Warning {
+                    spot: Spot::Atom(i),
+                    key: "parens",
+                    text: format!("The parentheses in label \"{}\" are not balanced.", a.e),
+                })
+            }
+        }
+        for (k, n) in d.notes.iter().enumerate() {
+            if n.2.interpret && unbalanced(&n.1) {
+                out.push(Warning {
+                    spot: Spot::Caption(k),
+                    key: "parens",
+                    text: "The parentheses in this chemically interpreted caption are not balanced.".into(),
+                })
+            }
+        }
+    }
+    if on("isotope") {
+        for (i, a) in d.atoms.iter().enumerate() {
+            if a.isotope != 0
+                && element(&a.e).is_some()
+                && crate::isotopes::isotope_mass(&a.e, a.isotope).is_none()
+            {
+                out.push(Warning {
+                    spot: Spot::Atom(i),
+                    key: "isotope",
+                    text: format!(
+                        "{}{} is not a known isotope of {}; formula and mass cannot use it.",
+                        a.isotope, a.e, a.e
+                    ),
+                })
+            }
+        }
+    }
 }
 
 /// True when the warning's object has Display Warnings switched off.
@@ -255,6 +391,7 @@ fn hidden(d: &Doc, w: &Warning) -> bool {
             .bonds
             .get(k)
             .is_none_or(|b| d.atoms[b.0].warn_off || d.atoms[b.1].warn_off),
+        Spot::Caption(k) => k >= d.notes.len(),
     }
 }
 
@@ -277,6 +414,7 @@ pub fn spot_rect(d: &Doc, spot: Spot) -> Rect {
             let b = &d.bonds[k];
             Rect::from_two_pos(d.atoms[b.0].p.to_pos2(), d.atoms[b.1].p.to_pos2()).expand(6.)
         }
+        Spot::Caption(k) => d.notes[k].layout(d.style).0.expand(2.),
     }
 }
 
@@ -361,18 +499,22 @@ impl WarnState {
 /// Canvas hook (C4): paints the wavy boxes when View > Show Chemical
 /// Warnings is on.
 pub fn paint(e: &Editor, d: &Doc, painter: &Painter, o: Pos2, z: f32) {
-    if !crate::prefs::get().show_warnings {
+    // Preference overlays: 35 mm slide guides, map numbers (R4-3).
+    crate::objsettings::paint(e, d, painter, o, z);
+    if !crate::prefs::lookup(|p| p.show_warnings) {
         return;
     }
     let list = e.warn.list(d);
     painter.extend(screen_shapes(d, &list, o, z));
 }
 
-fn touches(d: &Doc, spot: Spot, scope: &[usize]) -> bool {
-    scope.is_empty()
+fn touches(d: &Doc, spot: Spot, scope: &crate::selection::Selection) -> bool {
+    let atoms = &scope.atoms;
+    (atoms.is_empty() && scope.notes.is_empty())
         || match spot {
-            Spot::Atom(i) => scope.contains(&i),
-            Spot::Bond(k) => scope.contains(&d.bonds[k].0) || scope.contains(&d.bonds[k].1),
+            Spot::Atom(i) => atoms.contains(&i),
+            Spot::Bond(k) => atoms.contains(&d.bonds[k].0) || atoms.contains(&d.bonds[k].1),
+            Spot::Caption(k) => scope.notes.contains(&k),
         }
 }
 
@@ -380,7 +522,7 @@ impl Editor {
     /// Structure > Check Structure: steps through the problems in the
     /// selection (or the whole drawing). Returns the number found.
     pub fn check_structure(&mut self) -> usize {
-        let scope = self.selection.atoms.clone();
+        let scope = self.selection.clone();
         let items: Vec<Warning> = check(&self.doc)
             .into_iter()
             .filter(|w| touches(&self.doc, w.spot, &scope))
@@ -409,6 +551,13 @@ impl Editor {
             Spot::Bond(k) if k < self.doc.bonds.len() => {
                 vec![self.doc.bonds[k].0, self.doc.bonds[k].1]
             }
+            Spot::Caption(k) if k < self.doc.notes.len() => {
+                self.selection = Default::default();
+                self.selection.notes = vec![k];
+                self.pan = -self.doc.notes[k].0;
+                self.status = format!("Problem {} of {}: {}", s.index + 1, s.items.len(), w.text);
+                return;
+            }
             _ => return,
         };
         let center =
@@ -423,10 +572,11 @@ impl Editor {
         let Some(s) = &mut self.warn.session else {
             return;
         };
-        let (atoms, bonds) = (self.doc.atoms.len(), self.doc.bonds.len());
+        let (atoms, bonds, notes) = (self.doc.atoms.len(), self.doc.bonds.len(), self.doc.notes.len());
         let gone = |w: &Warning| match w.spot {
             Spot::Atom(i) => i >= atoms,
             Spot::Bond(k) => k >= bonds,
+            Spot::Caption(k) => k >= notes,
         };
         s.index += 1;
         while s.index < s.items.len()
@@ -506,9 +656,11 @@ impl Editor {
         let atoms = match spot {
             Spot::Atom(i) => vec![i],
             Spot::Bond(k) => vec![self.doc.bonds[k].0, self.doc.bonds[k].1],
+            Spot::Caption(_) => vec![],
         };
         let shown = !atoms.iter().all(|&i| self.doc.atoms[i].warn_off);
-        if ui
+        if !atoms.is_empty()
+            && ui
             .button(format!(
                 "{} Display Warnings",
                 if shown { "✔" } else { "   " }

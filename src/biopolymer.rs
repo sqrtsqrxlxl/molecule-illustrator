@@ -7,6 +7,12 @@
 //! builds, using a graph invariant over element, charge, hydrogen count and
 //! connectivity. Kekulé placement does not matter; a drawing that is not
 //! made of standard residues is "Not a biopolymer".
+//!
+//! Copy As HELM (Natural Analog) (R4-8) also accepts modified residues: a
+//! residue that matches a standard one by its heavy-atom skeleton (charge,
+//! isotope, hydrogen count and bond orders ignored) is written as that
+//! residue, and a residue that matches nothing becomes `X` (peptides) or
+//! `N` (nucleotides).
 use crate::{
     files::Result,
     model::Doc,
@@ -41,6 +47,23 @@ fn invariant(d: &Doc) -> Vec<u64> {
             hash((&a.e, a.q, a.isotope, d.hydrogens(i, v[i]), adj[i].len()))
         })
         .collect();
+    for _ in 0..d.atoms.len().min(40) {
+        label = (0..label.len())
+            .map(|i| {
+                let mut around: Vec<u64> = adj[i].iter().map(|&j| label[j]).collect();
+                around.sort_unstable();
+                hash((label[i], around))
+            })
+            .collect();
+    }
+    label.sort_unstable();
+    label
+}
+
+/// Heavy-atom skeleton invariant: element and connectivity only.
+fn skeleton(d: &Doc) -> Vec<u64> {
+    let adj = neighbors(d);
+    let mut label: Vec<u64> = (0..d.atoms.len()).map(|i| hash((&d.atoms[i].e, adj[i].len()))).collect();
     for _ in 0..d.atoms.len().min(40) {
         label = (0..label.len())
             .map(|i| {
@@ -226,6 +249,77 @@ fn refs() -> &'static Refs {
         r
     })
 }
+/// The reference tables keyed by `skeleton` instead of `invariant`.
+fn loose_refs() -> &'static Refs {
+    static R: OnceLock<Refs> = OnceLock::new();
+    R.get_or_init(|| {
+        let strict = refs();
+        let redo = |t: &[(char, Vec<u64>)], kind: Kind, mid: bool| -> Vec<(char, Vec<u64>)> {
+            t.iter()
+                .filter_map(|&(c, _)| {
+                    let d = if mid {
+                        crate::sequence::structure(&['G', c, 'G'], kind)
+                            .ok()
+                            .and_then(|d| peptide_residues(&d))
+                            .filter(|p| p.len() == 3)?
+                            .swap_remove(1)
+                    } else {
+                        crate::sequence::structure(&[c], kind).ok()?
+                    };
+                    Some((c, skeleton(&d)))
+                })
+                .collect()
+        };
+        Refs {
+            mid: redo(&strict.mid, Kind::Peptide, true),
+            end: redo(&strict.end, Kind::Peptide, false),
+            dna: redo(&strict.dna, Kind::Dna, false),
+            rna: redo(&strict.rna, Kind::Rna, false),
+        }
+    })
+}
+/// A residue by exact match, else by skeleton.
+fn find_analog(strict: &[(char, Vec<u64>)], loose: &[(char, Vec<u64>)], d: &Doc) -> Option<char> {
+    find(strict, d).or_else(|| {
+        let sk = skeleton(d);
+        loose.iter().find(|r| r.1 == sk).map(|r| r.0)
+    })
+}
+/// The natural-analog sequence of one structure: unknown residues are `X`
+/// or `N`; at least one residue must be recognised.
+pub fn recognize_analog(d: &Doc) -> Option<(Vec<char>, Kind)> {
+    if let Some(found) = recognize(d) {
+        return Some(found);
+    }
+    let (r, l) = (refs(), loose_refs());
+    let has_p = d.atoms.iter().any(|a| a.e == "P");
+    if !has_p {
+        if let Some(parts) = peptide_residues(d) {
+            let last = parts.len() - 1;
+            let seq: Vec<Option<char>> = parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (s, lo) = if i == last { (&r.end, &l.end) } else { (&r.mid, &l.mid) };
+                    // A terminal residue may also be an amide or ester: try the mid table.
+                    find_analog(s, lo, p).or_else(|| (i == last).then(|| find_analog(&r.mid, &l.mid, p)).flatten())
+                })
+                .collect();
+            if seq.iter().any(Option::is_some) {
+                return Some((seq.into_iter().map(|c| c.unwrap_or('X')).collect(), Kind::Peptide));
+            }
+        }
+    }
+    let parts = nucleic_residues(d)?;
+    let score = |s: &[(char, Vec<u64>)], lo: &[(char, Vec<u64>)]| -> Vec<Option<char>> {
+        parts.iter().map(|p| find_analog(s, lo, p)).collect()
+    };
+    let (dna, rna) = (score(&r.dna, &l.dna), score(&r.rna, &l.rna));
+    let count = |v: &[Option<char>]| v.iter().filter(|c| c.is_some()).count();
+    let (seq, kind) = if count(&rna) > count(&dna) { (rna, Kind::Rna) } else { (dna, Kind::Dna) };
+    (count(&seq) > 0).then(|| (seq.into_iter().map(|c| c.unwrap_or('N')).collect(), kind))
+}
+
 fn find(table: &[(char, Vec<u64>)], d: &Doc) -> Option<char> {
     let inv = invariant(d);
     table.iter().find(|r| r.1 == inv).map(|r| r.0)
@@ -266,6 +360,32 @@ pub fn recognize(d: &Doc) -> Option<(Vec<char>, Kind)> {
 
 /// HELM notation of every structure in `d` (Copy As HELM, Ctrl+Alt+E).
 pub fn helm_text(d: &Doc) -> Result<String> {
+    helm_with(d, recognize)
+}
+/// Copy As HELM (Natural Analog): modified residues as their natural
+/// analogs, unknown ones as X (peptide) or N (nucleotide).
+pub fn helm_natural_analog(d: &Doc) -> Result<String> {
+    helm_with(d, recognize_analog)
+}
+/// Puts Edit ▸ Copy As ▸ HELM (Natural Analog) after HELM (R4-8).
+pub fn copy_as_extras(v: &mut [crate::menus::Item]) {
+    use crate::{commands::Cmd, menus::Item};
+    for item in v.iter_mut() {
+        if let Item::Sub("Copy As", items, _) = item {
+            if items.iter().any(|i| matches!(i, Item::Cmd(Cmd::CopyHelmNatural))) {
+                continue;
+            }
+            let at = items
+                .iter()
+                .position(|i| matches!(i, Item::Cmd(Cmd::CopyHelm)))
+                .map_or(items.len(), |k| k + 1);
+            items.insert(at, Item::Cmd(Cmd::CopyHelmNatural))
+        }
+    }
+}
+/// A recogniser: the sequence and polymer kind of one structure.
+type Recognizer = fn(&Doc) -> Option<(Vec<char>, Kind)>;
+fn helm_with(d: &Doc, recognize: Recognizer) -> Result<String> {
     let groups = d.groups();
     if groups.is_empty() {
         return Err("Not a biopolymer".into());
@@ -413,6 +533,30 @@ mod tests {
             helm_text(&Doc::from_smiles("CCO").unwrap()).unwrap_err(),
             "Not a biopolymer"
         );
+    }
+
+    #[test]
+    fn natural_analog_writes_unknown_residues_as_x_or_n() {
+        // A-G-A with the middle glycine N-methylated: not standard, so plain
+        // HELM refuses it and the natural analog writes X.
+        let d = Doc::from_smiles("CC(N)C(=O)N(C)CC(=O)NC(C)C(=O)O").unwrap();
+        assert_eq!(helm_text(&d).unwrap_err(), "Not a biopolymer");
+        assert_eq!(helm_natural_analog(&d).unwrap(), "PEPTIDE1{A.X.A}$$$$V2.0");
+        // Charged lysine matches by skeleton.
+        let d = Doc::from_smiles("[NH3+]CCCCC(N)C(=O)NCC(=O)O").unwrap();
+        assert_eq!(helm_natural_analog(&d).unwrap(), "PEPTIDE1{K.G}$$$$V2.0");
+        // Standard sequences give the same text as plain HELM.
+        let d = crate::sequence::structure(&['A', 'C', 'G'], Kind::Peptide).unwrap();
+        assert_eq!(helm_natural_analog(&d).unwrap(), helm_text(&d).unwrap());
+        // A DNA strand with an unknown base becomes N.
+        let mut d = crate::sequence::structure(&['A', 'T'], Kind::Dna).unwrap();
+        // Thymine's methyl is the only carbon with a single bond.
+        let methyl = (0..d.atoms.len())
+            .find(|&i| d.atoms[i].e == "C" && d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count() == 1)
+            .unwrap();
+        d.atoms[methyl].e = "Cl".into();
+        assert_eq!(helm_natural_analog(&d).unwrap(), "RNA1{[dR](A)P.[dR](N)}$$$$V2.0");
+        assert_eq!(helm_natural_analog(&Doc::from_smiles("CCO").unwrap()).unwrap_err(), "Not a biopolymer");
     }
 
     #[test]

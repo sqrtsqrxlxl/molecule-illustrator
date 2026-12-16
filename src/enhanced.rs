@@ -294,9 +294,18 @@ pub fn items(d: &Doc) -> Vec<(Item, V, String, f32)> {
         }
     }
     for (k, f) in d.stereo_flags.iter().enumerate() {
-        out.push((Item::Flag(k), f.pos(d), f.kind.name().into(), 12. * scale))
+        out.push((Item::Flag(k), f.pos(d), flag_text(f.kind), 12. * scale))
     }
     out
+}
+/// Text of a stereo flag: General ▸ Show Chiral shows Absolute as "Chiral"
+/// (R4-3).
+pub fn flag_text(kind: FlagKind) -> String {
+    if kind == FlagKind::Absolute && crate::prefs::lookup(|p| p.show_chiral) {
+        "Chiral".into()
+    } else {
+        kind.name().into()
+    }
 }
 /// Canvas and export marks for enhanced-stereo labels and stereo flags.
 pub fn marks(d: &Doc) -> Vec<Mark> {

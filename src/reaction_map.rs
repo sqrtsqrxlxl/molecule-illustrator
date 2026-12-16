@@ -203,8 +203,10 @@ pub fn drag(d: &mut Doc, from: usize, to: Option<usize>) -> Result<(), String> {
         let n = d.atoms[x].map;
         clear_number(d, n)
     }
-    // Redo the automatic part of this step around the new pair.
-    if let Some([l, r]) = sides(d, k) {
+    // Redo the automatic part of this step around the new pair, unless
+    // Automatic Reaction Mapping is off (R4-3).
+    let auto = crate::prefs::lookup(|p| p.auto_reaction_map);
+    if let Some([l, r]) = sides(d, k).filter(|_| auto) {
         for i in l.into_iter().chain(r) {
             if d.atoms[i].rxn.auto_map {
                 let n = d.atoms[i].map;
@@ -220,8 +222,10 @@ pub fn drag(d: &mut Doc, from: usize, to: Option<usize>) -> Result<(), String> {
         d.atoms[x].map = n;
         d.atoms[x].rxn.auto_map = false
     }
-    let all: Vec<usize> = (0..step_count(d)).collect();
-    map_steps(d, &all);
+    if auto {
+        let all: Vec<usize> = (0..step_count(d)).collect();
+        map_steps(d, &all);
+    }
     Ok(())
 }
 

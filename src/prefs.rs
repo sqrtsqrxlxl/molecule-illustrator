@@ -19,7 +19,7 @@ use std::{
 
 /// Structure-warning categories that can be switched off individually.
 /// Unknown keys default to enabled, so new checks can add their own key.
-pub const WARNINGS: [(&str, &str); 9] = [
+pub const WARNINGS: [(&str, &str); 13] = [
     ("valence", "Unusual valence"),
     ("charge", "Unusual formal charge"),
     ("label", "Unrecognized atom label"),
@@ -29,6 +29,10 @@ pub const WARNINGS: [(&str, &str); 9] = [
     ("near", "Atom lying on another bond"),
     ("isolated", "Isolated bond"),
     ("unspecified", "Unspecified stereocenter"),
+    ("hbond", "Hydrogen bond not from H to an acceptor"),
+    ("linear", "Bent linear (sp) atom"),
+    ("parens", "Unbalanced parentheses in a label or caption"),
+    ("isotope", "Unknown isotope"),
 ];
 /// Categories that start switched off.
 const WARNINGS_OFF: [&str; 1] = ["unspecified"];
@@ -117,7 +121,68 @@ pub struct Prefs {
     pub cheat_sheet_seen: bool,
     /// Color by Element colours chosen in the periodic table (WP-C).
     pub element_colors: BTreeMap<String, [u8; 3]>,
+    // ------------------------------------------------ R4-3 preference tabs
+    /// General: show the Absolute stereo flag as "Chiral".
+    pub show_chiral: bool,
+    /// Building/Display: locants next to the part they number
+    /// ("butan-2-ol"); off gives the traditional order ("2-butanol").
+    pub iupac_numbering: bool,
+    /// Building/Display: stereo descriptors in names keep their parentheses.
+    pub stereo_parens: bool,
+    /// Building/Display: hide the rank numbers of alternative-group
+    /// attachment points.
+    pub hide_alt_rank: bool,
+    /// Building/Display: atom-map numbers always shown and printed; off
+    /// shows them only while the Reaction Atom Map tool is active.
+    pub show_atom_map: bool,
+    /// Building/Display: a map-tool drag re-maps the remaining atoms.
+    pub auto_reaction_map: bool,
+    /// Building/Display: non-printing 35 mm slide guides on the canvas.
+    pub slide_guides: bool,
+    /// Stereo flags: MDL chiral flags become Absolute flags on open.
+    pub mdl_show_flags: bool,
+    /// Stereo flags: MOL V3000 export leaves out the default `STEABS`
+    /// collection.
+    pub mdl_suppress_abs: bool,
+    /// Stereo flags: no top-level chiral flag in MOL export; Molfiles are
+    /// written as V3000 so the configuration lives in the collections.
+    pub ignore_chiral_flag: bool,
+    /// Open/Save: file type selected first in the Open dialog ("" = all).
+    pub open_filter: String,
+    /// Open/Save: format written by Save for a new document.
+    pub save_format: String,
+    /// Open/Save: ask for a document comment on Save.
+    pub prompt_comment: bool,
+    /// Directories: templates, nicknames and style sheets (None: default).
+    pub items_dir: Option<PathBuf>,
+    /// Directories: crash-recovery folder (None: default).
+    pub recovery_dir: Option<PathBuf>,
+    /// Directories: where Open and Save dialogs start (None: last folder).
+    pub documents_dir: Option<PathBuf>,
+    /// ChemNMR: spectrometer frequency in MHz and solvent.
+    pub nmr_mhz: u32,
+    pub nmr_solvent: String,
 }
+/// Save formats offered by Open/Save ▸ default save format.
+pub const SAVE_FORMATS: [(&str, &str); 2] = [("bond", "Bondpaper (.bond)"), ("cdxml", "CDXML (.cdxml)")];
+/// Open dialog filters: (extension, name); "" lists every chemical file.
+pub const OPEN_FILTERS: [(&str, &str); 13] = [
+    ("", "All chemical drawings"),
+    ("bond", "Bondpaper"),
+    ("cdxml", "CDXML"),
+    ("cdx", "CDX"),
+    ("mol", "MDL Molfile"),
+    ("rxn", "MDL Rxnfile"),
+    ("sdf", "SD file"),
+    ("cml", "CML"),
+    ("smi", "SMILES"),
+    ("rdf", "RDfile"),
+    ("rgf", "RGfile"),
+    ("emf", "Enhanced metafile"),
+    ("wmf", "Windows metafile"),
+];
+/// ChemNMR solvents.
+pub const SOLVENTS: [&str; 6] = ["CDCl3", "DMSO-d6", "CD3OD", "D2O", "C6D6", "acetone-d6"];
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -146,6 +211,24 @@ impl Default for Prefs {
             toolbar_structure: false,
             cheat_sheet_seen: false,
             element_colors: BTreeMap::new(),
+            show_chiral: false,
+            iupac_numbering: true,
+            stereo_parens: true,
+            hide_alt_rank: false,
+            show_atom_map: true,
+            auto_reaction_map: true,
+            slide_guides: false,
+            mdl_show_flags: true,
+            mdl_suppress_abs: false,
+            ignore_chiral_flag: false,
+            open_filter: String::new(),
+            save_format: "bond".into(),
+            prompt_comment: false,
+            items_dir: None,
+            recovery_dir: None,
+            documents_dir: None,
+            nmr_mhz: 300,
+            nmr_solvent: "CDCl3".into(),
         }
     }
 }
@@ -171,15 +254,38 @@ impl Prefs {
     }
 }
 
+/// `%LOCALAPPDATA%\Bondpaper`: preferences, settings and (by default)
+/// templates and recovery files.
+pub fn app_dir() -> Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|s| PathBuf::from(s).join(".local/share")))
+        .filter(|p| p.is_absolute())
+        .ok_or("No local application data folder available")?;
+    Ok(base.join("Bondpaper"))
+}
 fn folder() -> Result<PathBuf> {
-    let p = crate::catalog::location()?;
-    Ok(p.parent().map(Path::to_path_buf).unwrap_or(p))
+    app_dir()
 }
 pub fn location() -> Result<PathBuf> {
     folder().map(|p| p.join("prefs.json"))
 }
+/// Preferences ▸ Directories ▸ recovery folder, or `<app>\recovery`.
 pub fn recovery_dir() -> Result<PathBuf> {
-    folder().map(|p| p.join("recovery"))
+    match lookup(|p| p.recovery_dir.clone()).filter(|p| p.is_absolute()) {
+        Some(p) => Ok(p),
+        None => folder().map(|p| p.join("recovery")),
+    }
+}
+/// Preferences ▸ Directories ▸ items folder (templates, nicknames and
+/// style sheets), when one is set.
+pub fn items_dir() -> Option<PathBuf> {
+    lookup(|p| p.items_dir.clone()).filter(|p| p.is_absolute())
+}
+/// Preferences ▸ Directories ▸ documents folder, when one is set.
+pub fn documents_dir() -> Option<PathBuf> {
+    lookup(|p| p.documents_dir.clone()).filter(|p| p.is_dir())
 }
 
 // `None` until `init` runs at startup, so tests never touch the user's files.
@@ -257,6 +363,114 @@ pub fn label_options() -> (bool, bool) {
         .as_ref()
         .map_or((d.auto_label_align, d.rectify_h), |p| (p.auto_label_align, p.rectify_h))
 }
+/// Reads one value without cloning the preferences (defaults before `init`
+/// and in tests unless `TEST_PREFS` is set).
+pub fn lookup<T>(f: impl FnOnce(&Prefs) -> T) -> T {
+    #[cfg(test)]
+    if let Some(p) = TEST_PREFS.with(|c| c.borrow().clone()) {
+        return f(&p);
+    }
+    let guard = PREFS.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(p) => f(p),
+        None => f(&Prefs::default()),
+    }
+}
+/// Runs `f` with `p` as the preferences of this test thread.
+#[cfg(test)]
+pub fn with_test<T>(p: Prefs, f: impl FnOnce() -> T) -> T {
+    let old = TEST_PREFS.with(|c| c.replace(Some(p)));
+    let out = f();
+    TEST_PREFS.with(|c| *c.borrow_mut() = old);
+    out
+}
+
+/// Building/Display name options applied to a generated name: the
+/// traditional locant order when IUPAC numbering is off, and stereo
+/// descriptors without parentheses when that option is off.
+pub fn style_name(name: &str) -> String {
+    let (iupac, parens) = lookup(|p| (p.iupac_numbering, p.stereo_parens));
+    let mut out = name.to_string();
+    if !parens {
+        out = strip_stereo_parens(&out)
+    }
+    if !iupac {
+        out = traditional_locants(&out)
+    }
+    out
+}
+fn stereo_descriptor(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().any(|c| matches!(c, 'R' | 'S' | 'E' | 'Z' | 'r' | 's'))
+        && s.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | 'R' | 'S' | 'E' | 'Z' | 'r' | 's' | '*'))
+}
+/// "(2R,3S)-x" → "2R,3S-x".
+fn strip_stereo_parens(name: &str) -> String {
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|c| open + c) else {
+            break;
+        };
+        let inner = &rest[open + 1..close];
+        out += &rest[..open];
+        if stereo_descriptor(inner) && rest[close + 1..].starts_with('-') {
+            out += inner
+        } else {
+            out += &rest[open..=close]
+        }
+        rest = &rest[close + 1..]
+    }
+    out + rest
+}
+/// Chain roots used to find the parent name inside a word.
+const ROOTS: [&str; 12] = [
+    "meth", "eth", "prop", "but", "pent", "hex", "hept", "oct", "non", "dec", "benz", "cyclo",
+];
+/// "2-methylbutan-2-ol" → "2-methyl-2-butanol", "but-2-ene" → "2-butene",
+/// "ethane-1,2-diol" → "1,2-ethanediol". Names without a trailing
+/// "-locants-suffix" are unchanged.
+fn traditional_locants(name: &str) -> String {
+    let parts: Vec<&str> = name.rsplitn(3, '-').collect();
+    let [suffix, locants, rest] = parts[..] else {
+        return name.into();
+    };
+    let is_locants = !locants.is_empty() && locants.chars().all(|c| c.is_ascii_digit() || c == ',');
+    if !is_locants || suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_lowercase()) {
+        return name.into();
+    }
+    // The word holding the parent: after the last hyphen or bracket of `rest`.
+    let start = rest.rfind(['-', ')', ']', ' ']).map_or(0, |k| k + 1);
+    let word = &rest[start..];
+    if word.is_empty() || !word.chars().all(|c| c.is_ascii_lowercase()) {
+        return name.into();
+    }
+    let at = ROOTS
+        .iter()
+        .filter_map(|r| word.rfind(r).map(|k| (k, r)))
+        .max_by_key(|(k, _)| *k)
+        .map(|(k, r)| {
+            // "cyclo" belongs to the parent that follows it.
+            if *r != "cyclo" && word[..k].ends_with("cyclo") {
+                k - 5
+            } else {
+                k
+            }
+        })
+        .unwrap_or(0);
+    let (prefix, parent) = word.split_at(at);
+    // "butane" + "-2-ol" drops the final "e" before a vowel ("2-butanol").
+    let parent = match (parent.strip_suffix('e'), suffix.chars().next()) {
+        (Some(p), Some('a' | 'e' | 'i' | 'o' | 'u' | 'y')) => p,
+        _ => parent,
+    };
+    let mut out = rest[..start].to_string() + prefix;
+    if !prefix.is_empty() && !prefix.ends_with('-') {
+        out.push('-')
+    }
+    out + locants + "-" + parent + suffix
+}
+
 /// Hover tolerance in world units at the given zoom.
 #[allow(dead_code)]
 pub fn hover_tolerance(zoom: f32) -> f32 {
@@ -422,14 +636,142 @@ pub fn forget(e: &mut Editor) {
     e.cmds.snapshot = false
 }
 
+// ---------------------------------------------------------------- open/save
+
+/// Every chemical file type Open accepts.
+pub use crate::shell::OPENABLE;
+/// Open dialog filters: Open/Save ▸ "Open dialog shows" first, then all.
+pub fn open_filters() -> Vec<(String, Vec<&'static str>)> {
+    let first = lookup(|p| p.open_filter.clone());
+    let mut out = vec![];
+    if let Some((ext, name)) = OPEN_FILTERS.iter().find(|f| !f.0.is_empty() && f.0 == first) {
+        out.push((name.to_string(), vec![*ext]))
+    }
+    out.push(("Chemical drawing".into(), OPENABLE.to_vec()));
+    out
+}
+/// Format Save writes: a project keeps .bond; a new document uses Open/Save
+/// ▸ "Save new documents as".
+pub fn save_ext(e: &Editor) -> &'static str {
+    if e.path.is_some() {
+        return "bond";
+    }
+    match lookup(|p| p.save_format.clone()).as_str() {
+        "cdxml" => "cdxml",
+        _ => "bond",
+    }
+}
+thread_local! {
+    static NATIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// True while File ▸ Save / Save As writes the document in its save format
+/// (a CDXML save then becomes the document's file).
+pub fn native_save() -> bool {
+    NATIVE.with(|c| c.get())
+}
+/// Molfile text for Save and Copy As: V3000 when the top-level chiral flag
+/// is ignored (stereo flag options), otherwise V2000.
+pub fn molfile(d: &Doc) -> Result<String> {
+    if lookup(|p| p.ignore_chiral_flag) {
+        crate::v3000::write(d)
+    } else {
+        d.to_mol()
+    }
+}
+impl Editor {
+    /// File ▸ Save / Save As: asks for a comment first when Prompt for
+    /// Comment is on.
+    pub fn save_document(&mut self, save_as: bool) {
+        if lookup(|p| p.prompt_comment) {
+            self.objset.comment = Some((self.doc.comment.clone(), save_as));
+            return;
+        }
+        self.save_now(save_as);
+    }
+    fn save_now(&mut self, save_as: bool) -> bool {
+        let ext = save_ext(self);
+        NATIVE.with(|c| c.set(true));
+        let ok = self.save(ext, save_as);
+        NATIVE.with(|c| c.set(false));
+        ok
+    }
+    /// Sets the document comment and saves (the Prompt for Comment OK).
+    pub fn save_with_comment(&mut self, comment: &str, save_as: bool) -> bool {
+        let comment: String = comment.chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
+        if comment != self.doc.comment {
+            self.doc.comment = comment
+        }
+        self.save_now(save_as)
+    }
+    /// Prompt for Comment dialog.
+    pub fn comment_ui(&mut self, ctx: &Context) {
+        let Some((mut text, save_as)) = self.objset.comment.take() else {
+            return;
+        };
+        let mut answer = None;
+        Window::new("Document comment")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0., 0.])
+            .show(ctx, |ui| {
+                ui.label("Comment saved with the document:");
+                ui.add(TextEdit::multiline(&mut text).desired_rows(4).desired_width(320.).char_limit(2000));
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        answer = Some(true)
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false)
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                self.save_with_comment(&text, save_as);
+            }
+            Some(false) => {}
+            None => self.objset.comment = Some((text, save_as)),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- dialog
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Page {
     #[default]
     General,
-    Warnings,
+    Building,
     OpenSave,
+    Directories,
+    Warnings,
+    Nmr,
+}
+/// A folder field of the Directories page: path text, Browse and Default.
+fn folder_row(ui: &mut Ui, label: &str, value: &mut Option<PathBuf>, default: Option<PathBuf>) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let shown = value
+            .as_ref()
+            .or(default.as_ref())
+            .map_or_else(|| "(not set)".to_string(), |p| p.display().to_string());
+        ui.add(Label::new(RichText::new(shown).monospace()).truncate());
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Browse…").clicked() {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = value.as_ref().or(default.as_ref()).filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(dir)
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                *value = Some(dir)
+            }
+        }
+        if ui.add_enabled(value.is_some(), Button::new("Default")).clicked() {
+            *value = None
+        }
+    });
+    ui.add_space(4.);
 }
 impl Editor {
     pub fn prefs_ui(&mut self, ctx: &Context) {
@@ -438,6 +780,7 @@ impl Editor {
         }
         let mut open = true;
         let mut p = get();
+        let mut doc_prefs = crate::docstyle::prefs();
         Window::new("Preferences")
             .open(&mut open)
             .collapsible(false)
@@ -446,8 +789,11 @@ impl Editor {
                 ui.horizontal(|ui| {
                     for (page, name) in [
                         (Page::General, "General"),
+                        (Page::Building, "Building/Display"),
+                        (Page::OpenSave, "Open/Save"),
+                        (Page::Directories, "Directories"),
                         (Page::Warnings, "Warnings"),
-                        (Page::OpenSave, "Open and save"),
+                        (Page::Nmr, "ChemNMR"),
                     ] {
                         ui.selectable_value(&mut self.cmds.prefs_page, page, name);
                     }
@@ -486,6 +832,26 @@ impl Editor {
                         ui.checkbox(&mut p.normalize_aromatic, "Normalize aromatic ring display");
                         ui.checkbox(&mut p.fixed_lengths, "Fixed bond lengths");
                         ui.checkbox(&mut self.snap, "Fixed bond angles");
+                        ui.checkbox(&mut p.show_chiral, "Label the Absolute stereo flag \"Chiral\"");
+                    }
+                    Page::Building => {
+                        ui.strong("Names");
+                        ui.checkbox(&mut p.iupac_numbering, "IUPAC locant placement (butan-2-ol, not 2-butanol)");
+                        ui.checkbox(&mut p.stereo_parens, "Parentheses around stereo descriptors");
+                        ui.separator();
+                        ui.strong("Display");
+                        ui.checkbox(&mut p.hide_alt_rank, "Hide attachment-point ranks of alternative groups");
+                        ui.checkbox(&mut p.show_atom_map, "Always display and print atom-map numbers")
+                            .on_hover_text("Off: map numbers show only while the Reaction Atom Map tool is active");
+                        ui.checkbox(&mut p.auto_reaction_map, "Automatic reaction mapping")
+                            .on_hover_text("A map-tool drag also maps the remaining atoms of the step");
+                        ui.checkbox(&mut doc_prefs.print_background, "Print background color");
+                        ui.checkbox(&mut p.slide_guides, "Show 35 mm slide guides (7 × 10.5 in, not printed)");
+                        ui.separator();
+                        ui.strong("Stereo flags");
+                        ui.checkbox(&mut p.mdl_show_flags, "Show stereo flags when opening MDL files");
+                        ui.checkbox(&mut p.mdl_suppress_abs, "Leave out the default Abs collection in MOL V3000");
+                        ui.checkbox(&mut p.ignore_chiral_flag, "Ignore the top-level chiral flag (Molfiles as V3000)");
                     }
                     Page::Warnings => {
                         ui.checkbox(&mut p.show_warnings, "Show chemical warnings on the canvas");
@@ -500,6 +866,32 @@ impl Editor {
                         }
                     }
                     Page::OpenSave => {
+                        Grid::new("prefs_open_save").num_columns(2).show(ui, |ui| {
+                            ui.label("Open dialog shows");
+                            let name = |e: &str| {
+                                OPEN_FILTERS.iter().find(|f| f.0 == e).map_or("All chemical drawings", |f| f.1)
+                            };
+                            ComboBox::from_id_salt("open_filter")
+                                .selected_text(name(&p.open_filter))
+                                .show_ui(ui, |ui| {
+                                    for (ext, label) in OPEN_FILTERS {
+                                        ui.selectable_value(&mut p.open_filter, ext.to_string(), label);
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Save new documents as");
+                            let name = |e: &str| SAVE_FORMATS.iter().find(|f| f.0 == e).map_or("Bondpaper (.bond)", |f| f.1);
+                            ComboBox::from_id_salt("save_format")
+                                .selected_text(name(&p.save_format))
+                                .show_ui(ui, |ui| {
+                                    for (ext, label) in SAVE_FORMATS {
+                                        ui.selectable_value(&mut p.save_format, ext.to_string(), label);
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                        ui.checkbox(&mut p.prompt_comment, "Prompt for a document comment when saving");
+                        ui.separator();
                         let mut on = p.autosave_minutes > 0;
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut on, "Save recovery information every");
@@ -508,10 +900,42 @@ impl Editor {
                             ui.label("minutes");
                             p.autosave_minutes = if on { m } else { 0 };
                         });
-                        if let Ok(d) = recovery_dir() {
-                            ui.small(format!("Recovery folder: {}", d.display()));
-                        }
                         ui.small("Unsaved drawings reopen automatically after a crash.");
+                    }
+                    Page::Directories => {
+                        ui.set_max_width(420.);
+                        let app = app_dir().ok();
+                        folder_row(ui, "Items (templates, nicknames, style sheets)", &mut p.items_dir, app.clone());
+                        folder_row(
+                            ui,
+                            "Recovery files",
+                            &mut p.recovery_dir,
+                            app.map(|a| a.join("recovery")),
+                        );
+                        folder_row(
+                            ui,
+                            "Documents (Open and Save start here)",
+                            &mut p.documents_dir,
+                            crate::docstyle::prefs().last_folder,
+                        );
+                        ui.small("Changes to the items folder apply to templates, nicknames and style sheets loaded from now on.");
+                    }
+                    Page::Nmr => {
+                        Grid::new("prefs_nmr").num_columns(2).show(ui, |ui| {
+                            ui.label("Spectrometer frequency");
+                            ui.add(DragValue::new(&mut p.nmr_mhz).range(40..=1200).suffix(" MHz"));
+                            ui.end_row();
+                            ui.label("Solvent");
+                            ComboBox::from_id_salt("nmr_solvent")
+                                .selected_text(p.nmr_solvent.clone())
+                                .show_ui(ui, |ui| {
+                                    for s in SOLVENTS {
+                                        ui.selectable_value(&mut p.nmr_solvent, s.to_string(), s);
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                        ui.small("Used in the NMR prediction window and its copied peak lists.");
                     }
                 }
                 ui.separator();
@@ -521,6 +945,9 @@ impl Editor {
             });
         if p.fixed_lengths != get().fixed_lengths {
             self.bond_tools.fixed_lengths = p.fixed_lengths;
+        }
+        if doc_prefs.print_background != crate::docstyle::prefs().print_background {
+            crate::docstyle::set_print_background(doc_prefs.print_background)
         }
         set(|old| *old = p);
         self.cmds.prefs_open = open;

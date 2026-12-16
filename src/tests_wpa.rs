@@ -319,10 +319,10 @@ fn paste_special_fasta_biopolymer_and_inchi() {
     e.paste_text(Cmd::PasteBiopolymer, "H-Ala-Gly-NH2").unwrap();
     assert_eq!(e.doc.summary().0, "C5H11N3O2");
     assert!(e.paste_text(Cmd::PasteFastaDna, ">x\nACGU").is_err());
-    // InChI items are listed but disabled with a reason.
+    // InChI items work since R4-1 (built-in InChI generator and parser).
     for c in [Cmd::CopyInchi, Cmd::CopyInchiKey, Cmd::PasteInchi] {
-        assert!(!e.enabled(c));
-        assert!(commands::unavailable(c).unwrap().contains("InChI"));
+        assert!(e.enabled(c));
+        assert!(commands::unavailable(c).is_none());
         assert!(crate::menus::COPY_AS.contains(&c) || crate::menus::PASTE_SPECIAL.contains(&c));
     }
     for c in [

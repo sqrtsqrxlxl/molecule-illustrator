@@ -23,6 +23,10 @@ pub enum Target {
     Symbol(usize),
     /// An object inside a selection of two or more objects.
     Selection,
+    /// A table (R4-6); the menu acts on the cell under the click point.
+    Table,
+    /// An Attach Data caption (R4-6).
+    Data(usize),
 }
 
 /// Single-bond styles (C1 bond codes).
@@ -70,6 +74,9 @@ pub fn target_at(d: &Doc, p: V, zoom: f32) -> Target {
         Hit::Arr(i) => Target::Arrow(i),
         Hit::Graphic(i) => Target::Figure(i),
         Hit::Empty => {
+            if let Some(t) = crate::annotate::context_target(d, p, zoom) {
+                return t;
+            }
             let mut t = d.clone();
             if t.erase_plate_item(p) {
                 Target::Plate
@@ -101,7 +108,7 @@ impl Editor {
             Target::Arrow(i) => s.arrows = vec![i],
             Target::Caption(i) => s.notes = vec![i],
             Target::Figure(i) => s.figures = vec![i],
-            Target::Canvas | Target::Plate | Target::Symbol(_) | Target::Selection => {}
+            Target::Canvas | Target::Plate | Target::Symbol(_) | Target::Selection | Target::Table | Target::Data(_) => {}
         }
         let mut t = t;
         if s.len() > 0 && !contains(&self.selection, &s) {
@@ -166,7 +173,9 @@ impl Editor {
             Target::Caption(i) => i >= self.doc.notes.len(),
             Target::Figure(i) => i >= self.doc.figures.len(),
             Target::Symbol(j) => j >= self.doc.symbols.len(),
-            Target::Plate => self.doc.plate_at(p).is_none(),
+            Target::Plate => !crate::chrom::under(&self.doc, p),
+            Target::Table => self.doc.table_at(p, 4. / self.zoom.max(0.05)).is_none(),
+            Target::Data(k) => k >= self.doc.data_attachments.len(),
             _ => false,
         };
         if stale {

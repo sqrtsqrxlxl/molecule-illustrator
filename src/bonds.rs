@@ -44,6 +44,11 @@ pub fn kind_name(k: u8) -> &'static str {
         16 => "Bold wedge",
         17 => "H-bond",
         18 => "Either double",
+        // Query bonds of the Multiple-bonds flyout (R4-5).
+        32 => "Any bond (query)",
+        36 => "Single or double (query)",
+        40 => "Single or aromatic (query)",
+        44 => "Double or aromatic (query)",
         _ => "Bond",
     }
 }
@@ -82,7 +87,8 @@ impl Editor {
         let len = if free || !self.bond_tools.fixed_lengths {
             v.length()
         } else {
-            d.bond_length()
+            // An atom's Object Settings fixed length (R4-3).
+            crate::objsettings::length_at(d, a)
         };
         a + dir * len
     }

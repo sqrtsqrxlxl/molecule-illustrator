@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 
 const UP_RIGHT: V = vec2(FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+/// `Symbol::atom` of a free-standing symbol (a reaction "+" between
+/// molecules, R4-2): its `offset` is its absolute position and it changes no
+/// atom.
+pub const FREE: usize = usize::MAX;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SymKind {
@@ -119,14 +123,14 @@ fn dir(v: V) -> V {
 }
 pub fn valid(d: &Doc) -> bool {
     d.symbols.len() <= 10000
-        && d.symbols
-            .iter()
-            .all(|s| s.offset.is_finite() && s.offset.length() < 1000.)
+        && d.symbols.iter().all(|s| {
+            s.offset.is_finite() && s.offset.length() < if s.atom == FREE { 1e7 } else { 1000. }
+        })
 }
 /// Drop symbols and arrow links whose atoms no longer exist.
 pub fn sanitize(d: &mut Doc) {
     let n = d.atoms.len();
-    d.symbols.retain(|s| s.atom < n);
+    d.symbols.retain(|s| s.atom < n || s.atom == FREE && s.kind == Plus);
     for a in &mut d.arrows {
         crate::arrows::remap(a, &|i| (i < n).then_some(i))
     }
@@ -279,7 +283,7 @@ pub fn gesture(d: &mut Doc, kind: SymKind, p: V, q: V, alt: bool, zoom: f32) {
 pub fn atom_removed(d: &mut Doc, gone: usize) {
     d.symbols.retain(|s| s.atom != gone);
     for s in &mut d.symbols {
-        s.atom -= usize::from(s.atom > gone)
+        s.atom -= usize::from(s.atom > gone && s.atom != FREE)
     }
     crate::arrows::atom_removed(d, gone)
 }
@@ -336,6 +340,13 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
     };
     let line = |a: V, b: V| Mark::Path(vec![a, b], pen);
     for s in &d.symbols {
+        if s.atom == FREE {
+            // A reaction "+" is drawn at caption size.
+            let r = free_radius(d);
+            out.push(line(s.offset - vec2(r, 0.), s.offset + vec2(r, 0.)));
+            out.push(line(s.offset - vec2(0., r), s.offset + vec2(0., r)));
+            continue;
+        }
         let Some(atom) = d.atoms.get(s.atom) else {
             continue;
         };
@@ -391,7 +402,8 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
                     ],
                     pen,
                 ));
-                if s.n > 0 {
+                // Building/Display ▸ hide alternative-group ranks (R4-3).
+                if s.n > 0 && !crate::prefs::lookup(|p| p.hide_alt_rank) {
                     out.push(Mark::Text(c, s.n.to_string(), 8. * k, ink))
                 }
             }
@@ -420,6 +432,57 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
         }
     }
     out
+}
+/// Half the width of a free-standing "+" (caption size).
+pub fn free_radius(d: &Doc) -> f32 {
+    (d.style.caption * 0.36).max(2.)
+}
+/// A free-standing "+" at `at` (R4-2).
+pub fn free_plus(at: V) -> Symbol {
+    Symbol {
+        atom: FREE,
+        kind: Plus,
+        offset: at,
+        n: 0,
+    }
+}
+/// Box of free symbol `s`.
+pub fn free_box(d: &Doc, s: &Symbol) -> emath::Rect {
+    emath::Rect::from_center_size(s.offset.to_pos2(), V::splat(2. * free_radius(d)))
+}
+/// Free symbol under `p` (tolerance in pixels at `zoom`).
+pub fn pick_free(d: &Doc, p: V, zoom: f32) -> Option<usize> {
+    let tol = 4. / zoom.max(1e-3);
+    d.symbols
+        .iter()
+        .position(|s| s.atom == FREE && free_box(d, s).expand(tol).contains(p.to_pos2()))
+}
+/// Indices of the free symbols.
+pub fn free_ids(d: &Doc) -> Vec<usize> {
+    (0..d.symbols.len()).filter(|&j| d.symbols[j].atom == FREE).collect()
+}
+/// Paste: free symbols of `clip`, moved by `delta` (their positions are
+/// absolute). Returns their new indices.
+pub fn pasted_free(d: &mut Doc, clip: &Doc, delta: V) -> Vec<usize> {
+    let first = d.symbols.len();
+    for s in clip.symbols.iter().filter(|s| s.atom == FREE) {
+        d.symbols.push(Symbol {
+            offset: s.offset + delta,
+            ..*s
+        })
+    }
+    (first..d.symbols.len()).collect()
+}
+/// Selection boxes of the selected free symbols.
+pub fn paint_selected(ids: &[usize], d: &Doc, p: &eframe::egui::Painter, o: eframe::egui::Pos2, z: f32) {
+    for s in ids.iter().filter_map(|&j| d.symbols.get(j)).filter(|s| s.atom == FREE) {
+        let b = free_box(d, s);
+        p.rect_filled(
+            emath::Rect::from_min_max(o + b.min.to_vec2() * z, o + b.max.to_vec2() * z).expand(3.),
+            3.,
+            crate::render::BLUE.gamma_multiply(0.16),
+        );
+    }
 }
 /// Palette glyph for a symbol tool, drawn by the same code.
 pub fn icon(kind: SymKind) -> Vec<Mark> {

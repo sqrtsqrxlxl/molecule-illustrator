@@ -9,6 +9,10 @@ use crate::{files::Result, model::Doc};
 /// File export writer with editable text (WP-G): `Export ▸ EMF`.
 mod records;
 pub use records::write;
+/// CDX embedded in metafile comments for the Office round trip (R4-8).
+pub mod embed;
+/// Windows Metafile export (R4-8).
+pub mod wmf;
 use resvg::usvg::{self, tiny_skia_path::PathSegment, Node, Paint, Transform};
 
 const EMR_HEADER: u32 = 1;

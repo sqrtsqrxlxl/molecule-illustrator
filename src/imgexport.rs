@@ -21,9 +21,11 @@ pub enum ImageFormat {
     Gif,
     Emf,
     Eps,
+    /// Windows Metafile (R4-8).
+    Wmf,
 }
 impl ImageFormat {
-    pub const ALL: [ImageFormat; 7] = [
+    pub const ALL: [ImageFormat; 8] = [
         ImageFormat::Png,
         ImageFormat::Bmp,
         ImageFormat::Tif,
@@ -31,6 +33,7 @@ impl ImageFormat {
         ImageFormat::Gif,
         ImageFormat::Emf,
         ImageFormat::Eps,
+        ImageFormat::Wmf,
     ];
     pub fn ext(self) -> &'static str {
         match self {
@@ -41,6 +44,7 @@ impl ImageFormat {
             ImageFormat::Gif => "gif",
             ImageFormat::Emf => "emf",
             ImageFormat::Eps => "eps",
+            ImageFormat::Wmf => "wmf",
         }
     }
     pub fn label(self) -> &'static str {
@@ -52,6 +56,7 @@ impl ImageFormat {
             ImageFormat::Gif => "GIF image",
             ImageFormat::Emf => "Enhanced metafile (EMF)",
             ImageFormat::Eps => "Encapsulated PostScript (EPS)",
+            ImageFormat::Wmf => "Windows metafile (WMF)",
         }
     }
     pub fn from_ext(ext: &str) -> Option<Self> {
@@ -93,7 +98,15 @@ impl ImageOptions {
 /// Bytes of `d` in `format`.
 pub fn export(d: &Doc, format: ImageFormat, colored: bool, o: ImageOptions) -> Result<Vec<u8>> {
     match format {
-        ImageFormat::Emf => Ok(crate::emf::write(d, colored)),
+        // Metafiles carry the drawing's CDX for the Office round trip (R4-8).
+        ImageFormat::Emf => {
+            let emf = crate::emf::write(d, colored);
+            Ok(match d.to_cdx() {
+                Ok(cdx) => crate::emf::embed::embed_emf(&emf, &cdx),
+                Err(_) => emf,
+            })
+        }
+        ImageFormat::Wmf => Ok(crate::emf::wmf::write(d, colored, d.to_cdx().ok().as_deref())),
         ImageFormat::Eps => Ok(crate::eps::write(d, colored)),
         ImageFormat::Png => {
             let px = raster(d, colored, o.dpi, o.transparent)?;

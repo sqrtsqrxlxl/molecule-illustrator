@@ -193,8 +193,8 @@ impl Table {
     }
 }
 
-/// Default tables in the hotkeys.xml format (98 entries: 57 atom, 27 bond,
-/// 14 generic).
+/// Default tables in the hotkeys.xml format (99 entries: 57 atom, 27 bond,
+/// 15 generic).
 pub const DEFAULT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Objects>
 <Object type="Atom"><Hotkeys>
@@ -297,6 +297,7 @@ pub const DEFAULT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Hotkey key="J" command="TOOLMODE" value="CYCLOPENTADIENE"/>
 <Hotkey key="g" command="TOOLMODE" value="TLCPLATE"/>
 <Hotkey key="G" command="TOOLMODE" value="ORBITAL"/>
+<Hotkey key="K" command="TOOLMODE" value="MASSFRAGMENTATION"/>
 <Hotkey key="=" command="DIALOG" value="CHOOSENICKNAME"/>
 <Hotkey key="/" command="DIALOG" value="PROPERTIES"/>
 <Hotkey key="?" command="DIALOG" value="PROPERTIES"/>
@@ -489,6 +490,10 @@ pub fn tool_mode(v: &str) -> Option<ToolMode> {
         "TLCPLATE" => return Some(ToolMode::Tlc),
         // Query Tools group, starting with the Free Site tool (WP-I).
         "QUERY" => Query(crate::enhanced::QueryTool::FreeSite),
+        // Fragmentation group (R4-2).
+        "MASSFRAGMENTATION" => MassFrag,
+        "SYNTHESIS" => SynthCut(false),
+        "RETROSYNTHESIS" => SynthCut(true),
         _ => return None,
     }))
 }
@@ -1262,7 +1267,9 @@ pub fn properties_ui(ed: &mut Editor, ctx: &Context) {
                 if ed.selection.atoms.is_empty() {
                     ed.selection.atoms = vec![i]
                 }
-                ed.atom_menu(ui)
+                ed.atom_menu(ui);
+                // Translation, abundance, abnormal valence, link node (R4-5).
+                crate::query_ext::atom_properties_ui(ed, ui)
             }
             PropTarget::Bond(i) if i < ed.doc.bonds.len() => bond_properties(ed, ui, i),
             PropTarget::Selection if !ed.selection.atoms.is_empty() => ed.atom_menu(ui),
@@ -1345,10 +1352,10 @@ mod tests {
     }
 
     #[test]
-    fn default_table_has_98_entries() {
+    fn default_table_has_99_entries() {
         let t = Table::builtin();
-        assert_eq!((t.atom.len(), t.bond.len(), t.generic.len()), (57, 27, 14));
-        assert_eq!(t.len(), 98);
+        assert_eq!((t.atom.len(), t.bond.len(), t.generic.len()), (57, 27, 15));
+        assert_eq!(t.len(), 99);
         assert!(parse_xml(DEFAULT_XML).unwrap().warnings.is_empty());
     }
 

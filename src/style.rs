@@ -32,6 +32,17 @@ pub struct DrawingStyle {
     /// drawing units (Document Settings ▸ Drawing, WP-G).
     #[serde(default = "default_margin_width")]
     pub margin_width: f32,
+    /// Page Setup ▸ Scaling: printed size as a multiple of the document
+    /// scale (1 = 100 %), applied to printing and PDF pages (R4-4).
+    #[serde(default = "default_page_scale")]
+    pub page_scale: f32,
+    /// Page Setup ▸ Paper source: the printer bin (`DMBIN_*` number); 0 lets
+    /// the printer choose (R4-4, `crate::pagesize`).
+    #[serde(default)]
+    pub paper_source: u16,
+}
+fn default_page_scale() -> f32 {
+    1.
 }
 /// Margin width that reproduces the clearance used before the setting existed.
 pub const MARGIN_WIDTH: f32 = 2.;
@@ -43,6 +54,14 @@ pub enum Paper {
     A4,
     Letter,
     Drawing,
+    // R4-4 additions (add-only); sizes and names in `crate::pagesize`.
+    Legal,
+    Tabloid,
+    A3,
+    A5,
+    B5,
+    /// Custom width and height in points (portrait orientation).
+    Custom(f32, f32),
 }
 impl Default for DrawingStyle {
     fn default() -> Self {
@@ -64,6 +83,8 @@ impl Default for DrawingStyle {
             chain_angle: 120.,
             rxn_numbers: Default::default(),
             margin_width: MARGIN_WIDTH,
+            page_scale: 1.,
+            paper_source: 0,
         }
     }
 }
@@ -80,6 +101,8 @@ impl DrawingStyle {
             && (1..=6).contains(&self.png_scale)
             && (10.0..=200.).contains(&self.bond_length)
             && (0.0..=24.).contains(&self.margin_width)
+            && crate::pagesize::valid_scale(self.page_scale)
+            && self.paper.valid()
     }
     pub fn color(self) -> Color32 {
         Color32::from_rgb(self.ink[0], self.ink[1], self.ink[2])
@@ -103,7 +126,7 @@ impl Doc {
     pub fn pdf(&self, colored: bool) -> Result<Vec<u8>> {
         let style = self.style;
         let svg = self.svg(colored);
-        let source = if style.paper == Paper::Drawing && style.scale == 1. {
+        let source = if style.paper == Paper::Drawing && style.scale == 1. && style.page_scale == 1. {
             svg
         } else {
             // Shared with the canvas page outline so both always agree.
@@ -148,9 +171,7 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             ui.label("PDF");
-            ui.selectable_value(&mut s.paper, Paper::A4, "A4");
-            ui.selectable_value(&mut s.paper, Paper::Letter, "Letter");
-            ui.selectable_value(&mut s.paper, Paper::Drawing, "Drawing");
+            crate::pagesize::paper_combo(ui, "style_paper", &mut s.paper);
         });
         if s.paper != Paper::Drawing {
             ui.checkbox(&mut s.landscape, "Landscape");

@@ -318,7 +318,7 @@ pub fn gesture(ed: &Editor, edit_mode: bool, d: &mut Doc, ids: &mut Selection, p
                 set_world(f, &w);
                 ids.figures = vec![i];
             } else {
-                d.figures.remove(i);
+                crate::groups::remove_object(d, crate::groups::Kind::Figure, i);
             }
         }
         return;

@@ -58,6 +58,17 @@ pub struct Atom {
     /// `Some(true)` shows the indicator, `Some(false)` erased (WP-I).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stereo_shown: Option<bool>,
+    /// Object Settings: drawing values that override the document (R4-3,
+    /// `crate::objsettings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obj_style: Option<crate::objsettings::ObjStyle>,
+    /// Link node: this atom repeats `.0`…`.1` times in its chain (R4-5,
+    /// `crate::query_ext`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<(u8, u8)>,
+    /// Show Query Indicator: `None` shows it, `Some(false)` hides it (R4-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_shown: Option<bool>,
 }
 pub fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -100,6 +111,17 @@ pub struct BondMeta {
     /// Show Stereochemistry (E/Z) for this bond, as `Atom::stereo_shown` (WP-I).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stereo_shown: Option<bool>,
+    /// Object Settings: bond drawing values that override the document
+    /// (R4-3, `crate::objsettings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obj_style: Option<crate::objsettings::ObjStyle>,
+    /// Show Query Indicator for a query bond: `None` shows it (R4-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_shown: Option<bool>,
+    /// Show Reaction Indicator for the reaction-centre mark: `None` shows
+    /// it (R4-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rxn_shown: Option<bool>,
 }
 pub const MAX_BOND_KIND: u8 = 18;
 /// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
@@ -132,6 +154,9 @@ pub struct Doc {
     pub arrows: Vec<crate::arrows::Shaft>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plates: Vec<crate::tlc::Plate>,
+    /// Gel electrophoresis plates (R4-7, `crate::gel`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gels: Vec<crate::gel::Gel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bond_meta: Vec<BondMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -158,6 +183,22 @@ pub struct Doc {
     /// Absolute / Racemic / Relative stereo flags (WP-I, `crate::enhanced`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stereo_flags: Vec<crate::enhanced::StereoFlag>,
+    /// Document comment (Preferences ▸ Open/Save ▸ Prompt for Comment;
+    /// CDXML `Comment`) (R4-3).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// Stoichiometry grids under reaction arrows (R4-2, `crate::stoich`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<crate::stoich::Grid>,
+    /// Tables (R4-6, `crate::table`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<crate::table::Table>,
+    /// Keyword annotations of objects and of the document (R4-6, `crate::annotate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<crate::annotate::Annotation>,
+    /// Attach Data fields, MDL data S-groups (R4-6, `crate::annotate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_attachments: Vec<crate::annotate::DataAttachment>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -189,6 +230,9 @@ impl Doc {
             free_sites: None,
             stereo_group: None,
             stereo_shown: None,
+            obj_style: None,
+            link: None,
+            query_shown: None,
         });
         self.atoms.len() - 1
     }

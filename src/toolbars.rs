@@ -102,6 +102,7 @@ impl Toolbar {
                 (NmrWindow, "NMR"),
                 (CleanUpStructure, "Clean"),
                 (CleanUpReaction, "Clean Rxn"),
+                (AnalyzeStoichiometry, "Stoich"),
                 (CheckStructure, "Check"),
                 (ExpandLabel, "Expand"),
                 (ContractLabel, "Contract"),

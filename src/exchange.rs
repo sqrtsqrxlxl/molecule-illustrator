@@ -223,6 +223,9 @@ pub fn median_bond(d: &Doc) -> Option<f32> {
     })
 }
 
+/// Largest width or height that autoscale produces.
+const MAX_SCALED_EXTENT: f32 = 1e5;
+
 /// Autoscale on paste or insert: scales `d` about its centre so that its
 /// median bond length equals `target` (drawing units). Caption text with an
 /// explicit size scales by the same ratio. Returns the factor applied.
@@ -233,6 +236,12 @@ pub fn autoscale(d: &mut Doc, target: f32) -> f32 {
         return 1.;
     }
     let (lo, hi) = d.bounds();
+    // A drawing whose median bond is tiny next to its size (overlapping
+    // atoms, a large plate) would grow past the 1e6 coordinate limit of
+    // `.bond` files: keep it as drawn.
+    if ((hi - lo) * k).max_elem() > MAX_SCALED_EXTENT {
+        return 1.;
+    }
     let c = (lo + hi) * 0.5;
     crate::selection::Selection::all(d).map(d, |v: V| c + (v - c) * k);
     for note in &mut d.notes {

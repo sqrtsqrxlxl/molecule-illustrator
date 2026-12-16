@@ -73,6 +73,8 @@ pub enum Panel {
     /// Bracket usage, repeat pattern, flip type and properties (WP-I
     /// `bracket_context_menu`).
     Bracket(usize),
+    /// Apply Object Settings from ▸ saved style sheets (R4-3).
+    ObjectSheets,
 }
 /// Context actions that are not menu-bar commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +108,8 @@ pub enum Act {
     PlateFlag(V, PlateFlag),
     PlateEditor(V),
     PlateDelete(V),
+    /// TLC spot styles/colours/ticks and gel actions (R4-7, `crate::chrom`).
+    Chrom(V, crate::chrom::ChromAct),
     /// Add Frame: kind and shadow (WP-C).
     Frame(FigureKind, bool),
     /// Bond ▸ Reaction Center (WP-F).
@@ -118,6 +122,25 @@ pub enum Act {
     DocumentSettings,
     /// Structure ▸ R-Logic… (WP-I).
     RLogic,
+    /// Object Settings… for the selection or the clicked object (R4-3).
+    ObjectSettings(Pick),
+    /// Apply Object Settings from ▸ (R4-3).
+    ApplyObjectSettings(Pick, crate::objsettings::Source),
+    /// Stoichiometry grid context actions (R4-2).
+    Grid(crate::stoich::GridAct),
+    /// Translation, abundance, abnormal valence, link node and indicator
+    /// toggles (R4-5, `crate::query_ext`).
+    Query(crate::query_ext::QAct),
+    /// Tables, annotations and attached data (R4-6, `crate::annotate`).
+    Annot(crate::annotate::AnnotAct),
+}
+/// The object a context menu's Object Settings acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Selection,
+    Atom(usize),
+    Bond(usize),
+    Caption(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlateFlag {
@@ -150,12 +173,13 @@ fn sub(title: &'static str, items: Vec<Item>) -> Item {
     Item::Sub(title, items, true)
 }
 
-pub const COPY_AS: [Cmd; 8] = [
+pub const COPY_AS: [Cmd; 9] = [
     Cmd::CopyCdxml,
     Cmd::CopySmiles,
     Cmd::CopyMolV3000,
     Cmd::CopyMolfile,
     Cmd::CopyHelm,
+    Cmd::CopyHelmNatural,
     Cmd::CopyInchi,
     Cmd::CopyInchiKey,
     Cmd::CopyImage,
@@ -278,17 +302,37 @@ pub const TRANSFORMS: [Cmd; 6] = [
     Cmd::Rotate,
     Cmd::Scale,
 ];
-/// Generic labels offered by Insert Generic Label.
-pub const GENERICS: [(&str, &str); 5] = [
-    ("A", "A — any atom except H"),
-    ("M", "M — any metal"),
-    ("Q", "Q — any heteroatom"),
-    ("X", "X — any halogen"),
-    ("R", "R — any group"),
-];
+
+/// Object Settings… and Apply Object Settings from ▸ (R4-3) for `pick`.
+fn object_settings_items(e: &Editor, pick: Pick) -> Vec<Item> {
+    use crate::objsettings::Source;
+    let enabled = pick != Pick::Selection || crate::objsettings::applicable(&e.doc, &e.selection);
+    vec![
+        Item::Act {
+            text: "Object Settings…".into(),
+            act: Act::ObjectSettings(pick),
+            on: None,
+            enabled,
+        },
+        Item::Sub(
+            "Apply Object Settings from",
+            vec![
+                act("Current Document", Act::ApplyObjectSettings(pick, Source::Document)),
+                Item::Panel(Panel::ObjectSheets),
+                act("Other…", Act::ApplyObjectSettings(pick, Source::Other)),
+            ],
+            enabled,
+        ),
+    ]
+}
 
 /// The menu-bar layout.
 pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
+    let mut v = menu_items(e, menu);
+    crate::annotate::menu_extras(e, menu, &mut v);
+    v
+}
+fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
     use Cmd::*;
     let sel = e.selection.len() > 0;
     match menu {
@@ -326,6 +370,7 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
             v.extend(cmds(&[SelectAll, InvertSelection]));
             v.push(Item::Sep);
             v.push(Item::Cmd(InsertFile));
+            crate::biopolymer::copy_as_extras(&mut v);
             v
         }
         Menu::View => {
@@ -370,6 +415,8 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
             v.push(Item::Cmd(CenterOnPage));
             v.push(Item::Sep);
             v.push(Item::Sub("Add Frame", vec![Item::Panel(Panel::AddFrame)], sel));
+            v.push(Item::Sep);
+            v.extend(object_settings_items(e, Pick::Selection));
             v
         }
         Menu::Structure => {
@@ -405,8 +452,11 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
             v.push(act("R-Logic…", Act::RLogic));
             v.push(Item::Sep);
             v.extend(cmds(&[NameToStructure, StructureToName, NmrWindow]));
+            v.extend(cmds(crate::names_ui::STRUCTURE_MENU));
+            v.extend(cmds(crate::stoich::STRUCTURE_MENU));
             v.push(sub("Analysis", vec![Item::Panel(Panel::Analysis)]));
             v.push(Item::Sep);
+            v.extend(crate::query_ext::structure_menu());
             v.push(Item::Cmd(FindSubstructure));
             v.push(sub("Query", vec![Item::Panel(Panel::Query)]));
             v.push(Item::Cmd(InsertSequence));
@@ -478,6 +528,14 @@ fn reaction_stereo(e: &Editor, i: usize) -> Item {
 
 /// Context-menu layout for a right-click target at world point `p`.
 pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
+    if let Some(v) = crate::stoich::context_items(e, t, p) {
+        return v;
+    }
+    let mut v = context_items(e, t, p);
+    crate::annotate::context_extras(e, t, p, &mut v);
+    v
+}
+fn context_items(e: &Editor, t: Target, p: V) -> Vec<Item> {
     let d = &e.doc;
     match t {
         Target::Canvas => {
@@ -521,6 +579,8 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(Item::Sep);
             v.extend(cmds(&[Cmd::AddMultiCenterAttachment, Cmd::AddVariableAttachment]));
             v.push(Item::Sep);
+            v.extend(object_settings_items(e, Pick::Selection));
+            v.push(Item::Sep);
             v.extend(cmds(&[Cmd::Cut, Cmd::Copy, Cmd::Clear]));
             v
         }
@@ -546,10 +606,7 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
                     a.show_c == Some(true),
                 ));
             }
-            v.push(sub(
-                "Insert Generic Label",
-                GENERICS.iter().map(|&(l, text)| act(text, Act::Generic(i, l))).collect(),
-            ));
+            v.push(crate::query_ext::generic_label_menu(i));
             v.push(Item::Sep);
             v.push(Item::Cmd(Cmd::AtomProperties));
             v.push(sub("Atom Properties", vec![Item::Panel(Panel::AtomProperties)]));
@@ -581,8 +638,11 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(Item::Cmd(Cmd::ShowStereo));
             v.push(reaction_stereo(e, i));
             v.push(sub("Enhanced Stereochemistry", vec![Item::Panel(Panel::EnhancedStereo)]));
+            v.extend(crate::query_ext::atom_context(e, i));
             v.push(Item::Sep);
             v.push(Item::Panel(Panel::Warnings(crate::warnings::Spot::Atom(i))));
+            v.push(Item::Sep);
+            v.extend(object_settings_items(e, Pick::Atom(i)));
             v.push(Item::Sep);
             v.push(Item::Cmd(Cmd::Clear));
             v
@@ -643,26 +703,31 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(act("Send Bond to Back", Act::BondFront(i, false)));
             v.push(Item::Cmd(Cmd::BondProperties));
             v.push(reaction_center(e, i));
+            v.extend(crate::query_ext::bond_context(e, i));
             v.push(colors());
             v.push(molecule(d.bonds[i].0));
             v.push(Item::Sep);
             v.push(Item::Panel(Panel::Warnings(crate::warnings::Spot::Bond(i))));
             v.push(Item::Sep);
+            v.extend(object_settings_items(e, Pick::Bond(i)));
+            v.push(Item::Sep);
             v.push(Item::Cmd(Cmd::Clear));
             v
         }
-        Target::Arrow(_) => vec![
-            sub("Arrow Style", vec![Item::Panel(Panel::ArrowStyle)]),
-            Item::Cmd(Cmd::ReverseArrow),
-            sub("Arrow Options", vec![Item::Panel(Panel::ArrowOptions)]),
-            sub("Curves", cmds(&CURVE_TIPS)),
-            Item::Sep,
-            colors(),
-            Item::Sep,
-            Item::Cmd(Cmd::BringToFront),
-            Item::Cmd(Cmd::SendToBack),
-            Item::Cmd(Cmd::Clear),
-        ],
+        Target::Arrow(i) => {
+            let mut v = vec![
+                sub("Arrow Style", vec![Item::Panel(Panel::ArrowStyle)]),
+                Item::Cmd(Cmd::ReverseArrow),
+                sub("Arrow Options", vec![Item::Panel(Panel::ArrowOptions)]),
+                sub("Curves", cmds(&CURVE_TIPS)),
+            ];
+            v.extend(crate::stoich::arrow_items(e, i));
+            v.push(Item::Sep);
+            v.push(colors());
+            v.push(Item::Sep);
+            v.extend(cmds(&[Cmd::BringToFront, Cmd::SendToBack, Cmd::Clear]));
+            v
+        }
         Target::Caption(i) => {
             let mut v = vec![act("Edit Text…", Act::EditCaption(i)), Item::Sep];
             v.extend(cmds(&TEXT_STYLES));
@@ -670,6 +735,9 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(sub("Alignment", cmds(&TEXT_ALIGN)));
             v.push(Item::Panel(Panel::CaptionText(i)));
             v.push(colors());
+            v.push(Item::Sep);
+            v.push(Item::Panel(Panel::Warnings(crate::warnings::Spot::Caption(i))));
+            v.extend(object_settings_items(e, Pick::Caption(i)));
             v.push(Item::Sep);
             v.extend(cmds(&[Cmd::BringToFront, Cmd::SendToBack, Cmd::Clear]));
             v
@@ -713,33 +781,9 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             Item::Sep,
             act("Delete Symbol", Act::SymbolDelete(j)),
         ],
-        Target::Plate => {
-            let plate = d.plate_at(p).map(|k| &d.plates[k]);
-            let lanes = plate.map_or(0, |pl| pl.lanes.len());
-            let flag = |text: &str, f: PlateFlag, on: bool| check(text, Act::PlateFlag(p, f), on);
-            let mut v = vec![
-                act("Add Lane", Act::PlateAddLane(p)),
-                act("Duplicate Lane", Act::PlateDuplicateLane(p)),
-                Item::Act {
-                    text: "Delete Lane".into(),
-                    act: Act::PlateDeleteLane(p),
-                    on: None,
-                    enabled: lanes > 1,
-                },
-                act("Add Spot", Act::PlateAddSpot(p)),
-                Item::Sep,
-            ];
-            if let Some(pl) = plate {
-                v.push(flag("Show Rf", PlateFlag::Rf, pl.rf_labels));
-                v.push(flag("Show Origin", PlateFlag::Origin, pl.origin_line));
-                v.push(flag("Show Solvent Front", PlateFlag::Front, pl.front_line));
-                v.push(flag("Show Borders", PlateFlag::Borders, pl.border));
-                v.push(Item::Sep);
-            }
-            v.push(act("Plate Editor…", Act::PlateEditor(p)));
-            v.push(act("Delete Spot or Plate", Act::PlateDelete(p)));
-            v
-        }
+        Target::Plate => crate::chrom::context_items(e, p),
+        // Filled by `crate::annotate::context_extras` (R4-6).
+        Target::Table | Target::Data(_) => vec![],
     }
 }
 
@@ -783,6 +827,31 @@ pub fn flat_acts(items: &[Item]) -> Vec<(String, Act, bool)> {
 }
 
 impl Editor {
+    /// Selects the context menu's object for Object Settings unless the
+    /// selection already holds it.
+    fn pick_for_settings(&mut self, pick: Pick) {
+        let s = &self.selection;
+        let keep = match pick {
+            Pick::Selection => true,
+            Pick::Atom(i) => s.atoms.contains(&i),
+            Pick::Bond(k) => {
+                s.bonds.contains(&k)
+                    || self.doc.bonds.get(k).is_some_and(|b| s.atoms.contains(&b.0) && s.atoms.contains(&b.1))
+            }
+            Pick::Caption(k) => s.notes.contains(&k),
+        };
+        if keep {
+            return;
+        }
+        let mut s = crate::selection::Selection::default();
+        match pick {
+            Pick::Atom(i) if i < self.doc.atoms.len() => s.atoms = vec![i],
+            Pick::Bond(k) if k < self.doc.bonds.len() => s.bonds = vec![k],
+            Pick::Caption(k) if k < self.doc.notes.len() => s.notes = vec![k],
+            _ => return,
+        }
+        self.selection = s
+    }
     pub fn show_items(&mut self, ui: &mut Ui, ctx: &Context, items: &[Item]) {
         for it in items {
             match it {
@@ -836,6 +905,7 @@ impl Editor {
                         self.save(ext, true);
                     }
                 }
+                self.rdf_export_items(ui);
                 ui.separator();
                 // PNG, BMP, TIF, JPG, GIF, EMF, EPS with dpi (WP-G).
                 self.image_export_menu(ui);
@@ -882,6 +952,7 @@ impl Editor {
             Panel::StyleSheets => self.style_sheet_menu(ui),
             Panel::EnhancedStereo => self.enhanced_menu(ui),
             Panel::Bracket(k) => self.bracket_context_menu(ui, k),
+            Panel::ObjectSheets => self.object_sheets_menu(ui),
         }
     }
     /// Runs a context action.
@@ -889,11 +960,23 @@ impl Editor {
         let mut d = self.doc.clone();
         let name: &str = match a {
             Act::EditLabel(i) => return self.open_label_editor(i),
+            Act::Chrom(p, c) => return self.chrom_act(p, c),
             Act::DocumentSettings => return self.open_document_settings(),
+            Act::ObjectSettings(pick) => {
+                self.pick_for_settings(pick);
+                return self.open_object_settings();
+            }
+            Act::ApplyObjectSettings(pick, src) => {
+                self.pick_for_settings(pick);
+                return self.apply_object_settings_from(src);
+            }
+            Act::Annot(x) => return self.annot_act(x),
             Act::RLogic => {
                 self.query_search.dialogs.rlogic = true;
                 return;
             }
+            Act::Grid(g) => return crate::stoich::run(self, g, ctx),
+            Act::Query(q) => return self.query_act(q),
             Act::RepeatLabel(i) => {
                 self.cmds.action = Some("Atom Label".into());
                 return self.repeat_label(i);
@@ -911,6 +994,7 @@ impl Editor {
                     "A" => Generic::Any,
                     "Q" => Generic::Hetero,
                     "X" => Generic::Halogen,
+                    _ if crate::query_ext::is_named(l) => return self.set_generic_name(i, l),
                     _ => {
                         self.cmds.action = Some("Generic Label".into());
                         return self.apply_label(&[i], l);
@@ -922,6 +1006,7 @@ impl Editor {
                     generic: g,
                     list: vec![],
                     not: false,
+                    name: String::new(),
                     ..q
                 };
                 atom.query = Some(Box::new(q));
@@ -1188,7 +1273,9 @@ mod tests {
         };
         let items = context_layout(&e, Target::Atom(i), V::ZERO);
         let generics = flat_acts(submenu(&items, "Insert Generic Label").unwrap());
-        assert_eq!(generics.len(), 5);
+        // The element-level generics plus the Reaxys submenus (R4-5).
+        assert!(generics.len() >= 5);
+        assert!(submenu(submenu(&items, "Insert Generic Label").unwrap(), "Cyclic").is_some());
         e.act(Act::Generic(i, "Q"), &ctx);
         assert_eq!(crate::query::label(&e.doc.atoms[i]), "Q");
         e.act(Act::Generic(i, "R"), &ctx);

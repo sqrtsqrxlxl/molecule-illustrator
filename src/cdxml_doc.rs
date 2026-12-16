@@ -89,7 +89,7 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
     let yes = |v: bool| if v { "yes" } else { "no" };
     let travel = (p.origin_y() - p.front_y()).max(1e-3);
     let mut s = format!(
-        r#"<tlcplate id="{id}" TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" OriginFraction="{}" SolventFrontFraction="{}" ShowOrigin="{}" ShowSolventFront="{}" ShowBorders="{}" BondpaperRfLabels="{}" BondpaperOriginMarks="{}" BondpaperLaneLabels="{}" BondpaperSolvent="{}"{}>"#,
+        r#"<tlcplate id="{id}" TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" OriginFraction="{}" SolventFrontFraction="{}" ShowOrigin="{}" ShowSolventFront="{}" ShowBorders="{}" BondpaperRfLabels="{}" BondpaperOriginMarks="{}" BondpaperLaneLabels="{}" BondpaperSolvent="{}"{}{}>"#,
         pt(a),
         pt(b),
         pt(c),
@@ -103,7 +103,8 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
         yes(p.origin_marks),
         yes(p.lane_labels),
         escape(&p.solvent),
-        color_attribute(Some(p.spot_color), colors)
+        color_attribute(Some(p.spot_color), colors),
+        crate::tlc::plate_xml_extra(p)
     );
     *id += 1;
     for lane in &p.lanes {
@@ -111,12 +112,13 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
         *id += 1;
         for spot in &lane.spots {
             s += &format!(
-                r#"<tlcspot id="{id}" Rf="{}" Width="{}" Height="{}" Tail="{}" ShowRf="{}"/>"#,
+                r#"<tlcspot id="{id}" Rf="{}" Width="{}" Height="{}" Tail="{}" ShowRf="{}"{}/>"#,
                 num(spot.rf),
                 num(spot.size * 2. * k),
-                num(spot.size * 1.4 * k),
+                num(spot.ry() * 2. * k),
                 num(spot.tail * travel * k),
-                yes(p.rf_labels)
+                yes(p.rf_labels),
+                crate::tlc::spot_xml(spot, colors)
             );
             *id += 1
         }
@@ -136,7 +138,7 @@ pub fn write(d: &Doc) -> String {
     };
     let mut s = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}">"#,
+<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}"{}>"#,
         num(st.bond_length * k),
         num(st.stroke * k),
         num(st.bold * k),
@@ -144,6 +146,7 @@ pub fn write(d: &Doc) -> String {
         num(st.chain_angle),
         num(st.label * k),
         num(st.caption * k),
+        crate::objsettings::root_cdxml(d),
     );
     // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial.
     s += &crate::fonts::cdxml_table(d.notes.iter().map(|n| n.2.font.as_deref()));
@@ -182,23 +185,25 @@ pub fn write(d: &Doc) -> String {
                 continue;
             }
             x += &format!(
-                r#"<n id="{}" p="{}" {}{}/>"#,
+                r#"<n id="{}" p="{}" {}{}{}/>"#,
                 j + 2,
                 pos(d.atoms[j].p),
                 crate::attach::cdxml_attributes(d, j)
                     .unwrap_or_else(|| atom_attributes(&d.atoms[j])),
-                color_attribute(d.atoms[j].color, &mut colors)
+                color_attribute(d.atoms[j].color, &mut colors),
+                crate::objsettings::atom_cdxml(d, j)
             )
         }
         for (bi, &Bond(a, b, kind)) in d.bonds.iter().enumerate() {
             if group.contains(&a) {
                 x += &format!(
-                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}/>"#,
+                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}{}/>"#,
                     crate::exchange::z_order(d, bi),
                     a + 2,
                     b + 2,
                     bond_attributes(d, bi, kind),
-                    color_attribute(d.meta(bi).color, &mut colors)
+                    color_attribute(d.meta(bi).color, &mut colors),
+                    crate::objsettings::bond_cdxml(d, bi)
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);
                 next += 1
@@ -248,6 +253,27 @@ pub fn write(d: &Doc) -> String {
         }
         items.push((x, group.iter().map(|&j| (Kind::Atom, j)).collect()));
     }
+    // Free-standing reaction "+" signs (R4-2): a Plus symbol without a
+    // represented atom.
+    for sym in d.symbols.iter().filter(|s| s.atom == crate::symbols::FREE) {
+        let r = crate::symbols::free_box(d, sym);
+        let (a, b) = (at(r.min.to_vec2()), at(r.max.to_vec2()));
+        items.push((
+            format!(
+                r#"<graphic id="{next}" BoundingBox="{} {} {} {}" GraphicType="Symbol" SymbolType="Plus"/>"#,
+                num(a.x),
+                num(a.y),
+                num(b.x),
+                num(b.y)
+            ),
+            vec![],
+        ));
+        next += 1
+    }
+    // Stoichiometry grids (R4-2).
+    for g in 0..d.grids.len() {
+        items.push((crate::stoich::to_cdxml(d, g, &mut next, &at, k), vec![]));
+    }
     for (i, note) in d.notes.iter().enumerate() {
         items.push((note.xml(&pos(note.0), next, d.style, &mut colors), vec![(Kind::Note, i)]));
         next += 1;
@@ -282,6 +308,12 @@ pub fn write(d: &Doc) -> String {
     }
     for p in &d.plates {
         items.push((plate_xml(p, &mut next, k, &at, &mut colors), vec![]));
+    }
+    // Tables, annotations and attached data (R4-6).
+    items.extend(crate::table::cdxml(d, &mut next, &at, k, &mut colors).into_iter().map(|x| (x, vec![])));
+    crate::annotate::cdxml_patch(d, &mut items, &mut next, &pos, k, &mut colors);
+    for g in &d.gels {
+        items.push((g.to_cdxml(&mut next, k, &at, &mut colors), vec![]));
     }
     // Polymer bracket S-groups and stereo flags (WP-I).
     items.push((crate::brackets::cdxml_extras(d, &pos, &mut next), vec![]));
@@ -368,7 +400,7 @@ pub fn write(d: &Doc) -> String {
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
-    s + "</page></CDXML>"
+    s + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>"
 }
 
 // ------------------------------------------------------------------ reading
@@ -440,6 +472,7 @@ pub fn plate_from(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Result<
     p.rf_labels = yes("BondpaperRfLabels", true);
     p.origin_marks = yes("BondpaperOriginMarks", true);
     p.lane_labels = yes("BondpaperLaneLabels", true);
+    crate::tlc::plate_from_extra(n, &mut p);
     p.solvent = n.attribute("BondpaperSolvent").unwrap_or("").chars().take(200).collect();
     if let Some(c) = n
         .attribute("color")
@@ -464,10 +497,15 @@ pub fn plate_from(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Result<
                 .children()
                 .filter(|s| s.has_tag_name("tlcspot"))
                 .take(64)
-                .map(|s| Spot {
-                    rf: attr_f32(s, "Rf").unwrap_or(0.5).clamp(0., 1.),
-                    size: (attr_f32(s, "Width").unwrap_or(12. / scale) * scale / 2.).clamp(1., 60.),
-                    tail: (attr_f32(s, "Tail").unwrap_or(0.) * scale / travel).clamp(0., 1.),
+                .map(|s| {
+                    let mut spot = Spot {
+                        rf: attr_f32(s, "Rf").unwrap_or(0.5).clamp(0., 1.),
+                        size: (attr_f32(s, "Width").unwrap_or(12. / scale) * scale / 2.).clamp(1., 60.),
+                        tail: (attr_f32(s, "Tail").unwrap_or(0.) * scale / travel).clamp(0., 1.),
+                        ..Spot::default()
+                    };
+                    crate::tlc::spot_from_xml(s, &mut spot, scale, colors);
+                    spot
                 })
                 .collect(),
         })
@@ -522,6 +560,11 @@ pub fn finish(
                 .children()
                 .filter(|r| r.has_tag_name("represent"))
                 .find_map(|r| map.get(r.attribute("object")?).copied());
+            // A Plus representing no atom is a reaction "+" (R4-2).
+            if kind == SymKind::Plus && !n.children().any(|r| r.has_tag_name("represent")) {
+                d.symbols.push(crate::symbols::free_plus(c));
+                continue;
+            }
             let Some(atom) = linked.or_else(|| d.near(c, 2. * L)) else {
                 continue;
             };

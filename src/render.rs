@@ -103,6 +103,8 @@ impl Doc {
         // Ring fills and highlight halos go under everything (WP-C).
         let mut items: Vec<_> = crate::colors::underlay(self);
         items.extend(self.plates.iter().flat_map(|p| p.marks()));
+        items.extend(crate::annotate::marks(self));
+        items.extend(self.gels.iter().flat_map(|g| g.marks()));
         items.extend(self.figures.iter().flat_map(|f| f.marks()));
         let vals = self.valences();
         let style = self.style;
@@ -119,42 +121,19 @@ impl Doc {
                 || vals[i] == 0 && !self.bonds.iter().any(|b| b.0 == i || b.1 == i))
         };
         // Bond kinds, double-bond placement and crossing gaps: crate::bonds.
+        // Object Settings: each bond in its own style (R4-3).
         items.extend(crate::colors::bond_marks(
             self,
-            crate::bonds::marks_per_bond(self, &visible),
+            crate::objsettings::marks_per_bond(self, &visible),
             &visible,
         ));
         items.extend(crate::aromatic::marks(self));
         let graph = std::cell::OnceCell::new();
+        // Atom-map numbers unless Always display is off (R4-3).
+        if crate::prefs::lookup(|p| p.show_atom_map) {
+            items.extend(crate::objsettings::map_marks(self));
+        }
         for (i, a) in self.atoms.iter().enumerate() {
-            if a.map != 0 {
-                let down = vec2(0., 1.);
-                let mut directions = vec![down, vec2(0., -1.), vec2(0.7, 0.8), vec2(-0.7, 0.8)];
-                if a.q != 0 || a.isotope != 0 || !a.radical.absent() {
-                    directions.remove(1);
-                }
-                let score = |dir: V| {
-                    self.bonds
-                        .iter()
-                        .filter(|b| b.0 == i || b.1 == i)
-                        .map(|b| {
-                            (self.atoms[b.0 + b.1 - i].p - a.p)
-                                .normalized()
-                                .dot(dir.normalized())
-                        })
-                        .fold(-1f32, f32::max)
-                };
-                let dir = directions
-                    .into_iter()
-                    .min_by(|x, y| score(*x).total_cmp(&score(*y)))
-                    .unwrap_or(down);
-                items.push(Text(
-                    a.p + dir * 19.,
-                    format!(":{}", a.map),
-                    11.,
-                    Color32::from_rgb(0, 117, 115),
-                ));
-            }
             if !visible(i) {
                 continue;
             }
@@ -323,6 +302,7 @@ impl Doc {
         for note in &self.notes {
             items.extend(note.layout(style).1.into_iter().map(CaptionSpan))
         }
+        items.extend(crate::stoich::marks(self));
         items
     }
     pub fn raster(

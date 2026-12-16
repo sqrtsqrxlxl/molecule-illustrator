@@ -81,7 +81,7 @@ fn cdxml_color(n: roxmltree::Node, table: &[[u8; 3]]) -> Option<[u8; 3]> {
 /// CDXML attributes of bond `i` with kind `k` (order, display, position).
 pub fn bond_attributes(d: &Doc, i: usize, k: u8) -> String {
     if crate::query::is_query_bond(k) {
-        return crate::query::cdxml_bond(k);
+        return crate::query::cdxml_bond(k) + &crate::query_ext::cdxml_bond(d, i);
     }
     let (order, display, display2) = crate::exchange::cdxml_bond(k);
     let mut s = String::new();
@@ -94,6 +94,7 @@ pub fn bond_attributes(d: &Doc, i: usize, k: u8) -> String {
         s += &format!(r#" DoublePosition="{p}""#)
     }
     s += &crate::reaction_flags::cdxml_bond(d, i);
+    s += &crate::query_ext::cdxml_bond(d, i);
     s.trim_start().to_string()
 }
 impl Doc {
@@ -104,6 +105,9 @@ impl Doc {
             "rxn" => Self::rxn(s)?,
             "cml" => crate::cml::read(s)?,
             "sdf" => Self::sdf(s)?,
+            // RDfile and RGfile (R4-8).
+            "rdf" => crate::rdf::read(s)?,
+            "rgf" | "rg" => Self::mol(s)?,
             "smi" => Self::from_smiles(s)?,
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
@@ -135,11 +139,14 @@ impl Doc {
             || d.figures.iter().any(|f| !f.valid())
             || d.plates.len() > 256
             || d.plates.iter().any(|p| !p.valid())
+            || d.gels.len() > 256
+            || d.gels.iter().any(|g| !g.valid())
             || d.notes.iter().any(|n| !valid(n.0) || !n.valid())
             || d.arrows
                 .iter()
                 .any(|a| !a.valid() || !valid(a.0) || !valid(a.1))
             || !crate::symbols::valid(&d)
+            || !crate::annotate::valid(&d)
         {
             return Err("Unsupported atom, charge, size or coordinate".into());
         }
@@ -155,6 +162,7 @@ impl Doc {
         }
         d.bond_meta.truncate(d.bonds.len());
         crate::symbols::sanitize(&mut d);
+        crate::stoich::sanitize(&mut d);
         let atoms = d.atoms.len();
         d.ring_circles.retain(|r| r.iter().all(|&i| i < atoms));
         d.ring_fills.retain(|f| f.atoms.len() <= 64 && f.atoms.iter().all(|&i| i < atoms));
@@ -173,9 +181,13 @@ impl Doc {
             }
             a.label_angle %= 360.;
             a.free_sites = a.free_sites.map(|n| n.min(9));
+            // Link-node ranges as the Atom Properties menu sets them (R4-5).
+            a.link = a.link.map(|(lo, hi)| (lo.clamp(1, 20), hi.clamp(lo.clamp(1, 20), 20)));
         }
+        crate::objsettings::sanitize(&mut d);
         crate::groups::sanitize(&mut d);
         crate::attach::sanitize(&mut d);
+        crate::annotate::sync(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -210,6 +222,7 @@ impl Doc {
         // WP-A: objects per element (groups, arrow links) and graphics read last.
         let mut objects = vec![];
         let mut deferred = vec![];
+        let mut grids = vec![];
         // Nickname and formula nodes kept as one labeled atom; their inner
         // fragment is skipped.
         let mut labeled: Vec<roxmltree::NodeId> = vec![];
@@ -296,6 +309,7 @@ impl Doc {
                     pending.extend(crate::attach::cdxml_pending(n, i));
                     d.atoms[i].color = cdxml_color(n, &colors);
                     crate::reaction_flags::read_cdxml_atom(n, &mut d.atoms[i]);
+                    crate::objsettings::read_cdxml_atom(n, &mut d.atoms[i], scale);
                     if map
                         .insert(n.attribute("id").ok_or("Missing id")?, i)
                         .is_some()
@@ -303,7 +317,7 @@ impl Doc {
                         return Err("Duplicate id".into());
                     }
                 }
-                "t" if !n.ancestors().any(|x| x.has_tag_name("n")) => {
+                "t" if !n.ancestors().any(|x| x.has_tag_name("n") || x.has_tag_name("table") || x.has_tag_name("objecttag")) => {
                     d.notes.push(crate::captions::Caption::from_xml(
                         n,
                         point(n.attribute("p").ok_or("Missing label position")?)? * scale,
@@ -324,6 +338,8 @@ impl Doc {
                 }
                 "graphic" if crate::cdxml_doc::deferred(n) => deferred.push(n),
                 "tlcplate" => d.plates.push(crate::cdxml_doc::plate_from(n, scale, &colors)?),
+                "table" if crate::stoich::is_grid_xml(n) => grids.push(n),
+                "gepplate" => d.gels.push(crate::gel::Gel::from_cdxml(n, scale, &colors)?),
                 "graphic" | "curve" => {
                     match crate::figure_xml::from_xml(n, scale, &colors)? {
                         Some(f) => {
@@ -414,6 +430,8 @@ impl Doc {
             }
             let last = d.bonds.len() - 1;
             crate::reaction_flags::read_cdxml_bond(n, &mut d, last);
+            crate::query_ext::read_cdxml_bond(n, &mut d, last);
+            crate::objsettings::read_cdxml_bond(n, &mut d, last, scale);
             z.push(n.attribute("Z").and_then(|v| v.parse::<i64>().ok()));
         }
         if ports.is_empty() {
@@ -421,7 +439,10 @@ impl Doc {
         }
         crate::attach::resolve_cdxml(&mut d, pending, &map)?;
         crate::cdxml_doc::finish(root, &mut d, deferred, &map, &mut objects, scale, &colors)?;
+        crate::stoich::read_cdxml(&mut d, &grids, scale);
+        crate::annotate::read_cdxml(root, &mut d, &map, &objects, scale, &colors)?;
         d.style = crate::cdxml_doc::style_from(root);
+        crate::objsettings::read_cdxml_root(root, &mut d);
         crate::brackets::resolve_cdxml(&mut d, &bracketed, &map)?;
         crate::molquery::adopt_flag_captions(&mut d);
         d.remove(ports);
@@ -430,6 +451,8 @@ impl Doc {
             && d.arrows.is_empty()
             && d.figures.is_empty()
             && d.plates.is_empty()
+            && d.tables.is_empty()
+            && d.gels.is_empty()
         {
             return Err("No supported objects".into());
         }
@@ -505,6 +528,10 @@ impl Doc {
         Ok(out)
     }
     fn mol(s: &str) -> Result<Self> {
+        // Attach Data fields as data S-groups (R4-6).
+        if let Some(d) = crate::annotate::read_mol(s) {
+            return d;
+        }
         // Query features, polymer S-groups, R-groups, enhanced stereo (WP-I).
         if let Some(d) = crate::molquery::read(s) {
             return d;
@@ -636,6 +663,10 @@ impl Doc {
         Err("Missing M  END".into())
     }
     pub fn to_mol(&self) -> Result<String> {
+        // Attach Data fields as data S-groups (R4-6).
+        if let Some(s) = crate::annotate::write_mol(self) {
+            return s;
+        }
         // Query features, polymer S-groups, R-groups, chiral flag (WP-I).
         if let Some(s) = crate::molquery::write_v2000(self) {
             return s;
@@ -733,7 +764,20 @@ impl Doc {
             .map(|a| a.p)
             .chain(self.figures.iter().flat_map(|f| f.corners()))
             .chain(self.plates.iter().flat_map(|p| p.corners()))
+            .chain(crate::annotate::extent(self))
+            .chain(self.gels.iter().flat_map(|g| g.extent()))
             .chain(self.arrows.iter().flat_map(|a| a.path()))
+            .chain(crate::stoich::corners(self))
+            .chain(
+                self.symbols
+                    .iter()
+                    .filter(|s| s.atom == crate::symbols::FREE)
+                    .flat_map(|s| {
+                        let r = crate::symbols::free_box(self, s);
+                        [r.min.to_vec2(), r.max.to_vec2()]
+                    })
+                    .collect::<Vec<_>>(),
+            )
             .chain(self.notes.iter().flat_map(|note| {
                 let r = note.layout(self.style).0;
                 [r.min.to_vec2(), r.max.to_vec2()]
@@ -753,9 +797,9 @@ impl Doc {
 /// TLC plates live in .bond, CDXML/CDX (WP-A) and the vector/raster exports;
 /// refuse other chemistry formats instead of silently dropping them.
 pub fn check_plates(d: &Doc, ext: &str) -> Result<()> {
-    if d.plates.is_empty() || matches!(ext, "bond" | "svg" | "png" | "pdf" | "cdxml" | "cdx") {
+    if (d.plates.is_empty() && d.gels.is_empty()) || matches!(ext, "bond" | "svg" | "png" | "pdf" | "cdxml" | "cdx") {
         Ok(())
     } else {
-        Err("Use a project or drawing export to preserve TLC plates".into())
+        Err("Use a project or drawing export to preserve TLC and gel plates".into())
     }
 }

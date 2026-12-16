@@ -105,13 +105,12 @@ impl Workspace {
         match cmd {
             "New" => self.insert(Editor::default()),
             "Open" => {
-                if let Some(paths) = crate::docstyle::dialog()
-                    .add_filter(
-                        "Chemical drawing",
-                        &["bond", "cdx", "cdxml", "cml", "mol", "rxn", "sdf", "smi"],
-                    )
-                    .pick_files()
-                {
+                // Open/Save ▸ "Open dialog shows" picks the first filter (R4-3).
+                let mut dialog = crate::docstyle::dialog();
+                for (name, exts) in crate::prefs::open_filters() {
+                    dialog = dialog.add_filter(name, &exts)
+                }
+                if let Some(paths) = dialog.pick_files() {
                     for p in paths {
                         crate::docstyle::remember(&p);
                         self.open(p);
@@ -224,10 +223,16 @@ impl eframe::App for Workspace {
         }
         editor.draw_ui(ctx);
         self.clip = std::mem::take(&mut editor.clip);
+        // Expand Generic Structure opens its result in a new document (R4-5).
+        let spawn = editor.query_search.expand_spawn.take();
         let switch = editor.cmds.switch_tab.take();
         let open = editor.cmds.open_path.take();
         if let Some(cmd) = editor.command.take() {
             self.handle(cmd, ctx)
+        }
+        if let Some(d) = spawn {
+            self.insert(Editor { doc: d, ..Default::default() });
+            ctx.request_repaint()
         }
         if let Some(p) = open {
             self.open(p);

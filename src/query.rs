@@ -56,6 +56,18 @@ pub struct AtomQuery {
     pub unsaturated: Option<bool>,
     pub hydrogens: Option<u8>,
     pub aromatic: Option<bool>,
+    /// Translation (R4-5, `crate::query_ext`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation: Option<crate::query_ext::Translation>,
+    /// Isotopic abundance (R4-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abundance: Option<crate::query_ext::Abundance>,
+    /// Abnormal valence allowed / not allowed (R4-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abnormal_valence: Option<bool>,
+    /// Named generic (Reaxys AH, ARY, G*…) replacing the element (R4-5).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 impl AtomQuery {
     pub fn is_empty(&self) -> bool {
@@ -68,14 +80,25 @@ impl AtomQuery {
             && !matches!(self.ring, Some(RingQ::Bonds(n)) if n > 12)
             && self.ring_size.is_none_or(|n| (3..=40).contains(&n))
             && self.hydrogens.is_none_or(|n| n <= 9)
+            && self.name.chars().count() <= 24
     }
     /// Copy every attribute that differs between `old` and `new` onto `self`,
     /// so a menu edit on a mixed selection only changes the edited attribute.
     pub fn apply_diff(&mut self, old: &Self, new: &Self) {
-        if old.generic != new.generic || old.list != new.list || old.not != new.not {
+        if old.generic != new.generic || old.list != new.list || old.not != new.not || old.name != new.name {
             self.generic = new.generic;
             self.list = new.list.clone();
             self.not = new.not;
+            self.name = new.name.clone();
+        }
+        if old.translation != new.translation {
+            self.translation = new.translation
+        }
+        if old.abundance != new.abundance {
+            self.abundance = new.abundance
+        }
+        if old.abnormal_valence != new.abnormal_valence {
+            self.abnormal_valence = new.abnormal_valence
         }
         if old.substituents != new.substituents {
             self.substituents = new.substituents
@@ -264,13 +287,14 @@ const TEAL: Color32 = Color32::from_rgb(0, 117, 115);
 pub fn relabeled(a: &Atom) -> bool {
     a.query
         .as_ref()
-        .is_some_and(|q| !q.list.is_empty() || q.generic != Generic::Element)
+        .is_some_and(|q| !q.list.is_empty() || q.generic != Generic::Element || !q.name.is_empty())
 }
 pub fn label(a: &Atom) -> String {
     match a.query.as_deref() {
         Some(q) if !q.list.is_empty() => {
             format!("{}[{}]", if q.not { "NOT " } else { "" }, q.list.join(","))
         }
+        Some(q) if !q.name.is_empty() => q.name.clone(),
         Some(q) if q.generic != Generic::Element => match q.generic {
             Generic::Any => "A",
             Generic::Hetero => "Q",
@@ -356,15 +380,17 @@ pub fn atom_note(q: &AtomQuery) -> String {
         Some(false) => v.push("al".into()),
         None => {}
     }
+    v.extend(crate::query_ext::atom_note(q));
     v.join(" ")
 }
 /// Annotation marks for query bonds and query atom properties.
 pub fn marks(d: &Doc) -> Vec<Mark> {
     let mut out = vec![];
     let scale = d.style.label / 18.;
-    for &Bond(i, j, k) in &d.bonds {
+    for (bi, &Bond(i, j, k)) in d.bonds.iter().enumerate() {
         let note = bond_note(k);
-        if note.is_empty() {
+        // Show Query Indicator off for this bond (R4-5).
+        if note.is_empty() || d.meta(bi).query_shown == Some(false) {
             continue;
         }
         let (a, b) = (d.atoms[i].p, d.atoms[j].p);
@@ -375,7 +401,7 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
         out.push(Mark::Text((a + b) * 0.5 + n * 12., note, 10., TEAL))
     }
     for a in &d.atoms {
-        if a.query.is_some() || a.free_sites.is_some() {
+        if (a.query.is_some() || a.free_sites.is_some()) && a.query_shown != Some(false) {
             let mut note = a.query.as_deref().map(atom_note).unwrap_or_default();
             if let Some(n) = a.free_sites {
                 if !note.is_empty() {
@@ -398,6 +424,8 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
     out.extend(crate::enhanced::marks(d));
     out.extend(crate::brackets::marks(d));
     out.extend(crate::stereo::doc_marks(d));
+    // R4-5: link nodes and reaction-centre indicators.
+    out.extend(crate::query_ext::marks(d));
     out
 }
 
@@ -1231,6 +1259,8 @@ fn atom_token(d: &Doc, t: &Target, i: usize) -> String {
         } else {
             zs.map(|z| format!("#{z}")).collect::<Vec<_>>().join(",")
         }
+    } else if !q.name.is_empty() {
+        crate::query_ext::smarts(&q.name)
     } else {
         match q.generic {
             Generic::Any => "!#1".into(),
@@ -1456,6 +1486,11 @@ pub fn cdxml_atom(a: &Atom) -> Option<String> {
             if q.not { "NOT " } else { "" },
             zs.join(" ")
         ))
+    } else if !q.name.is_empty() {
+        Some(format!(
+            "NodeType=\"GenericNickname\" GenericNickname=\"{}\"",
+            crate::files::escape(&q.name)
+        ))
     } else {
         let g = match q.generic {
             Generic::Any => "A",
@@ -1508,7 +1543,7 @@ pub fn cdxml_atom_extra(a: &Atom) -> String {
         }
         None => {}
     }
-    s
+    s + &crate::query_ext::cdxml_atom(a)
 }
 /// Element symbol for a CDXML query node (an element list other than the
 /// legacy `[N,O]`, or a generic A / Q / X node).
@@ -1519,7 +1554,10 @@ pub fn cdxml_node_element(n: roxmltree::Node) -> Option<&'static str> {
             let first: usize = list.trim_start_matches("NOT").split_whitespace().next()?.parse().ok()?;
             ELEMENTS.iter().find(|e| e.1 == first && first > 0).map(|e| e.0)
         }
-        "GenericNickname" => matches!(n.attribute("GenericNickname")?, "A" | "Q" | "X").then_some("C"),
+        "GenericNickname" => {
+            let g = n.attribute("GenericNickname")?;
+            (matches!(g, "A" | "Q" | "X") || crate::query_ext::is_named(g)).then_some("C")
+        }
         _ => None,
     }
 }
@@ -1544,6 +1582,10 @@ pub fn read_cdxml_atom(n: roxmltree::Node, a: &mut Atom) {
                 Some("A") => Generic::Any,
                 Some("Q") => Generic::Hetero,
                 Some("X") => Generic::Halogen,
+                Some(g) if crate::query_ext::is_named(g) => {
+                    q.name = g.to_string();
+                    Generic::Element
+                }
                 _ => q.generic,
             }
         }
@@ -1571,6 +1613,7 @@ pub fn read_cdxml_atom(n: roxmltree::Node, a: &mut Atom) {
         Some("MustBeAbsent") => Some(false),
         _ => q.unsaturated,
     };
+    crate::query_ext::read_cdxml_atom(n, a, &mut q);
     a.query = (!q.is_empty()).then(|| Box::new(q));
     let group = num("EnhancedStereoGroupNum").unwrap_or(1).clamp(1, 99);
     a.stereo_group = match n.attribute("EnhancedStereoType") {
@@ -1623,6 +1666,10 @@ pub struct SearchState {
     pub message: String,
     pub list_text: String,
     pub list_not: bool,
+    /// Expand Generic Structure to SDF job (R4-5).
+    pub expand: crate::enumerate::ExpandState,
+    /// Expanded structures waiting to open in a new document (R4-5).
+    pub expand_spawn: Option<Doc>,
 }
 impl Editor {
     fn selected_bonds(&self) -> Vec<usize> {
@@ -1673,12 +1720,13 @@ impl Editor {
                     (Generic::Halogen, "X", "Any halogen"),
                 ] {
                     if ui
-                        .selectable_label(q.list.is_empty() && q.generic == g, name)
+                        .selectable_label(q.list.is_empty() && q.name.is_empty() && q.generic == g, name)
                         .on_hover_text(tip)
                         .clicked()
                     {
                         q.generic = g;
                         q.list.clear();
+                        q.name.clear();
                         q.not = false
                     }
                 }
@@ -1698,7 +1746,8 @@ impl Editor {
                         Ok(v) => {
                             q.list = v;
                             q.not = state.list_not;
-                            q.generic = Generic::Element
+                            q.generic = Generic::Element;
+                            q.name.clear()
                         }
                         Err(e) => list_error = Some(e),
                     }
@@ -1810,6 +1859,8 @@ impl Editor {
                 self.change(d)
             }
         }
+        // R4-5: Translation, Isotopic Abundance, Abnormal Valence, link node.
+        crate::query_ext::atom_properties_ui(self, ui);
         ui.separator();
         ui.strong("Bond query");
         let bonds = self.selected_bonds();
@@ -1927,6 +1978,7 @@ impl Editor {
     }
     pub fn query_ui(&mut self, ctx: &Context) {
         self.bracket_dialogs(ctx);
+        crate::enumerate::ui(self, ctx);
         if !self.query_search.open {
             return;
         }

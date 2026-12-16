@@ -1656,8 +1656,9 @@ fn structure_to_name() {
     // Outside the dictionary the systematic name is used.
     let d = Doc::from_smiles("CCCC(C)CCO").unwrap();
     assert_eq!(names::name_of(&d).as_deref(), Some("3-methylhexan-1-ol"));
+    // Bridged systems get von Baeyer names since R4-1.
     let d = Doc::from_smiles("C1CC2CCC1C2").unwrap();
-    assert_eq!(names::name_of(&d), None);
+    assert_eq!(names::name_of(&d).as_deref(), Some("bicyclo[2.2.1]heptane"));
 }
 
 #[test]
@@ -2442,7 +2443,8 @@ fn iupac_structure_to_name() {
     for (smi, name) in [
         ("CCC(C)C", "2-methylbutane"),
         ("CCCC(CC)C(C)C", "3-ethyl-2-methylhexane"),
-        ("CC=CC", "but-2-ene"),
+        // A drawn double bond has a geometry; ChemDraw cites it (R4-1).
+        ("CC=CC", "(Z)-but-2-ene"),
         ("CCCC#C", "pent-1-yne"),
         ("CC(C)O", "propan-2-ol"),
         ("CCC(C)=O", "butan-2-one"),
@@ -2471,7 +2473,7 @@ fn iupac_structure_to_name() {
         ("ClCCl", "dichloromethane"),
         ("ClC(Cl)Cl", "trichloromethane"),
         ("BrC(Cl)F", "bromochlorofluoromethane"),
-        ("ClC=CCl", "1,2-dichloroethene"),
+        ("ClC=CCl", "(Z)-1,2-dichloroethene"),
         ("CC(=O)CC(C)=O", "pentane-2,4-dione"),
         ("CC(=O)CCC(=O)O", "4-oxopentanoic acid"),
         ("OC(=O)CC(O)=O", "propanedioic acid"),
@@ -2533,8 +2535,9 @@ fn iupac_structure_to_name() {
     // Atom order and Kekule form do not matter.
     assert_eq!(iupac_name("C1=CC(=CC=C1C)Cl"), "1-chloro-4-methylbenzene");
     assert_eq!(iupac_name("CCC(C)(C)CC"), "3,3-dimethylpentane");
-    // Unsupported: two rings, heterocycles, unknown elements.
-    for smi in ["c1ccc2ccccc2c1", "c1ccncc1", "CP(C)C", "O", "CC(=O)OC(C)=O"] {
+    // Unsupported: no carbon, anhydrides, lactams. (Fused rings,
+    // heterocycles and phosphanes are named since R4-1.)
+    for smi in ["O", "CC(=O)OC(C)=O", "O=C1CCCN1"] {
         assert_eq!(iupac::name(&Doc::from_smiles(smi).unwrap()), None, "{smi}");
     }
 }

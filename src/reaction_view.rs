@@ -81,7 +81,7 @@ pub fn steps(d: &Doc, groups: &[Vec<usize>]) -> Vec<Step> {
     let mut out = vec![];
     for &k in &arrows {
         let a = &d.arrows[k];
-        let (tail, head) = (a.0, a.1);
+        let (tail, head) = if a.2.retro() { (a.1, a.0) } else { (a.0, a.1) };
         let span = (head - tail).length();
         if span < 10. {
             continue;

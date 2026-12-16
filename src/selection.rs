@@ -12,6 +12,9 @@ pub struct Selection {
     /// Bonds selected as such; moving one moves both of its atoms, deleting
     /// one keeps the atoms.
     pub bonds: Vec<usize>,
+    /// Free-standing symbols (reaction "+" signs, R4-2); symbols on atoms
+    /// go with their atoms.
+    pub symbols: Vec<usize>,
 }
 impl Selection {
     /// Lasso rule: objects entirely enclosed.
@@ -37,6 +40,10 @@ impl Selection {
                 ids.figures.push(i)
             }
         }
+        ids.symbols = crate::symbols::free_ids(d)
+            .into_iter()
+            .filter(|&j| contains(d.symbols[j].offset))
+            .collect();
         ids
     }
     /// Marquee rule: atoms whose position is inside, other objects whose
@@ -71,6 +78,10 @@ impl Selection {
                 ids.figures.push(i)
             }
         }
+        ids.symbols = crate::symbols::free_ids(d)
+            .into_iter()
+            .filter(|&j| inside(d.symbols[j].offset))
+            .collect();
         ids
     }
     pub fn lassoed(&self, d: &Doc, path: &[V], shift: bool) -> Self {
@@ -112,6 +123,7 @@ impl Selection {
             figures: (0..d.figures.len()).collect(),
             arrows: (0..d.arrows.len()).collect(),
             bonds: vec![],
+            symbols: crate::symbols::free_ids(d),
         }
     }
     pub fn len(&self) -> usize {
@@ -120,6 +132,7 @@ impl Selection {
             + self.notes.len()
             + self.arrows.len()
             + self.bonds.len()
+            + self.symbols.len()
     }
     /// Selected atoms plus the atoms of selected bonds, sorted.
     pub fn atom_set(&self, d: &Doc) -> Vec<usize> {
@@ -160,6 +173,7 @@ impl Selection {
             && other.figures.iter().all(|i| self.figures.contains(i))
             && other.notes.iter().all(|i| self.notes.contains(i))
             && other.arrows.iter().all(|i| self.arrows.contains(i))
+            && other.symbols.iter().all(|i| self.symbols.contains(i))
     }
     pub fn crop(&self, d: &Doc) -> Doc {
         // Symbols and arrow links are renumbered with the same (sorted) atom
@@ -171,7 +185,9 @@ impl Selection {
         out.notes = self.notes.iter().map(|&i| d.notes[i].clone()).collect();
         out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
         crate::symbols::crop(d, &atoms, &mut out);
+        out.symbols.extend(self.free_symbols(d).map(|j| d.symbols[j]));
         crate::groups::crop(d, self, &atoms, &mut out);
+        crate::annotate::crop(d, &atoms, &mut out);
         // Linked captions and stereo flags follow the cropped atom numbering.
         let at = |i: usize| atoms.binary_search(&i).ok();
         crate::linked::remap(&mut out.notes, at);
@@ -187,6 +203,12 @@ impl Selection {
             if b < d.bonds.len() {
                 d.remove_bond(b)
             }
+        }
+        let mut free: Vec<usize> = self.free_symbols(d).collect();
+        free.sort_unstable();
+        free.dedup();
+        for j in free.into_iter().rev() {
+            d.symbols.remove(j);
         }
         d.remove(self.atoms.clone());
         use crate::groups::{forget, Kind};
@@ -214,9 +236,20 @@ impl Selection {
             }
         }
     }
+    /// Selected free-standing symbols that still exist.
+    pub fn free_symbols<'a>(&'a self, d: &'a Doc) -> impl Iterator<Item = usize> + 'a {
+        self.symbols
+            .iter()
+            .copied()
+            .filter(|&j| d.symbols.get(j).is_some_and(|s| s.atom == crate::symbols::FREE))
+    }
     pub fn map(&self, d: &mut Doc, f: impl Fn(V) -> V) {
         for &i in &self.figures {
             d.figures[i].map(&f)
+        }
+        let free: Vec<usize> = self.free_symbols(d).collect();
+        for j in free {
+            d.symbols[j].offset = f(d.symbols[j].offset)
         }
         let atoms = self.atom_set(d);
         // Attached symbols turn with their atoms (rotate, flip) but keep
@@ -258,6 +291,7 @@ impl Selection {
             (&mut self.arrows, &other.arrows),
             (&mut self.notes, &other.notes),
             (&mut self.bonds, &other.bonds),
+            (&mut self.symbols, &other.symbols),
         ] {
             for i in add {
                 if ids.contains(i) {
@@ -340,6 +374,9 @@ impl Editor {
         if let Some(r) = crate::tlc::plate_drag(self, p, q) {
             return r;
         }
+        if let Some(r) = crate::annotate::drag(self, p, q) {
+            return r;
+        }
         // Rotate, resize and distort handles of the selection frame.
         if let Some(h) = crate::transform::handle_at(self, p) {
             if h != crate::transform::Handle::Center {
@@ -362,7 +399,12 @@ impl Editor {
             return (d, ids);
         }
         let target = crate::editor::hit_zoom(&d, p, self.zoom);
+        // A free "+" (R4-2) lies where nothing else is.
+        let free = matches!(target, crate::editor::Hit::Empty)
+            .then(|| crate::symbols::pick_free(&d, p, self.zoom))
+            .flatten();
         match target {
+            Hit::Empty if free.is_some() => ids.symbols.extend(free),
             Hit::Node(i) => ids.atoms.push(i),
             Hit::Graphic(i) => ids.figures.push(i),
             Hit::Edge(i) => ids.bonds.push(i),
@@ -383,7 +425,7 @@ impl Editor {
             }
         }
         crate::groups::expand(&d, &mut ids);
-        let empty = matches!(target, Hit::Empty);
+        let empty = matches!(target, Hit::Empty) && free.is_none();
         if shift && (click || empty) {
             let mut combined = self.selection.clone();
             combined.toggle(&ids);

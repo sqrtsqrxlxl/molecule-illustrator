@@ -246,6 +246,15 @@ pub enum Cmd {
     MapReactionAtoms,
     ClearReactionMap,
     ShowReactionInterpretation,
+    // Names (R4-1)
+    AddToDictionary,
+    // Exchange extras (R4-8)
+    CopyHelmNatural,
+    // Reaction work objects (R4-2)
+    AnalyzeStoichiometry,
+    // Queries (R4-5)
+    ExpandGeneric,
+    ExpandGenericSdf,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -513,6 +522,11 @@ pub const TABLE: &[Row] = {
             "Show Reaction Interpretation",
             None,
         ),
+        (AddToDictionary, M::Structure, "Add Structure to Dictionary…", None),
+        (CopyHelmNatural, M::Edit, "HELM (Natural Analog)", None),
+        (AnalyzeStoichiometry, M::Structure, "Analyze Stoichiometry", None),
+        (ExpandGeneric, M::Structure, "Expand Generic Structure", None),
+        (ExpandGenericSdf, M::Structure, "Expand Generic Structure to SDF…", None),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -553,14 +567,11 @@ pub fn lookup(m: Modifiers, key: Key) -> Option<Cmd> {
         (k == key && s.command == ctrl && s.shift == m.shift && s.alt == m.alt).then_some(r.0)
     })
 }
-/// Why a command cannot run in this build (shown on hover); `None` when it can.
-pub fn unavailable(cmd: Cmd) -> Option<&'static str> {
-    match cmd {
-        Cmd::CopyInchi | Cmd::CopyInchiKey | Cmd::PasteInchi => {
-            Some("Needs the IUPAC InChI library, which this build does not include")
-        }
-        _ => None,
-    }
+/// Why a command cannot run in this build (shown on hover); `None` when it
+/// can. Every command runs in this build: InChI and InChIKey come from the
+/// built-in generator (`crate::inchi`, R4-1).
+pub fn unavailable(_cmd: Cmd) -> Option<&'static str> {
+    None
 }
 const COLORS: [(Cmd, [u8; 3]); 7] = [
     (Cmd::ColorBlack, [24, 36, 54]),
@@ -687,11 +698,16 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Pan => "Change",
         Tool::Symbol(_) => "Chemical Symbol",
         Tool::Tlc => "TLC Plate",
+        Tool::Gel => "Gel Plate",
         Tool::Pen(_) => "Curve",
         Tool::AtomMap => "Reaction Map",
+        Tool::Table => "Table",
         Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
         Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
         Tool::Query(_) => "Stereo Flag",
+        Tool::MassFrag => "Mass Fragmentation",
+        Tool::SynthCut(false) => "Synthesis",
+        Tool::SynthCut(true) => "Retrosynthesis",
     }
 }
 
@@ -882,6 +898,7 @@ impl Editor {
             figures: keep(all.figures, &s.figures),
             arrows: keep(all.arrows, &s.arrows),
             bonds: vec![],
+            symbols: keep(all.symbols, &s.symbols),
         };
         self.tool = Tool::Select
     }
@@ -939,9 +956,12 @@ impl Editor {
                 arrow.1.x += delta;
             }
         }
+        // Colours join this document's palette (R4-8).
+        let palette = crate::colormerge::merge(&self.doc, &mut d);
         let saved = std::mem::replace(&mut self.clip, d);
         self.paste();
         self.clip = saved;
+        self.doc.palette = palette;
         self.fit = true
     }
     /// Text that Edit ▸ Copy As puts on the clipboard for `cmd`.
@@ -952,15 +972,20 @@ impl Editor {
             Cmd::CopySmiles => d.smiles(),
             Cmd::CopyMolV3000 => mol_v3000(&d),
             Cmd::CopyHelm => crate::biopolymer::helm_text(&d),
+            Cmd::CopyInchi => crate::inchi::inchi(&d),
+            Cmd::CopyInchiKey => crate::inchi::inchi(&d).and_then(|s| crate::inchi::inchikey(&s)),
+            Cmd::CopyHelmNatural => crate::biopolymer::helm_natural_analog(&d),
             _ if !d.arrows.is_empty() => d.to_rxn(),
-            _ => d.to_mol(),
+            _ => crate::prefs::molfile(&d),
         }
     }
     fn copy_as(&mut self, cmd: Cmd, ctx: &Context) {
         let d = self.export_doc();
         let text = self.copy_as_text(cmd);
         match text {
-            Err(e) if cmd == Cmd::CopyHelm => self.status = e,
+            Err(e) if matches!(cmd, Cmd::CopyHelm | Cmd::CopyHelmNatural | Cmd::CopyInchi | Cmd::CopyInchiKey) => {
+                self.status = e
+            }
             Ok(t) => {
                 ctx.copy_text(t);
                 self.status = if cmd == Cmd::CopySmiles && !d.arrows.is_empty() {
@@ -1007,6 +1032,7 @@ impl Editor {
             Cmd::PasteFastaDna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Dna)?,
             Cmd::PasteFastaRna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Rna)?,
             Cmd::PasteBiopolymer => crate::biopolymer::from_text(t)?,
+            Cmd::PasteInchi => crate::inchi::parse(t)?,
             _ => {
                 let structural = ["<CDXML", "<cml", "<molecule", "$RXN", "M  END", "V2000", "V3000"]
                     .iter()
@@ -1047,9 +1073,9 @@ impl Editor {
             Repeat => self.cmds.last.is_some(),
             Cut | Clear => s.len() > 0,
             Copy | CopyImage => self.has_drawing(),
-            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm | StructureToName => {
-                !self.doc.atoms.is_empty()
-            }
+            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm | CopyHelmNatural
+            | StructureToName | CopyInchi | CopyInchiKey | AddToDictionary => !self.doc.atoms.is_empty(),
+            ExpandGeneric | ExpandGenericSdf => !self.doc.atoms.is_empty() && self.query_search.expand.job.is_none(),
             // The system clipboard may hold a structure from another program.
             Paste => true,
             SelectAll | InvertSelection | Print | ShowDocument => self.has_drawing(),
@@ -1066,6 +1092,7 @@ impl Editor {
             CleanUpStructure | ExpandHydrogens | CollapseHydrogens | ToggleAromatic
             | CheckStructure | ToggleHydrogens => !self.doc.atoms.is_empty(),
             CleanUpReaction => crate::reaction_layout::has_reaction(&self.doc),
+            AnalyzeStoichiometry => crate::stoich::can_analyze(&self.doc),
             AddMultiCenterAttachment | AddVariableAttachment => self.can_attach(),
             Formula | Justified | LineSpacing => !s.notes.is_empty(),
             Plain | Bold | Italic | Underline | Subscript | Superscript | FlushLeft | Centered
@@ -1179,12 +1206,9 @@ impl Editor {
             New => self.request("New", ctx),
             Open => self.request("Open", ctx),
             Close => self.request("Close", ctx),
-            Save => {
-                self.save("bond", false);
-            }
-            SaveAs => {
-                self.save("bond", true);
-            }
+            // Open/Save preferences: save format, Prompt for Comment (R4-3).
+            Save => self.save_document(false),
+            SaveAs => self.save_document(true),
             PageSetup => self.cmds.dialog = Some(Dialog::PageSetup),
             Print => self.cmds.dialog = Some(Dialog::Print),
             Preferences => self.cmds.prefs_open = true,
@@ -1214,11 +1238,12 @@ impl Editor {
                 self.copy_to_system();
                 self.check_after_copy()
             }
-            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm => self.copy_as(cmd, ctx),
+            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm | CopyHelmNatural | CopyInchi
+            | CopyInchiKey => self.copy_as(cmd, ctx),
             CopyImage => self.copy_image(ctx),
             Paste => self.paste_from_system(),
             PasteSmiles | PasteMol | PasteHelm | PasteFastaPeptide | PasteFastaDna
-            | PasteFastaRna | PasteBiopolymer => {
+            | PasteFastaRna | PasteBiopolymer | PasteInchi => {
                 if let Err(e) = clipboard_text().and_then(|t| self.paste_text(cmd, &t)) {
                     self.error = Some(e)
                 }
@@ -1323,6 +1348,10 @@ impl Editor {
             // Selection-aware (WP-I): per-object indicators or the view toggle.
             ShowStereo => self.toggle_show_stereo(),
             NameToStructure => self.smiles_input = Some(String::new()),
+            AddToDictionary => self.open_add_to_dictionary(),
+            AnalyzeStoichiometry => self.analyze_stoichiometry(),
+            ExpandGeneric => self.expand_generic(),
+            ExpandGenericSdf => self.expand_generic_sdf(),
             StructureToName => {
                 let d = self.export_doc();
                 self.structure_to_name(&d)
@@ -1446,8 +1475,6 @@ impl Editor {
             Group | IntegralGroup => self.group_selection(cmd == IntegralGroup),
             Ungroup => self.ungroup_selection(),
             ToggleAromatic => self.toggle_aromatic(),
-            // Disabled in this build (`unavailable`).
-            CopyInchi | CopyInchiKey | PasteInchi => {}
         }
         if repeatable {
             self.cmds.last = Some(LastAction::Cmd(cmd))

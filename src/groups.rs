@@ -111,6 +111,11 @@ fn drop_group(d: &mut Doc, g: usize) {
 /// deleted: members are dropped, later indices shift down, and groups left
 /// empty disappear.
 pub fn forget(d: &mut Doc, k: Kind, removed: &[usize]) {
+    if k == Kind::Arrow {
+        // Stoichiometry grids follow their arrow (R4-2).
+        crate::stoich::arrows_removed(d, removed)
+    }
+    crate::annotate::forget(d, k, removed);
     if d.groups.is_empty() || removed.is_empty() {
         return;
     }
@@ -146,6 +151,10 @@ pub fn remove_object(d: &mut Doc, k: Kind, i: usize) {
 /// Objects of kind `k` were reordered: the object at old index `i` is now at
 /// `new_of_old[i]`.
 pub fn permute(d: &mut Doc, k: Kind, new_of_old: &[usize]) {
+    if k == Kind::Arrow {
+        crate::stoich::arrows_permuted(d, new_of_old)
+    }
+    crate::annotate::permuted(d, k, new_of_old);
     for g in &mut d.groups {
         for i in g.list_mut(k).iter_mut() {
             if let Some(&n) = new_of_old.get(*i) {

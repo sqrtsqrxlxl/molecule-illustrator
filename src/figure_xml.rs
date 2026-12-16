@@ -139,7 +139,7 @@ pub fn to_xml(
         Braces => ("Bracket", r#" BracketType="CurlyPair""#.into()),
         Bracket | Paren | Brace | Dagger | DoubleDagger => ("Rectangle", String::new()),
         POrbital => ("Orbital", r#" OrbitalType="p""#.into()),
-        DOrbital => ("Orbital", r#" OrbitalType="dxy""#.into()),
+        DOrbital | Dxy => ("Orbital", r#" OrbitalType="dxy""#.into()),
         _ => ("Orbital", r#" OrbitalType="hybridPlus""#.into()),
     };
     let c = f.corners();

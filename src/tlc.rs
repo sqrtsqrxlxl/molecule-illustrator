@@ -7,6 +7,7 @@
 //! Rf = (distance travelled by the spot) / (distance travelled by the solvent)
 //! is drawn at y = origin_y - Rf * (origin_y - front_y).
 use crate::{
+    chrom::{read_color, yes, SpotImage, SpotStyle},
     editor::{hit_zoom, Editor, Hit},
     figures::Pen,
     model::Doc,
@@ -26,6 +27,14 @@ pub struct Spot {
     pub size: f32,
     /// Length of a streak trailing toward the origin, in Rf units (0 = none).
     pub tail: f32,
+    /// Vertical radius in drawing units; 0 = 0.7 × `size` (R4-7).
+    pub height: f32,
+    /// Filled, Hollow, Dashed, Bold, Doubled or Hollow Doubled (R4-7).
+    pub style: crate::chrom::SpotStyle,
+    /// Spot colour; None uses the plate's spot colour (R4-7).
+    pub color: Option<[u8; 3]>,
+    /// Custom spot picture (R4-7).
+    pub image: Option<crate::chrom::SpotImage>,
 }
 impl Default for Spot {
     fn default() -> Self {
@@ -33,6 +42,20 @@ impl Default for Spot {
             rf: 0.5,
             size: 6.,
             tail: 0.,
+            height: 0.,
+            style: Default::default(),
+            color: None,
+            image: None,
+        }
+    }
+}
+impl Spot {
+    /// Vertical radius as drawn.
+    pub fn ry(&self) -> f32 {
+        if self.height > 0. {
+            self.height
+        } else {
+            self.size * 0.7
         }
     }
 }
@@ -65,6 +88,10 @@ pub struct Plate {
     pub front_line: bool,
     /// Show the plate border.
     pub border: bool,
+    /// Short ticks on both side edges at the origin and solvent front (R4-7).
+    pub ticks: bool,
+    /// No plate background (R4-7).
+    pub transparent: bool,
 }
 impl Default for Plate {
     fn default() -> Self {
@@ -78,20 +105,7 @@ pub fn rf(spot_distance: f32, front_distance: f32) -> Option<f32> {
         .then(|| spot_distance / front_distance)
 }
 fn pen(rgb: [u8; 3], width: f32) -> Pen {
-    Pen {
-        width,
-        rgb,
-        phases: false,
-        ..Pen::default()
-    }
-}
-fn ellipse(c: Vec2, rx: f32, ry: f32) -> Vec<Vec2> {
-    (0..=40)
-        .map(|i| {
-            let t = std::f32::consts::TAU * i as f32 / 40.;
-            c + vec2(rx * t.cos(), ry * t.sin())
-        })
-        .collect()
+    crate::chrom::pen(rgb, width)
 }
 impl Plate {
     pub fn new(p: Vec2, lanes: usize) -> Self {
@@ -115,6 +129,8 @@ impl Plate {
             origin_line: true,
             front_line: true,
             border: true,
+            ticks: false,
+            transparent: false,
         }
     }
     pub fn origin_y(&self) -> f32 {
@@ -153,7 +169,7 @@ impl Plate {
         for (l, lane) in self.lanes.iter().enumerate().rev() {
             for (s, spot) in lane.spots.iter().enumerate().rev() {
                 let d = q - self.spot_pos(l, s);
-                let (rx, ry) = (spot.size + 3., spot.size * 0.7 + 3.);
+                let (rx, ry) = (spot.size + 3., spot.ry() + 3.);
                 if (d.x / rx).powi(2) + (d.y / ry).powi(2) <= 1. {
                     return Some((l, s));
                 }
@@ -200,6 +216,22 @@ impl Plate {
         self.lanes.insert(i + 1, copy);
         self.size.x = (self.size.x + pitch).min(5000.)
     }
+    /// Moves lane `from` to position `to` (drag of a lane label).
+    pub fn move_lane(&mut self, from: usize, to: usize) {
+        if from < self.lanes.len() && to < self.lanes.len() && from != to {
+            let lane = self.lanes.remove(from);
+            self.lanes.insert(to, lane)
+        }
+    }
+    /// Lane whose label (below the plate) lies under the point.
+    pub fn lane_label_at(&self, q: Vec2) -> Option<usize> {
+        if !self.lane_labels {
+            return None;
+        }
+        let pitch = self.size.x / self.lanes.len().max(1) as f32;
+        let y = self.p.y + self.size.y + 11.;
+        (0..self.lanes.len()).find(|&l| (q.x - self.lane_x(l)).abs() <= pitch * 0.5 - 1. && (q.y - y).abs() <= 8.)
+    }
     pub fn add_spot(&mut self, lane: usize, rf: f32) {
         if let Some(l) = self.lanes.get_mut(lane) {
             if l.spots.len() < 64 {
@@ -228,6 +260,8 @@ impl Plate {
                         (0. ..=1.).contains(&s.rf)
                             && (1. ..=60.).contains(&s.size)
                             && (0. ..=1.).contains(&s.tail)
+                            && (s.height == 0. || (1. ..=60.).contains(&s.height))
+                            && s.image.as_ref().is_none_or(SpotImage::valid)
                     })
             })
     }
@@ -242,6 +276,9 @@ impl Plate {
         if !self.border {
             frame.outline = false;
         }
+        if self.transparent {
+            frame.filled = false;
+        }
         out.push(Mark::Path(vec![a, b, c, d, a], frame));
         let (x0, x1) = (self.p.x, self.p.x + self.size.x);
         let oy = self.origin_y();
@@ -254,6 +291,12 @@ impl Plate {
         if self.front_line {
             out.push(Mark::Path(vec![vec2(x0, fy), vec2(x1, fy)], dashed));
         }
+        if self.ticks {
+            for y in [oy, fy] {
+                out.push(Mark::Path(vec![vec2(x0, y), vec2(x0 + 5., y)], pen(gray, 1.)));
+                out.push(Mark::Path(vec![vec2(x1 - 5., y), vec2(x1, y)], pen(gray, 1.)));
+            }
+        }
         let ink = Color32::from_rgb(gray[0], gray[1], gray[2]);
         for (l, lane) in self.lanes.iter().enumerate() {
             let x = self.lane_x(l);
@@ -265,13 +308,14 @@ impl Plate {
             }
             for spot in &lane.spots {
                 let y = self.y_for(spot.rf);
-                let (rx, ry) = (spot.size, spot.size * 0.7);
+                let (rx, ry) = (spot.size, spot.ry());
+                let rgb = spot.color.unwrap_or(self.spot_color);
                 if spot.tail > 0. {
                     let end = self.y_for(spot.rf - spot.tail).max(y);
-                    let mut streak = pen(self.spot_color, 0.5);
+                    let mut streak = pen(rgb, 0.5);
                     streak.filled = true;
                     streak.outline = false;
-                    streak.fill = self.spot_color;
+                    streak.fill = rgb;
                     streak.opacity = 35;
                     out.push(Mark::Path(
                         vec![
@@ -284,11 +328,10 @@ impl Plate {
                         streak,
                     ));
                 }
-                let mut blob = pen(self.spot_color, 0.8);
-                blob.filled = true;
-                blob.fill = self.spot_color;
-                blob.opacity = 70;
-                out.push(Mark::Path(ellipse(vec2(x, y), rx, ry), blob));
+                match &spot.image {
+                    Some(img) => out.extend(img.marks(vec2(x, y), rx, ry)),
+                    None => out.extend(crate::chrom::blob(vec2(x, y), rx, ry, false, spot.style, rgb)),
+                }
                 if self.rf_labels {
                     out.push(Mark::Text(
                         vec2(x + rx + 11., y),
@@ -330,10 +373,28 @@ impl Doc {
             .rev()
             .find_map(|(k, p)| p.spot_at(q).map(|(l, s)| (k, l, s)))
     }
-    /// Erase the spot under the point, otherwise the plate under it.
+    /// Erase the gel band or TLC spot under the point, otherwise the gel or
+    /// plate under it. Erasing the last spot of a lane deletes the lane
+    /// (unless it is the plate's only lane).
     pub fn erase_plate_item(&mut self, q: Vec2) -> bool {
+        use crate::chrom::At;
+        match crate::chrom::at(self, q) {
+            Some(At::Band(g, l, b)) => {
+                self.gels[g].lanes[l].bands.remove(b);
+                return true;
+            }
+            Some(At::Gel(g)) => {
+                self.gels.remove(g);
+                return true;
+            }
+            _ => {}
+        }
         if let Some((k, l, s)) = self.plate_spot_at(q) {
-            self.plates[k].lanes[l].spots.remove(s);
+            let plate = &mut self.plates[k];
+            plate.lanes[l].spots.remove(s);
+            if plate.lanes[l].spots.is_empty() && plate.lanes.len() > 1 {
+                plate.remove_lane(l)
+            }
             true
         } else if let Some(k) = self.plate_at(q) {
             self.plates.remove(k);
@@ -375,6 +436,67 @@ pub fn gesture(d: &mut Doc, p: Vec2, q: Vec2) -> Option<usize> {
     d.plates.push(plate);
     Some(d.plates.len() - 1)
 }
+/// Spot and lane-label edits shared by the Select and TLC tools (R4-7).
+/// Plain drag changes a spot's Rf; Ctrl+drag copies the spot into the lane
+/// under the release point; Shift+drag reshapes it: the horizontal motion
+/// sets the width, the vertical motion the height (upper half of the spot)
+/// or the smear toward the origin (lower half). Dragging a lane label
+/// reorders the lanes. Returns the plate that changed.
+pub fn edit_item(d: &mut Doc, m: Modifiers, p: Vec2, q: Vec2) -> Option<usize> {
+    let delta = q - p;
+    if let Some((k, l, s)) = d.plate_spot_at(p) {
+        let plate = &mut d.plates[k];
+        let c = plate.spot_pos(l, s);
+        let travel = (plate.origin_y() - plate.front_y()).max(1e-3);
+        if m.ctrl || m.command {
+            if delta.length() >= 5. {
+                let mut copy = plate.lanes[l].spots[s].clone();
+                copy.rf = (plate.rf_at(c.y + delta.y) * 1000.).round() / 1000.;
+                let to = plate.lane_at(q.x);
+                if plate.lanes[to].spots.len() < 64 {
+                    plate.lanes[to].spots.push(copy)
+                }
+            }
+        } else if m.shift {
+            let spot = &mut plate.lanes[l].spots[s];
+            let ry = spot.ry();
+            let sx = if p.x >= c.x { 1. } else { -1. };
+            spot.size = (spot.size + delta.x * sx).clamp(1., 60.);
+            if delta.y != 0. {
+                if p.y > c.y {
+                    spot.tail = ((spot.tail + delta.y / travel) * 1000.).round().clamp(0., 1000.) / 1000.;
+                } else {
+                    spot.height = (ry - delta.y).clamp(1., 60.);
+                }
+            }
+        } else {
+            let rf = (plate.rf_at(c.y + delta.y) * 1000.).round() / 1000.;
+            plate.lanes[l].spots[s].rf = rf;
+        }
+        return Some(k);
+    }
+    let (k, from) = d
+        .plates
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(k, pl)| pl.lane_label_at(p).map(|l| (k, l)))?;
+    let to = d.plates[k].lane_at(q.x);
+    if delta.length() >= 5. {
+        d.plates[k].move_lane(from, to)
+    }
+    Some(k)
+}
+/// TLC tool gesture: drags on a spot or lane label edit it (see
+/// [`edit_item`]); everything else goes to [`gesture`].
+pub fn tool_gesture(ed: &Editor, d: &mut Doc, p: Vec2, q: Vec2) -> Option<usize> {
+    if d.gel_band_at(p).is_none() {
+        if let Some(k) = edit_item(d, ed.frame.mods, p, q) {
+            return Some(k);
+        }
+    }
+    gesture(d, p, q)
+}
 /// Editor state for the plate panel. Cells allow updates from the `&self`
 /// drag preview path.
 #[derive(Default)]
@@ -384,6 +506,8 @@ pub struct TlcState {
     pub new_rf: f32,
     pub spot_distance: f32,
     pub front_distance: f32,
+    /// Open Set Rf / Set Size / Add Bands / Set Range dialog (R4-7).
+    pub dialog: Option<crate::chrom::Dialog>,
 }
 /// Select-tool drag on a plate: moving a spot changes only its Rf; dragging
 /// elsewhere on the plate moves the whole plate. Returns None when the press
@@ -394,13 +518,12 @@ pub fn plate_drag(ed: &Editor, p: Vec2, q: Vec2) -> Option<(Doc, Selection)> {
     }
     let mut d = ed.doc.clone();
     let delta = q - p;
-    if let Some((k, l, s)) = d.plate_spot_at(p) {
+    if d.gel_band_at(p).is_some() || d.gel_at(p).is_some() {
+        crate::gel::select_drag(ed, &mut d, p, q);
+    } else if let Some(k) = edit_item(&mut d, ed.frame.mods, p, q) {
         ed.tlc.active.set(Some(k));
         ed.tlc.open.set(true);
-        let plate = &mut d.plates[k];
-        let y = plate.spot_pos(l, s).y + delta.y;
-        let rf = (plate.rf_at(y) * 1000.).round() / 1000.;
-        plate.lanes[l].spots[s].rf = rf;
+    } else if crate::gel::select_drag(ed, &mut d, p, q) {
     } else if let Some(k) = d.plate_at(p) {
         ed.tlc.active.set(Some(k));
         ed.tlc.open.set(true);
@@ -435,7 +558,8 @@ impl Editor {
             && d.notes.is_empty()
             && d.figures.is_empty()
             && d.arrows.is_empty()
-            && d.plates.is_empty();
+            && d.plates.is_empty()
+            && d.gels.is_empty();
         plate.p = if empty {
             -plate.size * 0.5
         } else {
@@ -463,12 +587,20 @@ impl Editor {
             }
         }
         ui.separator();
+        for n in [2, 4, 6] {
+            if ui.button(format!("Insert {n}-lane gel")).clicked() {
+                self.insert_gel(n);
+                ui.close_menu()
+            }
+        }
+        ui.separator();
         if ui.button("Plate editor…").clicked() {
             self.tlc.open.set(true);
             ui.close_menu()
         }
     }
     pub fn tlc_ui(&mut self, ctx: &Context) {
+        self.chrom_dialog_ui(ctx);
         let mut open = self.tlc.open.get();
         if !open {
             return;
@@ -539,6 +671,8 @@ impl Editor {
                     ui.checkbox(&mut plate.rf_labels, "Rf labels");
                     ui.checkbox(&mut plate.origin_marks, "Origin marks");
                     ui.checkbox(&mut plate.lane_labels, "Lane labels");
+                    ui.checkbox(&mut plate.ticks, "Side ticks");
+                    ui.checkbox(&mut plate.transparent, "Transparent");
                     ui.label("Spot color");
                     ui.color_edit_button_srgb(&mut plate.spot_color);
                 });
@@ -595,6 +729,14 @@ impl Editor {
                                             .fixed_decimals(2)
                                             .prefix("Tail "),
                                     );
+                                    ComboBox::from_id_salt(("tlc_spot_style", l, s))
+                                        .width(70.)
+                                        .selected_text(spot.style.name())
+                                        .show_ui(ui, |ui| {
+                                            for st in SpotStyle::ALL {
+                                                ui.selectable_value(&mut spot.style, st, st.name());
+                                            }
+                                        });
                                     if ui.small_button("✕").on_hover_text("Remove spot").clicked()
                                     {
                                         remove_spot = Some(s)
@@ -655,7 +797,7 @@ impl Editor {
                         }
                     }
                 });
-                ui.small("Select tool: drag a spot to change its Rf, drag the plate to move it. Right-click erases a spot or plate.");
+                ui.small("Select tool: drag a spot to change its Rf, Ctrl+drag to copy it, Shift+drag to resize or smear it; drag a lane label to reorder lanes. Right-click for styles, colours and Set Rf.");
                 if delete {
                     d.plates.remove(k);
                     index = d.plates.len().checked_sub(1);
@@ -671,6 +813,37 @@ impl Editor {
             self.change(d)
         }
     }
+}
+
+/// Extra CDXML attributes of a spot: style, colour, custom picture (R4-7).
+pub fn spot_xml(spot: &Spot, colors: &mut Vec<[u8; 3]>) -> String {
+    let mut s = format!(r#" BondpaperStyle="{}""#, spot.style.key());
+    s += &crate::files::color_attribute(spot.color, colors);
+    if let Some(img) = &spot.image {
+        s += &format!(r#" BondpaperImage="{}""#, img.attr())
+    }
+    s
+}
+/// Plate attributes added in R4-7.
+pub fn plate_xml_extra(p: &Plate) -> String {
+    format!(r#" ShowSideTicks="{}" Transparent="{}""#, yes(p.ticks), yes(p.transparent))
+}
+/// Reads the R4-7 plate attributes.
+pub fn plate_from_extra(n: roxmltree::Node, p: &mut Plate) {
+    p.ticks = n.attribute("ShowSideTicks") == Some("yes");
+    p.transparent = n.attribute("Transparent") == Some("yes");
+}
+/// Reads the spot height, style, colour and picture from a `<tlcspot>`.
+pub fn spot_from_xml(n: roxmltree::Node, spot: &mut Spot, scale: f32, colors: &[[u8; 3]]) {
+    if let Some(h) = n.attribute("Height").and_then(|v| v.parse::<f32>().ok()) {
+        let ry = (h * scale / 2.).clamp(1., 60.);
+        if (ry - spot.size * 0.7).abs() > 0.01 {
+            spot.height = ry
+        }
+    }
+    spot.style = n.attribute("BondpaperStyle").and_then(SpotStyle::from_key).unwrap_or_default();
+    spot.color = read_color(n, colors);
+    spot.image = n.attribute("BondpaperImage").and_then(SpotImage::from_attr);
 }
 
 #[cfg(test)]

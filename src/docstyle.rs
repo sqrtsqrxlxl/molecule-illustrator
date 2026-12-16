@@ -39,6 +39,9 @@ pub struct Preset {
     pub ink: Option<[u8; 3]>,
     pub background: Option<[u8; 3]>,
     pub paper: Option<Paper>,
+    /// Show carbon labels (R4-4: "Show Terminal Carbon Labels"); `None`
+    /// keeps the document's choice.
+    pub show_c: Option<bool>,
 }
 
 const BASE: Preset = Preset {
@@ -55,6 +58,7 @@ const BASE: Preset = Preset {
     ink: None,
     background: None,
     paper: None,
+    show_c: None,
 };
 
 /// Built-in presets. The ACS 1996 values follow the widely published ACS
@@ -180,6 +184,93 @@ pub const PRESETS: &[Preset] = &[
         paper: Some(Paper::A4),
         ..BASE
     },
+    // R4-4 presets. Phytomedicine (20 pt bond, 1.33 pt bold) and New A4
+    // Document (the New Document values on A4) use the published numbers;
+    // the remaining values are approximations, so check the publisher's
+    // current author guidelines.
+    Preset {
+        name: "Nature Research",
+        bond_pt: 14.4,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 8.,
+        caption_pt: 8.,
+        ..BASE
+    },
+    Preset {
+        name: "Adv. Synth. Catal.",
+        bond_pt: 17.,
+        line_pt: 0.75,
+        bold_pt: 2.6,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 9.,
+        caption_pt: 9.,
+        ..BASE
+    },
+    Preset {
+        name: "J. Het. Chem.",
+        bond_pt: 15.,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 9.,
+        caption_pt: 9.,
+        label_font: "Times New Roman",
+        caption_font: "Times New Roman",
+        ..BASE
+    },
+    Preset {
+        name: "Science of Synthesis",
+        bond_pt: 17.,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 8.5,
+        caption_pt: 8.5,
+        paper: Some(Paper::A4),
+        ..BASE
+    },
+    Preset {
+        name: "New A4 Document",
+        bond_pt: 30.,
+        line_pt: 1.,
+        bold_pt: 2.,
+        spacing: 0.12,
+        hash_pt: 2.7,
+        label_pt: 10.,
+        caption_pt: 12.,
+        caption_font: "Times New Roman",
+        paper: Some(Paper::A4),
+        ..BASE
+    },
+    Preset {
+        name: "Phytomedicine",
+        bond_pt: 20.,
+        line_pt: 0.6,
+        bold_pt: 1.33,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 10.,
+        caption_pt: 10.,
+        ..BASE
+    },
+    Preset {
+        name: "Show Terminal Carbon Labels",
+        bond_pt: 14.4,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 10.,
+        caption_pt: 10.,
+        show_c: Some(true),
+        ..BASE
+    },
     Preset {
         name: "Helv. Chim. Acta",
         bond_pt: 17.,
@@ -203,6 +294,14 @@ pub fn column_def(name: &str) -> Option<crate::pagedef::PageDef> {
     }
 }
 
+/// The preset a style was made with; presets that also fix the carbon
+/// labels win over those that leave them alone.
+pub fn current_preset(s: &DrawingStyle) -> Option<&'static Preset> {
+    PRESETS
+        .iter()
+        .filter(|p| p.matches(s))
+        .min_by_key(|p| p.show_c.is_none())
+}
 pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
 }
@@ -226,6 +325,7 @@ impl Preset {
             scale: self.bond_pt / L,
             ink: self.ink.unwrap_or(base.ink),
             paper: self.paper.unwrap_or(base.paper),
+            show_c: self.show_c.unwrap_or(base.show_c),
             ..base
         }
     }
@@ -240,7 +340,8 @@ impl Preset {
     pub fn matches(&self, s: &DrawingStyle) -> bool {
         let t = self.style(*s);
         let close = |a: f32, b: f32| (a - b).abs() <= 1e-3 * b.abs().max(1.);
-        close(s.scale, t.scale)
+        self.show_c.is_none_or(|c| c == s.show_c)
+            && close(s.scale, t.scale)
             && close(s.stroke, t.stroke)
             && close(s.bold, t.bold)
             && close(s.spacing, t.spacing)
@@ -280,6 +381,7 @@ pub fn apply_preset(d: &mut Doc, p: &Preset) {
             // TLC plates are not part of `Selection`; scale them too so they keep
             // their place and size relative to the drawing (falling back to
             // moving only when the scaled plate would be out of range).
+            crate::gel::rescale_all(&mut d.gels, c, k);
             for plate in &mut d.plates {
                 let mut scaled = plate.clone();
                 scaled.p = c + (plate.p - c) * k;
@@ -300,7 +402,12 @@ pub fn apply_preset(d: &mut Doc, p: &Preset) {
     }
     // Leaving a dark style restores the default foreground.
     let was_dark = d.doc_settings.background.is_some() && p.background.is_none();
+    // Leaving the carbon-label preset turns the labels off again.
+    let was_labelled = current_preset(&d.style).is_some_and(|q| q.show_c == Some(true)) && p.show_c.is_none();
     d.style = p.style(d.style);
+    if was_labelled {
+        d.style.show_c = false
+    }
     if was_dark && p.ink.is_none() {
         d.style.ink = DrawingStyle::default().ink
     }
@@ -330,7 +437,8 @@ pub fn layout(d: &Doc) -> (Vec2, f32, Vec2) {
         Vec2::splat(120.)
     };
     if s.paper == Paper::Drawing {
-        return (size * s.scale, s.scale, Vec2::ZERO);
+        let k = s.scale * s.page_scale;
+        return (size * k, k, Vec2::ZERO);
     }
     // One page of the page grid; shares the page definition placement with
     // printing (crate::print, crate::pagedef).
@@ -481,7 +589,7 @@ impl Default for Settings {
     }
 }
 pub fn location() -> Result<PathBuf> {
-    crate::catalog::location().map(|p| p.with_file_name("settings.json"))
+    crate::prefs::app_dir().map(|p| p.join("settings.json"))
 }
 impl Settings {
     pub fn load_from(path: &Path) -> Self {
@@ -557,7 +665,8 @@ pub fn new_doc() -> Doc {
 /// File dialog opened in the last used folder.
 pub fn dialog() -> rfd::FileDialog {
     let d = rfd::FileDialog::new();
-    match prefs().last_folder.filter(|p| p.is_dir()) {
+    // Preferences ▸ Directories ▸ documents folder first (R4-3).
+    match crate::prefs::documents_dir().or_else(|| prefs().last_folder.filter(|p| p.is_dir())) {
         Some(dir) => d.set_directory(dir),
         None => d,
     }
@@ -649,11 +758,7 @@ pub fn page_overlay(d: &Doc, ui: &Ui, painter: &Painter, r: Rect, o: Pos2, z: f3
             painter.extend(Shape::dashed_line(&pts, Stroke::new(1., c), 4., 4.));
         }
     }
-    let name = match s.paper {
-        Paper::A4 => "A4",
-        Paper::Letter => "Letter",
-        Paper::Drawing => "Drawing bounds",
-    };
+    let name = s.paper.name();
     let orientation = if s.paper == Paper::Drawing {
         ""
     } else if s.landscape {
@@ -772,10 +877,7 @@ impl Editor {
     /// document changed so the caller does not overwrite it.
     pub fn preset_menu(&mut self, ui: &mut Ui) -> bool {
         ui.strong("Document style");
-        let current = PRESETS
-            .iter()
-            .find(|p| p.matches(&self.doc.style))
-            .map_or("Custom", |p| p.name);
+        let current = current_preset(&self.doc.style).map_or("Custom", |p| p.name);
         let bond = match mean_bond_pt(&self.doc) {
             Some(b) => format!("   mean bond {b:.1} pt"),
             None => format!("   bond {:.1} pt", L * self.doc.style.scale),
@@ -848,9 +950,7 @@ impl Editor {
         let mut s = self.doc.style;
         ui.horizontal(|ui| {
             ui.label("Page");
-            ui.selectable_value(&mut s.paper, Paper::A4, "A4");
-            ui.selectable_value(&mut s.paper, Paper::Letter, "Letter");
-            ui.selectable_value(&mut s.paper, Paper::Drawing, "Drawing");
+            crate::pagesize::paper_combo(ui, "view_paper", &mut s.paper);
         });
         if s.paper != Paper::Drawing {
             ui.horizontal(|ui| {

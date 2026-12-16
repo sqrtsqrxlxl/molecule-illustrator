@@ -862,8 +862,9 @@ impl crate::editor::Editor {
         let mut d = self.doc.clone();
         self.selection = Default::default();
         if remove {
-            if let Some(i) = draft.index {
-                d.notes.remove(i);
+            // Groups and annotations of later captions keep their indices.
+            if let Some(i) = draft.index.filter(|&i| i < d.notes.len()) {
+                crate::groups::remove_object(&mut d, crate::groups::Kind::Note, i);
             }
         } else if draft.caption.valid() && !draft.caption.1.trim().is_empty() {
             let i = draft.index.unwrap_or(d.notes.len());

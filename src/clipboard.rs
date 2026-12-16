@@ -38,18 +38,20 @@ pub fn payload(d: &Doc, colored: bool, image: bool) -> Payload {
         d.to_rxn().ok()
     };
     let cdxml = d.cdxml();
+    let cdx = crate::cdx::from_cdxml(&cdxml).ok();
+    // The metafile carries the CDX so Office pictures paste back (R4-8).
     let (picture, emf) = if image {
         (
             d.raster(colored, 2, true)
                 .ok()
                 .map(|p| (p.width(), p.height(), p.data().to_vec())),
-            d.emf(colored).ok(),
+            d.emf_with_structure(colored, cdx.as_deref()).ok(),
         )
     } else {
         (None, None)
     };
     Payload {
-        cdx: crate::cdx::from_cdxml(&cdxml).ok(),
+        cdx,
         cdxml,
         mol,
         image: picture,
@@ -141,6 +143,8 @@ pub fn dib(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 pub enum Incoming {
     Cdx(Vec<u8>),
     Text(String),
+    /// An EMF or WMF picture; restores the structure embedded in it (R4-8).
+    Metafile(Vec<u8>),
 }
 
 /// What pasted clipboard text turns into.
@@ -161,6 +165,8 @@ pub fn decode_text(text: &str) -> Result<Decoded> {
         Some("cdxml")
     } else if t.contains("<cml") || t.contains("<molecule") {
         Some("cml")
+    } else if t.starts_with("$RDFILE") {
+        Some("rdf")
     } else if t.starts_with("$RXN") {
         Some("rxn")
     } else if t.contains("M  END") && t.contains("$$$$") {
@@ -200,6 +206,7 @@ pub fn decode(incoming: &Incoming) -> Result<Decoded> {
     match incoming {
         Incoming::Cdx(bytes) => Doc::from_cdx(bytes).map(|d| Decoded::Drawing(Box::new(d))),
         Incoming::Text(t) => decode_text(t),
+        Incoming::Metafile(b) => crate::emf::embed::read_metafile(b).map(|d| Decoded::Drawing(Box::new(d))),
     }
 }
 
@@ -230,6 +237,10 @@ fn ours(incoming: &Incoming) -> Option<(u64, Doc)> {
     match incoming {
         Incoming::Text(t) if t.trim() == l.text.trim() => Some((l.seq, l.doc.clone())),
         Incoming::Cdx(b) if l.cdx.as_ref() == Some(b) => Some((l.seq, l.doc.clone())),
+        Incoming::Metafile(b) => match crate::emf::embed::extract(b) {
+            Some(crate::emf::embed::Embedded::Cdx(c)) if l.cdx.as_ref() == Some(&c) => Some((l.seq, l.doc.clone())),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -324,6 +335,11 @@ fn read_system() -> Option<Incoming> {
             }
         }
     }
+    // A metafile with an embedded structure (an Office picture) comes before text.
+    let metafile = read_metafile();
+    if metafile.as_ref().is_some_and(|b| crate::emf::embed::extract(b).is_some()) {
+        return metafile.map(Incoming::Metafile);
+    }
     if raw::is_format_avail(13) {
         let mut v = vec![];
         if raw::get_string(&mut v).is_ok() {
@@ -340,7 +356,27 @@ fn read_system() -> Option<Incoming> {
             return from_mdlct(&v).map(Incoming::Text);
         }
     }
-    None
+    metafile.map(Incoming::Metafile)
+}
+/// The CF_ENHMETAFILE picture's bytes (the clipboard must be open).
+#[cfg(windows)]
+fn read_metafile() -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::GetEnhMetaFileBits;
+    const CF_ENHMETAFILE: u32 = 14;
+    if !clipboard_win::raw::is_format_avail(CF_ENHMETAFILE) {
+        return None;
+    }
+    let h = clipboard_win::raw::get_clipboard_data(CF_ENHMETAFILE).ok()?.as_ptr();
+    // SAFETY: `h` is the clipboard's HENHMETAFILE, valid while the clipboard
+    // is open; the first call returns the size, the second fills `out`.
+    let n = unsafe { GetEnhMetaFileBits(h, 0, std::ptr::null_mut()) } as usize;
+    if n == 0 || n > 256 << 20 {
+        return None;
+    }
+    let mut out = vec![0u8; n];
+    // SAFETY: `out` holds `n` bytes.
+    let got = unsafe { GetEnhMetaFileBits(h, n as u32, out.as_mut_ptr()) } as usize;
+    (got == n).then_some(out)
 }
 #[cfg(not(windows))]
 fn read_system() -> Option<Incoming> {
@@ -388,7 +424,10 @@ impl Editor {
                 self.clip = doc;
                 self.clip_seq = seq
             }
+            // Colours join this document's palette (R4-8).
+            let palette = crate::colormerge::merge(&self.doc, &mut self.clip);
             self.paste();
+            self.doc.palette = palette;
             return Ok(());
         }
         match decode(&incoming) {
@@ -396,14 +435,20 @@ impl Editor {
                 let chemdraw = match &incoming {
                     Incoming::Cdx(_) => true,
                     Incoming::Text(t) => t.contains("<CDXML"),
+                    Incoming::Metafile(_) => !d.atoms.is_empty(),
                 };
                 if chemdraw && crate::paste_settings::should_ask(&self.doc, &d) {
                     self.paste_settings = Some(d);
                     self.status = "Pasted drawing uses other settings".into();
                     return Ok(());
                 }
+                let picture_only = matches!(incoming, Incoming::Metafile(_)) && d.atoms.is_empty();
                 self.insert_external(*d);
-                self.status = "Pasted from the clipboard".into();
+                self.status = if picture_only {
+                    "The pasted picture has no structure".into()
+                } else {
+                    "Pasted from the clipboard".into()
+                };
                 Ok(())
             }
             Ok(Decoded::Caption(text)) => {

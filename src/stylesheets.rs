@@ -21,6 +21,10 @@ pub struct StyleSheet {
 }
 /// `%APPDATA%\Bondpaper\styles` (`$XDG_CONFIG_HOME` or `~/.config` elsewhere).
 pub fn dir() -> Result<PathBuf> {
+    // Preferences ▸ Directories ▸ items folder (R4-3).
+    if let Some(dir) = crate::prefs::items_dir() {
+        return Ok(dir.join("styles"));
+    }
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)

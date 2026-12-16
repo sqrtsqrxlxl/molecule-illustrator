@@ -70,6 +70,106 @@ pub fn build(e: &mut Editor, dir: V) -> bool {
     e.selection.atoms = product;
     true
 }
+/// Synthesis / Retrosynthesis (R4-2): cut bonds `cut` of the product(s)
+/// they belong to into fragments (open valences capped with implicit H) and
+/// lay out `fragments + … -> product` (synthesis, the product moves right)
+/// or `product => fragments` with a retrosynthetic arrow (the product stays).
+/// Returns the atoms of the new fragments.
+pub fn scheme_from_cut(d: &mut Doc, cut: &[usize], retro: bool) -> crate::files::Result<Vec<usize>> {
+    use crate::reaction_layout::{molecule_box, ARROW, GAP};
+    if cut.is_empty() || cut.iter().any(|&k| k >= d.bonds.len()) {
+        return Err("Drag across the bonds to cut".into());
+    }
+    let mut product: Vec<usize> = cut
+        .iter()
+        .flat_map(|&k| d.component(d.bonds[k].0))
+        .collect();
+    product.sort_unstable();
+    product.dedup();
+    // The fragments: the product without the cut bonds, H-capped.
+    let mut open = d.subset(&product);
+    let at = |i: usize| product.binary_search(&i).ok();
+    let mut gone: Vec<usize> = cut
+        .iter()
+        .filter_map(|&k| {
+            let b = &d.bonds[k];
+            open.find(at(b.0)?, at(b.1)?)
+        })
+        .collect();
+    gone.sort_unstable();
+    gone.dedup();
+    let mut hydrolytic = vec![];
+    for &k in gone.iter().rev() {
+        let b = open.bonds[k].clone();
+        for i in [b.0, b.1] {
+            open.atoms[i].fixed_h = None;
+            open.atoms[i].radical = crate::atoms::Radical::None;
+        }
+        // An acyl bond to a heteroatom is disconnected hydrolytically: the
+        // acyl side keeps an OH (ester -> acid + alcohol, amide -> acid +
+        // amine), the heteroatom side takes the hydrogen.
+        let acyl = |c: usize, x: usize| {
+            open.atoms[c].e == "C"
+                && matches!(open.atoms[x].e.as_str(), "O" | "N" | "S")
+                && open
+                    .bonds
+                    .iter()
+                    .enumerate()
+                    .any(|(j, y)| j != k && (y.0 == c || y.1 == c) && y.2 == 2 && open.atoms[y.0 + y.1 - c].e == "O")
+        };
+        if acyl(b.0, b.1) {
+            hydrolytic.push((b.0, b.1))
+        } else if acyl(b.1, b.0) {
+            hydrolytic.push((b.1, b.0))
+        }
+        open.remove_bond(k)
+    }
+    for (c, x) in hydrolytic {
+        // Beside the broken bond, so it cannot fall onto the old partner.
+        let len = open.bond_length().max(1.);
+        let away = open.atoms[c].p - open.atoms[x].p;
+        let dir = if away.length() > 1e-3 { away.normalized() } else { vec2(1., 0.) };
+        let at = open.atoms[c].p + emath::Rot2::from_angle(0.5) * dir * len;
+        let j = open.add(at, "O");
+        open.link(c, j, 1);
+    }
+    let fragments: Vec<Doc> = open.groups().iter().map(|g| open.subset(g)).collect();
+    let len = d.bond_length().max(1.);
+    let gap = GAP * len;
+    let pbox = molecule_box(d, &product);
+    let baseline = pbox.center().y;
+    let plus_w = 2. * crate::symbols::free_radius(d);
+    let mut cursor = pbox.left();
+    let mut new_atoms = vec![];
+    let mut place_fragments = |d: &mut Doc, cursor: &mut f32| {
+        for (n, f) in fragments.iter().enumerate() {
+            if n > 0 {
+                d.symbols.push(crate::symbols::free_plus(vec2(*cursor + plus_w * 0.5, baseline)));
+                *cursor += plus_w + gap
+            }
+            let all: Vec<usize> = (0..f.atoms.len()).collect();
+            let r = molecule_box(f, &all);
+            let shift = vec2(*cursor - r.left(), baseline - r.center().y);
+            new_atoms.extend(append(d, f, shift));
+            *cursor += r.width() + gap
+        }
+    };
+    if retro {
+        cursor = pbox.right() + gap;
+        d.arrows.push(Shaft::new(vec2(cursor, baseline), vec2(cursor + ARROW * len, baseline), Kind::Retro));
+        cursor += ARROW * len + gap;
+        place_fragments(d, &mut cursor);
+    } else {
+        place_fragments(d, &mut cursor);
+        d.arrows.push(Shaft::new(vec2(cursor, baseline), vec2(cursor + ARROW * len, baseline), Kind::Forward));
+        cursor += ARROW * len + gap;
+        let by = vec2(cursor - pbox.left(), 0.);
+        for &i in &product {
+            d.atoms[i].p += by
+        }
+    }
+    Ok(new_atoms)
+}
 /// Ctrl+Arrow key handling; true when a step was built.
 pub fn keys(e: &mut Editor, c: &Context) -> bool {
     let dir = c.input(|i| {

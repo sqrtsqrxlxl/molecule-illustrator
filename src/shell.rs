@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 /// Length of File ▸ Recent Files.
 pub const RECENT_MAX: usize = 10;
 /// Extensions Bondpaper opens.
-pub const OPENABLE: [&str; 8] = ["bond", "cdx", "cdxml", "cml", "mol", "rxn", "sdf", "smi"];
+/// RDfile, RGfile and metafile pictures with an embedded structure (R4-8).
+pub const OPENABLE: [&str; 12] = [
+    "bond", "cdx", "cdxml", "cml", "mol", "rxn", "sdf", "smi", "rdf", "rgf", "emf", "wmf",
+];
 
 fn same_file(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
@@ -76,6 +79,8 @@ pub fn read_doc(path: &Path) -> Result<Doc> {
         .to_lowercase();
     if ext == "cdx" {
         Doc::from_cdx(&std::fs::read(path).map_err(|e| e.to_string())?)
+    } else if ext == "emf" || ext == "wmf" {
+        crate::emf::embed::read_metafile(&std::fs::read(path).map_err(|e| e.to_string())?)
     } else {
         Doc::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?, &ext)
     }

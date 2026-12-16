@@ -4,6 +4,7 @@
 //! atoms and bonds, and the document must stay savable and reloadable.
 use crate::{
     commands::Cmd,
+    stoich::Col,
     editor::{Editor, Tool},
     hotkeys::Hot,
     model::*,
@@ -30,6 +31,9 @@ impl Rng {
     }
 }
 
+fn s_ok(e: &Editor) -> bool {
+    e.selection.symbols.iter().all(|&j| j < e.doc.symbols.len())
+}
 /// Panics with `what` when the document or selection is inconsistent.
 pub fn assert_consistent(e: &Editor, what: &str) {
     let d = &e.doc;
@@ -40,6 +44,11 @@ pub fn assert_consistent(e: &Editor, what: &str) {
         assert!(pairs.insert((b.0.min(b.1), b.0.max(b.1))), "{what}: duplicate bond {b:?}");
     }
     assert!(d.bond_meta.len() <= d.bonds.len(), "{what}: bond_meta longer than bonds");
+    // The document palette holds at most 20 distinct colours (R4-4 adds
+    // template colours to it).
+    assert!(d.palette.len() <= crate::colors::MAX_PALETTE, "{what}: palette too long");
+    let distinct: std::collections::HashSet<_> = d.palette.iter().collect();
+    assert_eq!(distinct.len(), d.palette.len(), "{what}: duplicate palette colour");
     for (gi, g) in d.groups.iter().enumerate() {
         assert!(g.atoms.iter().all(|&i| i < n), "{what}: group {gi} atoms {:?}", g.atoms);
         assert!(g.notes.iter().all(|&i| i < d.notes.len()), "{what}: group notes");
@@ -52,8 +61,13 @@ pub fn assert_consistent(e: &Editor, what: &str) {
         assert!(r.iter().all(|&i| i < n), "{what}: ring circle {r:?}");
     }
     for s in &d.symbols {
-        assert!(s.atom < n, "{what}: symbol on atom {} of {n}", s.atom);
+        assert!(s.atom < n || s.atom == crate::symbols::FREE, "{what}: symbol on atom {} of {n}", s.atom);
     }
+    // Stoichiometry grids hang from reaction arrows (R4-2).
+    for g in &d.grids {
+        assert!(g.arrow < d.arrows.len(), "{what}: grid arrow {} of {}", g.arrow, d.arrows.len());
+    }
+    assert!(s_ok(e), "{what}: selected symbols");
     for (k, a) in d.attachments.iter().enumerate() {
         assert!(a.node < n && a.atoms.iter().all(|&i| i < n && i != a.node), "{what}: attachment {k} {a:?}");
     }
@@ -73,6 +87,23 @@ pub fn assert_consistent(e: &Editor, what: &str) {
             assert!(t.target.pos(d).is_some(), "{what}: arrow link {t:?}");
         }
     }
+    // Tables, annotations and attached data (R4-6).
+    assert!(d.tables.iter().all(|t| t.valid()), "{what}: invalid table");
+    for x in &d.data_attachments {
+        assert!(!x.atoms.is_empty() && x.atoms.iter().all(|&i| i < n), "{what}: data on {:?} of {n}", x.atoms);
+    }
+    for a in &d.annotations {
+        let ok = match a.subject {
+            crate::annotate::Subject::Document => true,
+            crate::annotate::Subject::Atom(i) => i < n,
+            crate::annotate::Subject::Bond(x, y) => d.find(x, y).is_some(),
+            crate::annotate::Subject::Note(i) => i < d.notes.len(),
+            crate::annotate::Subject::Figure(i) => i < d.figures.len(),
+            crate::annotate::Subject::Arrow(i) => i < d.arrows.len(),
+            crate::annotate::Subject::Table(i) => i < d.tables.len(),
+        };
+        assert!(ok, "{what}: annotation on {:?}", a.subject);
+    }
     let s = &e.selection;
     assert!(s.atoms.iter().all(|&i| i < n), "{what}: selected atoms {:?} of {n}", s.atoms);
     assert!(s.bonds.iter().all(|&i| i < d.bonds.len()), "{what}: selected bonds");
@@ -80,6 +111,8 @@ pub fn assert_consistent(e: &Editor, what: &str) {
     assert!(s.figures.iter().all(|&i| i < d.figures.len()), "{what}: selected figures");
     assert!(s.arrows.iter().all(|&i| i < d.arrows.len()), "{what}: selected arrows");
     // Everything that runs on every frame or on save must cope.
+    assert!(d.plates.iter().all(|p| p.valid()), "{what}: invalid TLC plate");
+    assert!(d.gels.iter().all(|g| g.valid()), "{what}: invalid gel");
     let _ = d.marks(true);
     let _ = d.svg(false);
     let _ = d.summary();
@@ -136,8 +169,27 @@ const TOOLS: &[Tool] = &[
     Tool::Query(crate::enhanced::QueryTool::AltGroup),
     Tool::Query(crate::enhanced::QueryTool::Flag(crate::enhanced::FlagKind::Absolute)),
     Tool::Query(crate::enhanced::QueryTool::Flag(crate::enhanced::FlagKind::Relative)),
+    // Round 4 (R4-4): orbital variants and coloured templates.
+    Tool::Figure(crate::figures::FigureKind::Dxy),
+    Tool::Figure(crate::figures::FigureKind::Dz2Ring),
+    Tool::Figure(crate::figures::FigureKind::Hybrid2),
+    Tool::Template,
+    // Round 4 (R4-2): fragmentation and synthesis cuts.
+    Tool::MassFrag,
+    Tool::SynthCut(false),
+    Tool::SynthCut(true),
+    // R4-5: query bonds from the Multiple-bonds flyout.
+    Tool::Draw(36),
+    Tool::Draw(32),
+    // Round 4 (R4-6): tables.
+    Tool::Table,
+    // Round 4 (R4-7): gel electrophoresis plates.
+    Tool::Gel,
 ];
 const CMDS: &[Cmd] = &[
+    // R4-1 commands (the dictionary command only opens its dialog).
+    Cmd::StructureToName,
+    Cmd::AddToDictionary,
     Cmd::Undo,
     Cmd::Redo,
     Cmd::Repeat,
@@ -186,6 +238,10 @@ const CMDS: &[Cmd] = &[
     Cmd::ExpandLabel,
     Cmd::Bold,
     Cmd::CenterOnPage,
+    // R4-2.
+    Cmd::AnalyzeStoichiometry,
+    // R4-5 (the SDF variant opens a file dialog and is tested directly).
+    Cmd::ExpandGeneric,
 ];
 const KEYS: &str = "chnwoqspfClbBidrxLSmeAPFNOEMZHQy!10237a456789zvuKkjJ>+-.'gDWHylrcf";
 
@@ -198,6 +254,92 @@ fn point(r: &mut Rng, e: &Editor) -> V {
             (d.atoms[b.0].p + d.atoms[b.1].p) * 0.5
         }
         _ => vec2(r.f(-150., 250.), r.f(-150., 250.)),
+    }
+}
+
+fn chrom_step(r: &mut Rng, e: &mut Editor) {
+    use crate::chrom::{ChromAct as C, SpotStyle};
+    let ctx = Context::default();
+    if e.doc.plates.is_empty() && e.doc.gels.is_empty() || r.below(8) == 0 {
+        if r.below(2) == 0 {
+            e.insert_plate(1 + r.below(4))
+        } else {
+            e.insert_gel(1 + r.below(4))
+        }
+    }
+    // A point on a spot, band, label or plate body.
+    let d = &e.doc;
+    let p = if !d.gels.is_empty() && r.below(2) == 0 {
+        let g = &d.gels[r.below(d.gels.len())];
+        let l = r.below(g.lanes.len());
+        match r.below(3) {
+            0 if !g.lanes[l].bands.is_empty() => g.band_pos(l, r.below(g.lanes[l].bands.len())),
+            1 => vec2(g.lane_x(l), g.p.y - 10.),
+            _ => vec2(g.lane_x(l), g.y_for(r.f(0., 1.))),
+        }
+    } else if !d.plates.is_empty() {
+        let pl = &d.plates[r.below(d.plates.len())];
+        let l = r.below(pl.lanes.len());
+        match r.below(3) {
+            0 if !pl.lanes[l].spots.is_empty() => pl.spot_pos(l, r.below(pl.lanes[l].spots.len())),
+            1 => vec2(pl.lane_x(l), pl.p.y + pl.size.y + 11.),
+            _ => vec2(pl.lane_x(l), pl.y_for(r.f(0., 1.))),
+        }
+    } else {
+        return;
+    };
+    let style = SpotStyle::ALL[r.below(6)];
+    match r.below(9) {
+        0 => {
+            let a = [
+                C::Style(style),
+                C::AllStyle(style),
+                C::Color(Some([200, 30, 30])),
+                C::Color(None),
+                C::RemoveImage,
+                C::DeleteItem,
+                C::PlateTicks,
+                C::PlateTransparent,
+                C::GelFlag(crate::gel::GelFlag::Scale),
+                C::GelUnits(crate::gel::Units::ALL[r.below(3)]),
+                C::GelAddLane,
+                C::GelDuplicateLane,
+                C::GelDeleteLane,
+                C::BandShowSize,
+                C::DeleteGel,
+            ][r.below(15)];
+            e.act(crate::menus::Act::Chrom(p, a), &ctx)
+        }
+        1 => {
+            let _ = e.add_bands_at(p, ["10 50 100", "1000", "abc", "5e5 2e4"][r.below(4)]);
+        }
+        2 => {
+            let _ = e.set_range_at(p, r.f(-2., 50.), r.f(-2., 1e5));
+        }
+        3 => {
+            let _ = e.set_size_at(p, r.f(0., 1e5));
+            e.set_rf_at(p, r.f(-0.5, 1.5));
+        }
+        4 => {
+            let img = crate::chrom::SpotImage { w: 1, h: 1, rgba: "ff0000ff".into() };
+            e.set_item_image(p, Some(img))
+        }
+        _ => {
+            e.frame.mods.shift = r.below(3) == 0;
+            e.frame.mods.ctrl = r.below(3) == 0;
+            let q = p + vec2(r.f(-60., 60.), r.f(-60., 60.));
+            let tool = [Tool::Select, Tool::Tlc, Tool::Gel][r.below(3)];
+            let (d, ids) = if tool == Tool::Select {
+                e.select_drag(p, q, false)
+            } else {
+                e.gesture(tool, p, q, r.below(2) == 0)
+            };
+            // As the canvas does: the gesture's selection replaces the old
+            // one (a drag may merge selected atoms away).
+            e.selection = ids;
+            e.change(d);
+            e.frame.mods = Default::default();
+        }
     }
 }
 
@@ -237,7 +379,99 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
     random_selection(r, e);
     let sel = format!("{:?}", e.selection);
     let n = e.doc.atoms.len();
-    let what = match r.below(14) {
+    let what = match r.below(29) {
+        // R4-6: attach data, annotate, position, table actions.
+        21 => {
+            e.open_attach_data();
+            if let Some(ed) = e.annot.data.take() {
+                let mut x = ed.data;
+                x.field = "MP".into();
+                x.value = format!("{} °C", r.below(300));
+                x.place = [
+                    crate::annotate::Place::Auto,
+                    crate::annotate::Place::Offset(vec2(r.f(-80., 80.), r.f(-80., 80.))),
+                    crate::annotate::Place::Absolute(vec2(r.f(-150., 250.), r.f(-150., 250.))),
+                ][r.below(3)];
+                e.attach_data(None, x);
+            }
+            if !e.doc.data_attachments.is_empty() {
+                let k = r.below(e.doc.data_attachments.len());
+                match r.below(3) {
+                    0 => e.set_position(crate::annotate::PosTarget::Data(k), crate::annotate::Place::Angle { deg: r.f(-180., 180.), dist: r.f(0., 90.) }),
+                    1 => e.delete_data(k),
+                    _ => e.select_linked(crate::annotate::Linked::Data(k)),
+                }
+            }
+            "attach data"
+        }
+        22 => {
+            use crate::annotate::Subject;
+            let s = match r.below(5) {
+                0 => Subject::Document,
+                1 if n > 0 => Subject::Atom(r.below(n)),
+                2 if !e.doc.bonds.is_empty() => {
+                    let b = &e.doc.bonds[r.below(e.doc.bonds.len())];
+                    Subject::Bond(b.0.min(b.1), b.0.max(b.1))
+                }
+                3 if !e.doc.notes.is_empty() => Subject::Note(r.below(e.doc.notes.len())),
+                _ if !e.doc.tables.is_empty() => Subject::Table(r.below(e.doc.tables.len())),
+                _ => Subject::Document,
+            };
+            e.annotate(s, vec![("Name".into(), format!("n{}", r.below(9))), ("Custom".into(), "x".into())]);
+            if !e.doc.notes.is_empty() && r.below(2) == 0 {
+                let i = r.below(e.doc.notes.len());
+                e.set_position(crate::annotate::PosTarget::Caption(i), crate::annotate::Place::Absolute(vec2(r.f(-100., 100.), r.f(-100., 100.))));
+            }
+            "annotate"
+        }
+        23 => {
+            use crate::table::TableAct as T;
+            if e.doc.tables.is_empty() || r.below(4) == 0 {
+                e.insert_table(vec2(r.f(-150., 250.), r.f(-150., 250.)), 1 + r.below(4), 1 + r.below(4));
+            }
+            let k = r.below(e.doc.tables.len());
+            let rect = e.doc.tables[k].rect();
+            let p = vec2(r.f(rect.left(), rect.right()), r.f(rect.top(), rect.bottom()));
+            let acts = [T::AddRowBefore, T::AddRowAfter, T::AddColBefore, T::AddColAfter, T::DeleteRow, T::DeleteCol, T::Clear, T::SizeToFit, T::Align(crate::captions::Justify::Center), T::Delete];
+            let (row, col) = e.doc.tables[k].slot(p);
+            e.edit_cell(k, row, col);
+            if let Some(mut c) = e.tables_ui.cell.take() {
+                c.text = "Yield".into();
+                e.commit_cell(&c);
+            }
+            e.table_act(p, acts[r.below(acts.len())]);
+            "table"
+        }
+        // Chromatography (R4-7): a plate or gel, then a random context
+        // action, Shift/Ctrl drag or dialog value on one of its items.
+        24 => {
+            chrom_step(r, e);
+            "chromatography"
+        }
+        // Object Settings (R4-3): drawing values, label size, colour;
+        // Yes or No; or Apply Object Settings from ▸ Current Document.
+        14 => {
+            let p = crate::objsettings::Patch {
+                draw: crate::objsettings::ObjStyle {
+                    stroke: (r.below(2) == 0).then(|| r.f(0.5, 4.)),
+                    bond_length: (r.below(3) == 0).then(|| r.f(20., 90.)),
+                    spacing: (r.below(3) == 0).then(|| r.f(3., 12.)),
+                    margin_width: (r.below(3) == 0).then(|| r.f(0., 10.)),
+                    ..Default::default()
+                },
+                label_size: (r.below(3) == 0).then(|| r.f(8., 30.)),
+                caption_bold: (r.below(3) == 0).then_some(true),
+                color: (r.below(4) == 0).then_some([0, 90, 200]),
+                ..Default::default()
+            };
+            e.object_settings(&p, r.below(2) == 0);
+            "object settings"
+        }
+        15 => {
+            e.apply_object_settings_from(crate::objsettings::Source::Document);
+            e.answer_object_prompt(Some(r.below(2) == 0));
+            "object settings from document"
+        }
         0 => {
             e.apply_color(if r.below(3) == 0 { None } else { Some([200, 0, 0]) });
             "color"
@@ -298,6 +532,145 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
         12 => {
             e.color_by_element();
             "by element"
+        }
+        13 => {
+            // R4-1: Convert Name to Structure, with the name pasted below.
+            let names = ["2-methylpyridine", "(R)-butan-2-ol", "bicyclo[2.2.1]heptane", "1H-indole"];
+            let _ = e.insert_named(names[r.below(names.len())], r.below(2) == 0);
+            "name to structure"
+        }
+        16 => {
+            // Office round trip (R4-8): the EMF picture pastes back.
+            let d = if e.selection.len() == 0 { e.doc.clone() } else { e.selection.crop(&e.doc) };
+            if let Ok(cdx) = d.to_cdx() {
+                let emf = d.emf_with_structure(true, Some(&cdx)).unwrap();
+                let _ = e.paste_incoming(Some(crate::clipboard::Incoming::Metafile(emf)));
+                if e.paste_settings.is_some() {
+                    e.resolve_paste_settings(r.below(2) == 0)
+                }
+            }
+            "metafile paste"
+        }
+        17 => {
+            // RDfile export reads back and inserts with colour merge (R4-8).
+            if let Ok(text) = crate::rdf::write(&e.doc) {
+                let d = Doc::parse(&text, "rdf").expect("own RDfile reads back");
+                e.insert_external(d);
+            }
+            let _ = crate::biopolymer::helm_natural_analog(&e.doc);
+            "rdf insert"
+        }
+        18 => {
+            // Stoichiometry grid (R4-2): place one, type into a cell, hide
+            // a row or column, or move the limiting reagent.
+            e.analyze_stoichiometry();
+            if !e.doc.grids.is_empty() {
+                let gi = r.below(e.doc.grids.len());
+                let mut d = e.doc.clone();
+                let row = r.below(4);
+                let col = [Col::Mass, Col::Equiv, Col::Weight, Col::Molarity, Col::Density][r.below(5)];
+                let _ = crate::stoich::set_cell(&mut d, gi, row, col, (r.below(3) > 0).then(|| r.f(0., 10.) as f64));
+                let _ = crate::stoich::set_limiting(&mut d, gi, row);
+                if r.below(2) == 0 {
+                    d.grids[gi].hidden_cols.push(col);
+                    d.grids[gi].hidden_rows.push(row)
+                }
+                e.change(d);
+                let _ = crate::stoich::compute(&e.doc, gi);
+            }
+            "stoichiometry grid"
+        }
+        19 => {
+            // Chemical Properties report caption (R4-2).
+            if let Ok(p) = crate::chemprops::chem_props(&e.doc) {
+                e.properties_report(&p)
+            }
+            "property report"
+        }
+        20 => {
+            // R4-5: query properties, indicators, link nodes, generic labels,
+            // and enumeration of the current drawing.
+            use crate::query_ext::{Abundance, QAct, Translation};
+            let ctx = Context::default();
+            if n > 0 {
+                let i = r.below(n);
+                let a = match r.below(6) {
+                    0 => crate::menus::Act::Query(QAct::Translation(i, Some(Translation::ALL[r.below(4)]))),
+                    1 => crate::menus::Act::Query(QAct::Abundance(i, Some(Abundance::ALL[r.below(5)]))),
+                    2 => crate::menus::Act::Query(QAct::LinkNode(i, Some((1, 1 + r.below(3) as u8)))),
+                    3 => crate::menus::Act::Query(QAct::AtomIndicator(i)),
+                    4 => crate::menus::Act::Generic(i, ["ARY", "G*", "Q", "AH"][r.below(4)]),
+                    _ => crate::menus::Act::Query(QAct::AbnormalValence(i, Some(true))),
+                };
+                e.act(a, &ctx);
+            }
+            if !e.doc.bonds.is_empty() {
+                let k = r.below(e.doc.bonds.len());
+                e.act(crate::menus::Act::Query(QAct::BondRxnIndicator(k)), &ctx);
+            }
+            let _ = crate::enumerate::expand(&e.doc, 20);
+            "query extras"
+        }
+        25 => {
+            // R4-1 identifiers on whatever is drawn: InChI and its key read
+            // back, the systematic name parses, and Paste InChI inserts.
+            let d = if e.selection.len() == 0 { e.doc.clone() } else { e.selection.crop(&e.doc) };
+            if let Ok(s) = crate::inchi::inchi(&d) {
+                let _ = crate::inchi::inchikey(&s);
+                if let Ok(back) = crate::inchi::parse(&s) {
+                    let _ = back.marks(true);
+                }
+                if r.below(3) == 0 {
+                    let _ = e.paste_text(Cmd::PasteInchi, &s);
+                }
+            }
+            if let Ok(name) = crate::iupac::name_or_reason(&d) {
+                let _ = crate::iupac::parse_doc(&name);
+            }
+            let _ = e.copy_as_text(Cmd::CopyHelmNatural);
+            if r.below(3) == 0 {
+                e.toggle_analysis(crate::linked::Prop::Name);
+            }
+            "identifiers"
+        }
+        26 => {
+            // R4-8 exchange of the current drawing: WMF and RGfile write and
+            // read back; the metafile also pastes.
+            let d = e.doc.clone();
+            let cdx = d.to_cdx().ok();
+            let wmf = crate::emf::wmf::write(&d, r.below(2) == 0, cdx.as_deref());
+            if let Ok(b) = crate::emf::embed::read_metafile(&wmf) {
+                let _ = b.marks(true);
+            }
+            if r.below(2) == 0 {
+                let _ = e.paste_incoming(Some(crate::clipboard::Incoming::Metafile(wmf)));
+                if e.paste_settings.is_some() {
+                    e.resolve_paste_settings(r.below(2) == 0)
+                }
+            }
+            if let Ok(t) = crate::rdf::rgfile(&d) {
+                let _ = Doc::parse(&t, "rgf").expect("own RGfile reads back");
+            }
+            "wmf and rgfile"
+        }
+        27 => {
+            // R4-2 cuts and R4-5 expansion: every expanded drawing is a
+            // consistent document of its own.
+            let p = point(r, e);
+            let q = point(r, e);
+            let mut d = e.doc.clone();
+            let mut ids = Default::default();
+            match r.below(3) {
+                0 => crate::fragment::gesture(&mut d, &mut ids, p, q, r.below(2) == 0),
+                _ => crate::fragment::synth_gesture(&mut d, &mut ids, p, q, r.below(2) == 0),
+            }
+            e.change(d);
+            e.selection = ids;
+            let (docs, _, _) = crate::enumerate::expand(&e.doc, 8);
+            for x in &docs {
+                assert_consistent(&editor(x.clone()), "expanded structure");
+            }
+            "cut and expand"
         }
         _ => {
             e.toggle_show_stereo();
@@ -429,9 +802,16 @@ fn step(r: &mut Rng, e: &mut Editor, ctx: &Context) -> String {
 #[test]
 fn random_sessions_stay_consistent() {
     let ctx = Context::default();
-    for seed in 1..=std::env::var("FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(60u64) {
+    // FUZZ_FROM replays one failing seed quickly.
+    let from = std::env::var("FUZZ_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(1u64);
+    for seed in from..=std::env::var("FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(60u64) {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut e = Editor::default();
+        // The Template tool stamps a bridged template with a coloured atom
+        // (R4-4: colours join the palette, Clean Up uses the cage layout).
+        let mut t = crate::template_sets::cage_doc("bicyclo[2.2.1]heptane").unwrap();
+        t.atoms[6].color = Some([200, 0, 0]);
+        e.library.active = t;
         let mut log = vec![];
         let mut max = 0;
         for _ in 0..80 {
@@ -813,9 +1193,9 @@ fn every_safe_command_keeps_example_drawings_consistent() {
     use Cmd::*;
     let skip = [
         New, Open, Close, Save, SaveAs, Print, Exit, Cut, Copy, CopyCdxml, CopySmiles, CopyMolV3000,
-        CopyMolfile, CopyHelm, CopyImage, Paste, PasteSmiles, PasteMol, PasteHelm, CopyInchi,
+        CopyMolfile, CopyHelm, CopyHelmNatural, CopyImage, Paste, PasteSmiles, PasteMol, PasteHelm, CopyInchi,
         CopyInchiKey, PasteInchi, PasteFastaPeptide, PasteFastaDna, PasteFastaRna, PasteBiopolymer,
-        Revert, InsertFile, HelpContents, Minimize, Repeat,
+        Revert, InsertFile, HelpContents, Minimize, Repeat, ExpandGenericSdf,
     ];
     let ctx = Context::default();
     let mut r = Rng(0x5eed);
@@ -845,4 +1225,265 @@ fn every_safe_command_keeps_example_drawings_consistent() {
             assert_consistent(&e, &format!("{name} {cmd:?} undo"));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Round-4 review regressions.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn restack_keeps_annotations_on_their_objects() {
+    use crate::annotate::Subject;
+    let ctx = Context::default();
+    let mut e = editor(Doc::default());
+    for k in 0..3 {
+        e.doc.notes.push(crate::captions::Caption::plain(vec2(0., 30. * k as f32), format!("c{k}")));
+    }
+    e.annotate(Subject::Note(0), vec![("Name".into(), "first".into())]);
+    e.selection = Default::default();
+    e.selection.notes = vec![0];
+    e.exec(Cmd::SendToBack, &ctx);
+    e.selection.notes = vec![0];
+    e.exec(Cmd::BringToFront, &ctx);
+    let k = e.doc.notes.iter().position(|n| n.1 == "c0").unwrap();
+    assert_eq!(e.doc.annotations_of(Subject::Note(k)).len(), 1, "annotation left caption c0 ({:?})", e.doc.annotations);
+}
+
+#[test]
+fn paste_inchi_refuses_huge_counts_quickly() {
+    for t in ["InChI=1S/C999999999999", "InChI=1S/99999999999CH4", "InChI=1S/C2000000000H6O", "InChI=1S/", "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3/q+99999999999", "InChI=1S/CH4/h99999999999*1H4", "InChI=1S/CH4/c99999999999*", "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3/q+999999/p-99999", "InChI=1S/2000C/c1-2"] {
+        let t0 = std::time::Instant::now();
+        let _ = crate::inchi::parse(t);
+        assert!(t0.elapsed().as_secs_f32() < 2., "{t} took {:?}", t0.elapsed());
+        assert!(crate::inchi::parse(t).is_err(), "{t}");
+    }
+}
+
+#[test]
+fn name_to_structure_copes_with_odd_names() {
+    for t in [
+        "", "(", ")", "-", "[", "bicyclo[]heptane", "bicyclo[99999.99999.99999]heptane", "bicyclo[2.2.1]",
+        "spiro[0.0]propane", "spiro[999.999]undecane", "tricyclo[2.2.1.0]heptane", "tricyclo[2.2.1.0^{9,9}]heptane",
+        "1,1,1,1,1,1,1,1,1,1,1-undecamethylbutane", "hectane", "pentacontane", "99-methylpropane", "0-methylpropane",
+        "(R)-", "(R,S,R,S,R)-methane", "rac-(Z)-ethene", "2-methyl-2-methyl-2-methylpropane", "polyethylene",
+        "naphthalen-99-ol", "1H-indol-0-yl", "4-methylbenzenesulfonamide-", "N,N,N,N-tetramethylamine",
+        "cyclo", "cyclopropane-1,1,1,1-tetrol", "benzene-1,2,3,4,5,6,7-heptol", "ethan-1-ol-2-ol", "methyl", "yl",
+        "tricyclo[3.3.1.1^{3,7}]decane", "tricyclo[3.3.1.13,7]decane", "dodecahydro", "hexadecahydrophenanthrene",
+    ] {
+        let _ = crate::iupac::parse_doc(t);
+        let _ = crate::iupac::parse(t);
+        let _ = crate::names::resolve(t);
+    }
+    let long = "methyl".repeat(5000) + "propane";
+    let _ = crate::iupac::parse(&long);
+    let long = format!("{}propane", "2-".repeat(3000));
+    let _ = crate::iupac::parse(&long);
+}
+
+#[test]
+fn rdfile_reader_copes_with_broken_records() {
+    for t in [
+        "", "$RDFILE 1\n", "$RDFILE 1\n$DATM 01/01/01 00:00\n$RFMT\n", "$RDFILE 1\n$RFMT\n$RXN\n",
+        "$RDFILE 1\n$MFMT\n", "$RDFILE 1\n$MFMT\n$DTYPE X\n", "$RDFILE 1\n$MFMT\n$DATUM y\n",
+        "$RDFILE 1\n$RFMT $RIREG 9\n$RXN\n\n\n\n  1  1\n$MOL\n", "$DTYPE\n$DATUM\n",
+        "$RDFILE 1\n$MFMT $MIREG 1\n\n\n\n  0  0  0  0  0  0            999 V2000\nM  END\n$DTYPE A\n$DATUM ",
+    ] {
+        let _ = crate::rdf::read(t);
+        let _ = Doc::parse(t, "rdf");
+        let _ = Doc::parse(t, "rgf");
+    }
+}
+
+#[test]
+fn damaged_metafiles_paste_without_panicking() {
+    let mut r = Rng(7);
+    let d = Doc::from_smiles("c1ccccc1").unwrap();
+    let cdx = d.to_cdx().unwrap();
+    let emf = d.emf_with_structure(true, Some(&cdx)).unwrap();
+    let wmf = crate::emf::wmf::write(&d, true, Some(&cdx));
+    for base in [emf, wmf] {
+        for _ in 0..3000 {
+            let mut b = base.clone();
+            match r.below(3) {
+                0 => b.truncate(r.below(b.len() + 1)),
+                1 => {
+                    for _ in 0..1 + r.below(8) {
+                        let i = r.below(b.len());
+                        b[i] = r.next() as u8
+                    }
+                }
+                _ => {
+                    let i = r.below(b.len());
+                    let v = (r.next() as u32).to_le_bytes();
+                    for (k, x) in v.iter().enumerate() {
+                        if i + k < b.len() {
+                            b[i + k] = *x
+                        }
+                    }
+                }
+            }
+            let _ = crate::emf::embed::read_metafile(&b);
+            let _ = crate::clipboard::decode(&crate::clipboard::Incoming::Metafile(b));
+        }
+    }
+}
+
+#[test]
+fn hostile_round4_values_in_a_bond_file_are_clamped() {
+    let mut e = editor(Doc::from_smiles("CC(O)CC").unwrap());
+    let mut v = serde_json::to_value(&e.doc).unwrap();
+    v["atoms"][0]["obj_style"] = serde_json::json!({"hash": 0.000001, "stroke": 1e9, "bold": -5.0, "spacing": 1e-9, "bond_length": 1e30, "margin_width": -1.0});
+    v["atoms"][1]["link"] = serde_json::json!([200, 3]);
+    v["bond_meta"] = serde_json::json!([{"obj_style": {"hash": 0.000001, "stroke": 1e9, "bold": 1e9, "spacing": 1e-9}}, {}, {}, {}]);
+    let text = v.to_string();
+    {
+        let d = Doc::parse(&text, "bond").expect("loads with the values clamped");
+        assert_eq!(d.atoms[1].link, Some((20, 20)));
+        e = editor(d);
+        let t0 = std::time::Instant::now();
+        let _ = e.doc.marks(true);
+        let _ = e.doc.svg(false);
+        assert!(t0.elapsed().as_secs_f32() < 2., "slow render {:?}", t0.elapsed());
+        let s = crate::objsettings::bond_style(&e.doc, 0);
+        assert!(s.valid(), "{s:?}");
+        let s = crate::objsettings::atom_style(&e.doc, 0);
+        assert!(s.valid(), "{s:?}");
+        let _ = crate::enumerate::expand(&e.doc, 50);
+        assert_consistent(&e, "hostile r4");
+    }
+}
+
+
+#[test]
+fn removing_a_caption_keeps_later_annotations_and_groups() {
+    use crate::annotate::Subject;
+    let mut e = editor(Doc::from_smiles("CC").unwrap());
+    for k in 0..3 {
+        e.doc.notes.push(crate::captions::Caption::plain(vec2(0., 30. * k as f32), format!("c{k}")));
+    }
+    e.annotate(Subject::Note(2), vec![("Name".into(), "last".into())]);
+    e.selection = Default::default();
+    e.selection.notes = vec![1, 2];
+    e.exec(Cmd::Group, &Context::default());
+    // Clearing caption 0 in the caption editor removes it.
+    e.begin_caption(V::ZERO, Some(0));
+    e.apply_caption(true);
+    let k = e.doc.notes.iter().position(|n| n.1 == "c2").unwrap();
+    assert_eq!(e.doc.annotations_of(Subject::Note(k)).len(), 1, "{:?}", e.doc.annotations);
+    assert!(e.doc.groups.iter().all(|g| g.notes.iter().all(|&i| i < e.doc.notes.len())));
+    assert_consistent(&e, "caption removed");
+}
+
+#[test]
+fn expanded_structures_drop_objects_of_the_source_drawing() {
+    use crate::annotate::Subject;
+    // A generic structure next to a reaction with a grid, a table, a gel and
+    // annotations on a caption and an arrow.
+    let mut d = Doc::parse(include_str!("../examples/steps.bond"), "bond").unwrap();
+    let mut e = editor(d.clone());
+    e.analyze_stoichiometry();
+    e.insert_table(vec2(400., 400.), 2, 2);
+    e.insert_gel(2);
+    d = e.doc.clone();
+    d.notes.push(crate::captions::Caption::plain(vec2(0., -90.), "note".into()));
+    d.set_annotations(Subject::Note(d.notes.len() - 1), vec![("Name".into(), "n".into())]);
+    d.set_annotations(Subject::Arrow(0), vec![("Name".into(), "a".into())]);
+    d.set_annotations(Subject::Atom(0), vec![("Name".into(), "atom".into())]);
+    let (docs, _, _) = crate::enumerate::expand(&d, 4);
+    assert!(!docs.is_empty());
+    for x in &docs {
+        assert!(x.grids.is_empty() && x.tables.is_empty() && x.gels.is_empty());
+        assert_eq!(x.annotations.len(), 1, "{:?}", x.annotations);
+        assert_consistent(&editor(x.clone()), "expanded");
+    }
+}
+
+#[test]
+fn inchi_of_a_nickname_next_to_stereo_uses_the_expanded_drawing() {
+    // Fuzz find: (E)-CH3–CH=CH–OMe drawn with an "OMe" label. The label
+    // expands to extra atoms, which the stereo layer indexed in the drawn
+    // structure (index out of bounds).
+    for (b, want) in [('E', "/b3-4+"), ('Z', "/b3-4-")] {
+        let mut d = crate::inchi::stereo_doc("CC=CC", &[], &[(1, 2, b)]);
+        d.set_label(3, "OMe");
+        let s = crate::inchi::inchi(&d).unwrap();
+        assert!(s.starts_with("InChI=1S/C4H8O/"), "{s}");
+        let plain = crate::inchi::stereo_doc("CC=COC", &[], &[(1, 2, b)]);
+        assert_eq!(s, crate::inchi::inchi(&plain).unwrap(), "{want}");
+    }
+}
+
+#[test]
+fn every_enabled_context_action_has_an_effect_and_keeps_the_drawing_consistent() {
+    // Atom, bond, grid, table, gel, TLC and data-caption context menus of a
+    // drawing with every round-4 object; items that open a file dialog are
+    // skipped.
+    let ctx = Context::default();
+    let mut e = editor(Doc::parse(include_str!("../examples/steps.bond"), "bond").unwrap());
+    e.analyze_stoichiometry();
+    e.insert_table(vec2(600., 600.), 2, 2);
+    e.insert_gel(2);
+    e.insert_plate(2);
+    let _ = e.add_bands_at(vec2(e.doc.gels[0].lane_x(0), e.doc.gels[0].y_for(0.5)), "10 50");
+    e.selection = Default::default();
+    e.selection.atoms = vec![0, 1];
+    e.open_attach_data();
+    if let Some(ed) = e.annot.data.take() {
+        let mut x = ed.data;
+        x.field = "MP".into();
+        x.value = "1".into();
+        e.attach_data(None, x);
+    }
+    let d = &e.doc;
+    let mut pts: Vec<V> = d.atoms.iter().map(|a| a.p).collect();
+    pts.extend(d.bonds.iter().map(|b| (d.atoms[b.0].p + d.atoms[b.1].p) * 0.5));
+    pts.push(d.tables[0].rect().center().to_vec2());
+    let g = &d.gels[0];
+    pts.push(g.band_pos(0, 0));
+    pts.push(vec2(g.lane_x(1), g.y_for(0.3)));
+    let pl = &d.plates[0];
+    pts.push(vec2(pl.lane_x(0), pl.y_for(0.4)));
+    pts.extend(crate::stoich::corners(d).into_iter().take(1).map(|c| c + vec2(30., 20.)));
+    if let Some(c) = crate::annotate::data_caption(d, 0) { pts.push(c.0) }
+    pts.push(vec2(-500., -500.));
+    let mut dead = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for p in pts {
+        let mut base = editor(e.doc.clone());
+        let t = base.context_press(p);
+        for (text, act, enabled) in crate::menus::flat_acts(&crate::menus::context_layout(&base, t, p)) {
+            if !enabled || ["Image", "PNG", "SDF", "File", "Picture", "Other…", "Custom"].iter().any(|w| text.contains(w)) { continue }
+            let key = format!("{t:?}: {text}");
+            let mut x = editor(base.doc.clone());
+            x.selection = base.selection.clone();
+            x.act(act, &ctx);
+            seen.insert(key.clone());
+            let changed = x.doc != base.doc || format!("{:?}", x.selection) != format!("{:?}", base.selection) || !x.status.is_empty();
+            if !changed { dead.insert(key); }
+            assert_consistent(&x, &format!("{t:?} {text}"));
+        }
+    }
+    assert!(seen.len() > 100 && seen.iter().any(|k| k.starts_with("Table")) && seen.iter().any(|k| k.starts_with("Plate")), "{seen:?}");
+    assert!(dead.is_empty(), "no visible effect: {dead:?}");
+}
+
+#[test]
+fn pasting_a_large_drawing_with_a_tiny_bond_stays_loadable() {
+    // Fuzz find (seed 1356): a metafile of a drawing 20 000 pt wide whose
+    // only bond joins two overlapping atoms autoscaled by ~160 and put atoms
+    // past the 1e6 limit, so the saved file no longer opened.
+    let mut d = Doc::default();
+    let a = d.add(vec2(0., 0.), "C");
+    let b = d.add(vec2(0.3, 0.), "C");
+    d.link(a, b, 1);
+    d.add(vec2(20_000., 5_000.), "F");
+    let mut e = editor(Doc::from_smiles("CCO").unwrap());
+    let cdx = d.to_cdx().unwrap();
+    let wmf = crate::emf::wmf::write(&d, true, Some(&cdx));
+    e.paste_incoming(Some(crate::clipboard::Incoming::Metafile(wmf))).unwrap();
+    if e.paste_settings.is_some() {
+        e.resolve_paste_settings(true)
+    }
+    assert_eq!(e.doc.atoms.len(), 6);
+    assert_consistent(&e, "large paste");
 }

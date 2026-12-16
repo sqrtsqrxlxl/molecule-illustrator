@@ -3,11 +3,12 @@
 //! Lays a reaction scheme out in reading order on one baseline: reactants,
 //! "+" signs, the arrow with its conditions above and below, products. The
 //! gaps between neighbouring objects are equal, "+" signs are regenerated
-//! centred between molecules, each arrow is sized to its widest condition
+//! centred between molecules as free-standing Plus symbols (R4-2; older "+"
+//! captions are accepted and replaced), each arrow is sized to its widest condition
 //! text, and a scheme wider than the wrap width continues on a new row.
 //! Captions under a molecule (compound labels) move with it.
 use crate::{captions::Caption, editor::Editor, files::Result, model::*};
-use eframe::egui::{pos2, Rect};
+use eframe::egui::Rect;
 use emath::{vec2, Vec2 as V};
 
 /// Gap between neighbouring objects, in bond lengths.
@@ -147,6 +148,15 @@ impl Doc {
             extent = extent.union(Rect::from_two_pos(a.0.to_pos2(), a.1.to_pos2()))
         }
         let extent = extent.expand(len);
+        // Free "+" symbols of the scheme are regenerated too (R4-2).
+        let old_symbols: Vec<usize> = (0..self.symbols.len())
+            .filter(|&j| {
+                let s = &self.symbols[j];
+                s.atom == crate::symbols::FREE
+                    && s.kind == crate::symbols::SymKind::Plus
+                    && extent.contains(s.offset.to_pos2())
+            })
+            .collect();
         for (n, c) in self.notes.iter().enumerate() {
             let r = caption_box(self, c);
             let center = r.center();
@@ -228,21 +238,15 @@ impl Doc {
         let mut cursor = start;
         let mut row_high = baseline;
         let mut previous_molecule = false;
-        let mut new_notes: Vec<Caption> = vec![];
-        let plus_box = {
-            let p = Caption::plain(V::ZERO, "+".into());
-            caption_box(self, &p)
-        };
+        let mut new_plus: Vec<V> = vec![];
+        let plus_w = 2. * crate::symbols::free_radius(self);
         let slot_of = |k: usize| arrow_ids.iter().position(|&x| x == k).unwrap();
         for (r, item) in sequence {
             match item {
                 Item::Molecule(ids) => {
                     if previous_molecule {
-                        let mut p = Caption::plain(V::ZERO, "+".into());
-                        let target = pos2(cursor + plus_box.width() * 0.5, baseline);
-                        move_caption(&mut p, target - plus_box.center());
-                        new_notes.push(p);
-                        cursor += plus_box.width() + gap
+                        new_plus.push(vec2(cursor + plus_w * 0.5, baseline));
+                        cursor += plus_w + gap
                     }
                     if cursor > start && cursor + r.width() > start + WRAP * len {
                         // Continue the scheme on a new row.
@@ -340,12 +344,17 @@ impl Doc {
                 }
             }
         }
-        // Replace the old "+" signs with the regenerated ones.
+        // Replace the old "+" signs (captions or symbols) with the
+        // regenerated Plus symbols.
         pluses.sort_unstable();
         for n in pluses.into_iter().rev() {
-            self.notes.remove(n);
+            crate::groups::remove_object(self, crate::groups::Kind::Note, n);
         }
-        self.notes.extend(new_notes);
+        for j in old_symbols.into_iter().rev() {
+            self.symbols.remove(j);
+        }
+        self.symbols
+            .extend(new_plus.into_iter().map(crate::symbols::free_plus));
         Ok(())
     }
 }
@@ -385,8 +394,8 @@ mod tests {
         for a in &d.arrows {
             out.push(('A', Rect::from_two_pos(a.0.to_pos2(), a.1.to_pos2())))
         }
-        for c in d.notes.iter().filter(|c| is_plus(c)) {
-            out.push(('+', caption_box(d, c)))
+        for s in d.symbols.iter().filter(|s| s.atom == crate::symbols::FREE) {
+            out.push(('+', crate::symbols::free_box(d, s)))
         }
         out.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
         out
@@ -431,6 +440,9 @@ mod tests {
             assert!((a.p - b.p).length() < 0.01)
         }
         assert_eq!(once.notes.len(), d.notes.len());
+        assert_eq!(once.symbols, d.symbols);
+        // The bundled "+" captions became Plus symbols.
+        assert!(!d.notes.iter().any(is_plus));
     }
 
     #[test]
@@ -449,7 +461,7 @@ mod tests {
             Default::default(),
         ));
         d.cleanup_reaction(&[], &[]).unwrap();
-        assert_eq!(d.notes.iter().filter(|c| is_plus(c)).count(), 3);
+        assert_eq!(d.symbols.len(), 3);
         // A very long scheme wraps onto a second row.
         let mut long = Doc::default();
         for k in 0..30 {

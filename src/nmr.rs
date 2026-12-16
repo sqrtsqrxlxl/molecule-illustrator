@@ -1154,6 +1154,27 @@ pub fn report(peaks: &[Peak], carbon: bool) -> String {
     )
 }
 
+/// Spectrometer frequency of the nucleus for the ChemNMR preference (the
+/// proton frequency; ¹³C runs at a quarter of it).
+pub fn frequency(proton_mhz: u32, carbon: bool) -> u32 {
+    if carbon {
+        (proton_mhz as f32 / 3.976).round() as u32
+    } else {
+        proton_mhz
+    }
+}
+/// `report` with the ChemNMR preferences (frequency and solvent), e.g.
+/// "1H NMR (300 MHz, CDCl3, predicted): δ 3.70 (q, 2H)".
+pub fn report_with_prefs(peaks: &[Peak], carbon: bool) -> String {
+    let (mhz, solvent) = crate::prefs::lookup(|p| (p.nmr_mhz, p.nmr_solvent.clone()));
+    let head = format!(
+        "{} NMR ({} MHz, {solvent}, predicted)",
+        if carbon { "13C" } else { "1H" },
+        frequency(mhz, carbon)
+    );
+    report(peaks, carbon).replacen(&format!("{} NMR (predicted)", if carbon { "13C" } else { "1H" }), &head, 1)
+}
+
 impl Editor {
     fn nmr_target(&self) -> Vec<usize> {
         let groups = self.doc.groups();
@@ -1189,6 +1210,11 @@ impl Editor {
                         ui.separator();
                         ui.strong(self.doc.subset(&ids).analyze().formula());
                     }
+                    // Preferences ▸ ChemNMR (R4-3).
+                    let (mhz, solvent) = crate::prefs::lookup(|p| (p.nmr_mhz, p.nmr_solvent.clone()));
+                    ui.separator();
+                    ui.label(format!("{} MHz · {solvent}", frequency(mhz, self.nmr.carbon)))
+                        .on_hover_text("Change in Preferences ▸ ChemNMR");
                     let peaks = if self.nmr.carbon {
                         &spectrum.carbon
                     } else {
@@ -1198,7 +1224,7 @@ impl Editor {
                         .add_enabled(!peaks.is_empty(), Button::new("Copy peak list"))
                         .clicked()
                     {
-                        ctx.copy_text(report(peaks, self.nmr.carbon));
+                        ctx.copy_text(report_with_prefs(peaks, self.nmr.carbon));
                         self.status = "Copied predicted peak list".into()
                     }
                 });

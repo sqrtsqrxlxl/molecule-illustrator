@@ -54,6 +54,7 @@ pub fn features(d: &Doc) -> bool {
             || a.stereo_group.is_some()
             || a.e == "[N,O]"
             || brackets::r_number(&a.e).is_some()
+            || a.link.is_some()
     }) || d.bonds.iter().any(|b| is_query_bond(b.2))
         || !d.stereo_flags.is_empty()
         || brackets::enclosing(d).iter().any(|(k, _)| brackets::bracket(&d.figures[*k]).is_some())
@@ -72,13 +73,15 @@ struct SgOut {
 #[derive(Default)]
 struct Info {
     lists: Vec<(usize, Vec<String>, bool)>,
-    generic: Vec<(usize, &'static str)>,
+    generic: Vec<(usize, String)>,
     rgp: Vec<(usize, u16)>,
     sub: Vec<(usize, i32)>,
     uns: Vec<usize>,
     rbc: Vec<(usize, i32)>,
     hcount: Vec<(usize, u8)>,
     qbonds: Vec<(usize, u8, u8)>,
+    /// Link nodes: atom and repeat range (R4-5).
+    links: Vec<(usize, (u8, u8))>,
     sgroups: Vec<SgOut>,
     groups: Vec<(usize, StereoGroup)>,
     chiral: bool,
@@ -88,6 +91,10 @@ struct Info {
     bmap: Vec<Option<usize>>,
 }
 
+/// Neighbours of a link node, in bond order.
+fn link_neighbours(d: &Doc, i: usize) -> Vec<usize> {
+    d.bonds.iter().filter(|b| b.0 == i || b.1 == i).map(|b| b.0 + b.1 - i).collect()
+}
 fn degree(d: &Doc, i: usize) -> usize {
     d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count()
 }
@@ -97,7 +104,9 @@ fn plain(d: &Doc) -> (Doc, Info) {
     let mut p = d.clone();
     p.stereo_flags.clear();
     let mut info = Info {
-        chiral: d.stereo_flags.iter().any(|f| f.kind == FlagKind::Absolute),
+        // Preferences ▸ ignore the top-level chiral flag (R4-3).
+        chiral: d.stereo_flags.iter().any(|f| f.kind == FlagKind::Absolute)
+            && !crate::prefs::lookup(|p| p.ignore_chiral_flag),
         ..Default::default()
     };
     for (i, a) in p.atoms.iter_mut().enumerate() {
@@ -113,11 +122,13 @@ fn plain(d: &Doc) -> (Doc, Info) {
         if let Some(q) = q.as_deref() {
             if !q.list.is_empty() {
                 info.lists.push((i, q.list.clone(), q.not))
+            } else if !q.name.is_empty() {
+                info.generic.push((i, q.name.clone()))
             } else {
                 match q.generic {
-                    Generic::Any => info.generic.push((i, "A")),
-                    Generic::Hetero => info.generic.push((i, "Q")),
-                    Generic::Halogen => info.generic.push((i, "X")),
+                    Generic::Any => info.generic.push((i, "A".into())),
+                    Generic::Hetero => info.generic.push((i, "Q".into())),
+                    Generic::Halogen => info.generic.push((i, "X".into())),
                     Generic::Element => {}
                 }
             }
@@ -144,6 +155,9 @@ fn plain(d: &Doc) -> (Doc, Info) {
         }
         if let Some(g) = a.stereo_group.take() {
             info.groups.push((i, g))
+        }
+        if let Some(r) = a.link.take() {
+            info.links.push((i, r))
         }
         a.stereo_shown = None
     }
@@ -267,6 +281,16 @@ pub fn write_v2000(d: &Doc) -> Option<Result<String>> {
     Some(inner(|| write2(d)))
 }
 fn write2(d: &Doc) -> Result<String> {
+    // V2000 has no multicenter bonds: drop the attachment nodes first, so
+    // the atom numbers in the `M  ` lines match the atom block (a node
+    // with free sites used to point past the last atom).
+    let bare;
+    let d = if d.attachments.is_empty() {
+        d
+    } else {
+        bare = crate::attach::without_nodes(d);
+        &bare
+    };
     let (p, info) = plain(d);
     let text = p.to_mol()?;
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -283,8 +307,8 @@ fn write2(d: &Doc) -> Result<String> {
             set_symbol(&mut lines[4 + j], "L")
         }
     }
-    for &(i, sym) in &info.generic {
-        if let Some(j) = am(i) {
+    for (i, sym) in &info.generic {
+        if let Some(j) = am(*i) {
             set_symbol(&mut lines[4 + j], sym)
         }
     }
@@ -322,6 +346,18 @@ fn write2(d: &Doc) -> Result<String> {
     props += &pairs("SUB", &mapped(&info.sub));
     props += &pairs("UNS", &mapped(&info.uns.iter().map(|&i| (i, 1)).collect::<Vec<_>>()));
     props += &pairs("RBC", &mapped(&info.rbc));
+    // Link nodes: V2000 keeps the maximum count only (R4-5).
+    for &(i, (_, hi)) in &info.links {
+        if let Some(j) = am(i) {
+            let nb: Vec<usize> = link_neighbours(d, i).into_iter().filter_map(am).collect();
+            let mut l = format!("M  LIN  1 {:3} {:3}", j + 1, hi);
+            for x in nb.iter().take(2) {
+                l += &format!(" {:3}", x + 1)
+            }
+            props += &l;
+            props.push('\n')
+        }
+    }
     props += &pairs(
         "RGP",
         &mapped(&info.rgp.iter().map(|&(i, r)| (i, r as i32)).collect::<Vec<_>>()),
@@ -505,7 +541,8 @@ fn write3(d: &Doc) -> Result<String> {
     }
     let mapped = |v: &[usize]| -> Vec<usize> { v.iter().filter_map(|&i| info.amap[i]).collect() };
     let mut collection = vec![];
-    if !abs.is_empty() {
+    // Preferences ▸ leave out the default Abs collection (R4-3).
+    if !abs.is_empty() && !crate::prefs::lookup(|p| p.mdl_suppress_abs) {
         collection.push(format!("M  V30 MDLV30/STEABS ATOMS={}", v3list(&mapped(&abs))))
     }
     for (n, v) in &or {
@@ -581,6 +618,15 @@ fn write3(d: &Doc) -> Result<String> {
                 continue;
             }
             (Some("END"), Some("CTAB")) => {
+                for &(i, (lo, hi)) in &info.links {
+                    let Some(j) = info.amap[i] else { continue };
+                    let nb: Vec<usize> = link_neighbours(d, i).into_iter().filter_map(|x| info.amap[x]).collect();
+                    let mut l = format!("M  V30 LINKNODE {lo} {hi} {}", nb.len());
+                    for x in nb {
+                        l += &format!(" {} {}", j + 1, x + 1)
+                    }
+                    out += &wrap(&l)
+                }
                 if !collection.is_empty() {
                     out += "M  V30 BEGIN COLLECTION\n";
                     for l in &collection {
@@ -617,8 +663,8 @@ fn write3(d: &Doc) -> Result<String> {
                 if let Some((_, syms, not)) = info.lists.iter().find(|x| x.0 == i) {
                     v[1] = format!("{}[{}]", if *not { "NOT" } else { "" }, syms.join(","))
                 }
-                if let Some(&(_, g)) = info.generic.iter().find(|x| x.0 == i) {
-                    v[1] = g.into()
+                if let Some((_, g)) = info.generic.iter().find(|x| x.0 == i) {
+                    v[1] = g.clone()
                 }
                 if let Some(&(_, r)) = info.rgp.iter().find(|x| x.0 == i) {
                     v[1] = "R#".into();
@@ -687,6 +733,9 @@ struct Extras {
     rbc: Vec<(usize, i32)>,
     hcount: Vec<(usize, u8)>,
     qbonds: Vec<(usize, u8, u8)>,
+    /// Named generics (AH, ARY…) and link nodes (R4-5).
+    names: Vec<(usize, String)>,
+    links: Vec<(usize, u8, u8)>,
     sgroups: Vec<SgIn>,
     groups: Vec<(usize, StereoGroup)>,
     chiral: bool,
@@ -708,6 +757,8 @@ impl Extras {
             && !self.chiral
             && self.logic.is_empty()
             && self.apo.is_empty()
+            && self.names.is_empty()
+            && self.links.is_empty()
     }
 }
 fn generic_of(sym: &str) -> Option<Generic> {
@@ -772,6 +823,9 @@ fn scan_v2000(s: &str) -> Result<(String, Extras)> {
         let l = &mut lines[4 + i];
         let sym = l.get(31..34).unwrap_or("").trim().to_string();
         if sym == "L" {
+            set_symbol(l, "C")
+        } else if crate::query_ext::is_named(&sym) {
+            ex.names.push((i, sym.clone()));
             set_symbol(l, "C")
         } else if let Some(g) = generic_of(&sym) {
             ex.generic.push((i, g));
@@ -854,6 +908,16 @@ fn scan_v2000(s: &str) -> Result<(String, Extras)> {
                             _ => {}
                         }
                     }
+                }
+            }
+            "M  LIN" => {
+                // `M  LIN  n aaa vvv bb1 bb2`: atom, maximum repeats.
+                let v: Vec<i64> = t.iter().skip(3).filter_map(|x| x.parse().ok()).collect();
+                if let [a, hi, ..] = v[..] {
+                    if a == 0 || a as usize > n {
+                        return Err("Bad LIN atom".into());
+                    }
+                    ex.links.push((a as usize - 1, 1, hi.clamp(1, 20) as u8))
                 }
             }
             "M  LOG" => {
@@ -1051,6 +1115,17 @@ fn scan_v3000(s: &str) -> Result<(String, Extras)> {
                 out.push(l);
                 continue;
             }
+            Some("LINKNODE") => {
+                let v: Vec<usize> = t.iter().skip(1).filter_map(|x| x.parse().ok()).collect();
+                if v.len() >= 5 {
+                    let lo = v[0].clamp(1, 20) as u8;
+                    let hi = v[1].clamp(lo as usize, 20) as u8;
+                    if v[3] >= 1 {
+                        ex.links.push((v[3] - 1, lo, hi))
+                    }
+                }
+                continue;
+            }
             Some("COUNTS") => {
                 if t.get(5).map(String::as_str) == Some("1") {
                     ex.chiral = true;
@@ -1082,6 +1157,9 @@ fn scan_v3000(s: &str) -> Result<(String, Extras)> {
                     }
                     t[1] = syms[0].clone();
                     ex.lists.push((i, syms, not))
+                } else if crate::query_ext::is_named(&sym) {
+                    ex.names.push((i, sym.clone()));
+                    t[1] = "C".into()
                 } else if let Some(g) = generic_of(&sym) {
                     ex.generic.push((i, g));
                     t[1] = "C".into()
@@ -1213,6 +1291,12 @@ fn apply(d: &mut Doc, ex: &Extras) -> Result<()> {
     for &(i, g) in &ex.generic {
         q(&mut d.atoms[check(i)?]).generic = g
     }
+    for (i, name) in &ex.names {
+        q(&mut d.atoms[check(*i)?]).name = name.clone()
+    }
+    for &(i, lo, hi) in &ex.links {
+        d.atoms[check(i)?].link = Some((lo, hi.max(lo)))
+    }
     for &i in &ex.rgp_atoms {
         let r = ex.rgp.iter().find(|x| x.0 == i).map_or(1, |x| x.1);
         d.atoms[check(i)?].e = format!("R{r}")
@@ -1314,7 +1398,8 @@ fn apply(d: &mut Doc, ex: &Extras) -> Result<()> {
         }
         d.figures.push(f)
     }
-    if ex.chiral && d.stereo_flags.is_empty() {
+    // Preferences ▸ stereo flags ▸ show flags when opening MDL files (R4-3).
+    if ex.chiral && d.stereo_flags.is_empty() && crate::prefs::lookup(|p| p.mdl_show_flags) {
         // Show the chiral flag as an Absolute flag on each stereo structure.
         for g in d.groups() {
             let wedged = d

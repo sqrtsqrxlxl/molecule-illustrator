@@ -6,6 +6,7 @@ mod arrows;
 mod atoms;
 mod attach;
 mod bonds;
+mod cage;
 mod captions;
 mod charmap;
 mod chains;
@@ -25,6 +26,7 @@ mod exchange_labels;
 mod figure_xml;
 mod print;
 mod pagedef;
+mod pagesize;
 mod docsettings;
 mod stylesheets;
 mod printing;
@@ -47,21 +49,28 @@ mod isotopes;
 mod labels;
 mod linked;
 mod iupac;
+mod inchi;
+mod ringsys;
 mod layout;
 mod mapping;
 mod model;
 mod names;
+mod names_ui;
 mod nicknames;
 mod nmr;
 mod numbering;
 mod periodic;
 mod prefs;
 mod query;
+mod query_ext;
+mod enumerate;
 mod brackets;
 mod enhanced;
 mod molquery;
 #[cfg(test)]
 mod tests_wpi;
+#[cfg(test)]
+mod tests_r4_1;
 mod reaction;
 mod reaction_layout;
 mod reaction_builder;
@@ -76,8 +85,11 @@ mod stereo;
 mod style;
 mod symbols;
 mod templates;
+mod template_sets;
 mod textfmt;
 mod tlc;
+mod chrom;
+mod gel;
 mod transform;
 mod warnings;
 mod workspace;
@@ -90,9 +102,20 @@ mod autonumber;
 mod reaction_flags;
 mod reaction_map;
 mod reaction_view;
+mod objsettings;
+mod colormerge;
+mod rdf;
+mod stoich;
+mod fragment;
+#[cfg(test)]
+mod tests_r4_2;
+mod table;
+mod annotate;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
-use model::{Doc, ELEMENTS};
+use model::ELEMENTS;
+#[cfg(test)]
+use model::Doc;
 use render::*;
 use std::{fs, path::PathBuf};
 fn main() -> eframe::Result<()> {
@@ -182,9 +205,12 @@ impl Editor {
         } else {
             match ext {
                 "svg" => self.doc.svg(self.colors),
-                "mol" => self.doc.to_mol()?,
+                // Stereo flag options may ask for V3000 (R4-3).
+                "mol" => prefs::molfile(&self.doc)?,
                 "rxn" => self.doc.to_rxn()?,
                 "sdf" => self.doc.to_sdf()?,
+                "rdf" => rdf::write(&self.doc)?,
+                "rgf" => rdf::rgfile(&self.doc)?,
                 "smi" => self.doc.smiles()?,
                 "cml" => cml::write(&self.doc)?,
                 "cdxml" => {
@@ -195,8 +221,15 @@ impl Editor {
             }
             .into_bytes()
         };
+        // A CDXML save from File ▸ Save (Open/Save ▸ save format) becomes
+        // the document's file (R4-3).
+        let native_cdxml = ext == "cdxml" && prefs::native_save();
         let old = if !save_as && ext == "bond" {
             self.path.clone()
+        } else if !save_as && native_cdxml {
+            self.source
+                .clone()
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cdxml")))
         } else {
             None
         };
@@ -241,6 +274,10 @@ impl Editor {
             shell::remember_recent(&p);
             self.source = None;
             self.path = Some(p);
+            self.saved = self.doc.clone()
+        } else if native_cdxml {
+            shell::remember_recent(&p);
+            self.source = Some(p);
             self.saved = self.doc.clone()
         }
         Ok(true)
@@ -502,11 +539,13 @@ impl Editor {
         self.periodic_ui(ctx);
         self.docstyle_ui(ctx);
         self.properties_ui(ctx);
+        self.stoich_ui(ctx);
         self.nmr_ui(ctx);
         self.query_ui(ctx);
         self.sequence_ui(ctx);
         self.paste_settings_ui(ctx);
         self.tlc_ui(ctx);
+        self.annotate_ui(ctx);
         self.labels_ui(ctx);
         hotkeys::properties_ui(self, ctx);
         self.warnings_ui(ctx);
@@ -514,46 +553,10 @@ impl Editor {
         self.info_ui(ctx);
         self.color_windows(ctx);
         self.prefs_ui(ctx);
+        self.objsettings_ui(ctx);
         self.text_ui(ctx);
         self.dialogs_ui(ctx);
-        if self.error.is_none() && self.smiles_input.is_some() {
-            Modal::new(Id::new("smi")).show(ctx, |ui| {
-                ui.heading("Insert structure from SMILES or name");
-                let text = self.smiles_input.as_mut().unwrap();
-                ui.add(TextEdit::singleline(text).desired_width(380.));
-                ui.label("SMILES, a common name or an IUPAC name   e.g. CC(=O)Oc1ccccc1C(=O)O, caffeine, 3-methylbutan-2-ol");
-                let sugg = names::suggestions(text);
-                if let Some(pick) = sugg.iter().find(|n| ui.small_button(**n).clicked()) {
-                    *text = (*pick).to_string()
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Insert").clicked() {
-                        let typed = self.smiles_input.clone().unwrap();
-                        match Doc::from_smiles(names::lookup(&typed).unwrap_or(&typed)) {
-                            Ok(mut d) => {
-                                let delta = self.doc.bounds().1.x - d.bounds().0.x + 60.;
-                                for atom in &mut d.atoms {
-                                    atom.p.x += delta
-                                }
-                                for arrow in &mut d.arrows {
-                                    arrow.0.x += delta;
-                                    arrow.1.x += delta;
-                                }
-                                let saved = std::mem::replace(&mut self.clip, d);
-                                self.paste();
-                                self.clip = saved;
-                                self.fit = true;
-                                self.smiles_input = None
-                            }
-                            Err(e) => self.error = Some(e),
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.smiles_input = None
-                    }
-                });
-            });
-        }
+        self.name_dialogs_ui(ctx);
         if let Some(e) = self.error.clone() {
             Modal::new(Id::new("error")).show(ctx, |ui| {
                 ui.heading("File error");
@@ -585,8 +588,20 @@ mod tests;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]
+mod tests_r4_4;
+#[cfg(test)]
 mod tests_wpb;
 #[cfg(test)]
 mod tests_wpa;
 #[cfg(test)]
 mod tests_wpf;
+#[cfg(test)]
+mod tests_r43;
+#[cfg(test)]
+mod tests_r4_8;
+#[cfg(test)]
+mod tests_r4_5;
+#[cfg(test)]
+mod tests_r4_6;
+#[cfg(test)]
+mod tests_r4_7;

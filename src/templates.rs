@@ -70,6 +70,8 @@ pub struct Library {
     catalog: crate::catalog::Catalog,
     editing: Option<(usize, String)>,
     removing: Option<usize>,
+    /// Template whose annotation (tooltip) is being edited (R4-4).
+    noting: Option<(usize, String)>,
     warning: Option<String>,
     pub new_name: String,
     pub active: Doc,
@@ -133,10 +135,21 @@ impl Doc {
             }
             self.atoms[i].fixed_h = a.fixed_h;
             self.atoms[i].radical = a.radical;
+            // Template colours travel with the template (R4-4).
+            self.atoms[i].color = a.color;
+            self.atoms[i].highlight = a.highlight;
             ids.push(i)
         }
-        for &Bond(a, b, k) in &template.bonds {
-            self.link(ids[a], ids[b], k)
+        for (n, &Bond(a, b, k)) in template.bonds.iter().enumerate() {
+            self.link(ids[a], ids[b], k);
+            let m = template.meta(n);
+            if m.color.is_some() || m.highlight.is_some() {
+                if let Some(e) = self.find(ids[a], ids[b]) {
+                    let meta = self.meta_mut(e);
+                    meta.color = m.color;
+                    meta.highlight = m.highlight
+                }
+            }
         }
         let index: Vec<Option<usize>> = ids.iter().map(|&i| Some(i)).collect();
         crate::aromatic::copy_circles(template, &index, self);
@@ -145,6 +158,18 @@ impl Doc {
     }
 }
 
+/// Tooltip of a template: its name, annotation and formula over a preview.
+fn tooltip(ui: &mut Ui, name: &str, note: Option<&str>, d: &Doc) {
+    ui.strong(name);
+    if let Some(n) = note.filter(|n| !n.is_empty()) {
+        ui.label(n);
+    }
+    let formula = d.summary().0;
+    if !formula.is_empty() {
+        ui.small(formula);
+    }
+    preview(ui, d)
+}
 fn preview(ui: &mut Ui, d: &Doc) {
     let (r, _) = ui.allocate_exact_size(vec2(192., 116.), Sense::hover());
     let p = ui.painter_at(r);
@@ -161,6 +186,7 @@ fn preview(ui: &mut Ui, d: &Doc) {
 enum Action {
     Add(String, Doc),
     Rename(usize, String),
+    Note(usize, String),
     Remove(usize),
     Import,
     Export,
@@ -170,6 +196,7 @@ impl Library {
     pub fn reload(&mut self) {
         self.editing = None;
         self.removing = None;
+        self.noting = None;
         match crate::catalog::location().and_then(|p| crate::catalog::Catalog::load(&p)) {
             Ok(c) => {
                 self.catalog = c;
@@ -184,7 +211,11 @@ impl Library {
         let dialog = || rfd::FileDialog::new().add_filter("Template library", &["bondlib"]);
         match action {
             Action::Add(name, d) => next.fragments.push((name, d)),
-            Action::Rename(i, name) => next.fragments[i].0 = name,
+            Action::Rename(i, name) => next.rename(i, name),
+            Action::Note(i, note) => {
+                let name = next.fragments[i].0.clone();
+                next.notes.insert(name, note);
+            }
             Action::Remove(i) => {
                 next.fragments.remove(i);
             }
@@ -230,6 +261,7 @@ impl Library {
         self.query.clear();
         self.editing = None;
         self.removing = None;
+        self.noting = None;
         Ok(())
     }
 }
@@ -313,6 +345,21 @@ impl Editor {
                                         lib.removing = None
                                     }
                                 } else if let Some((_, text)) =
+                                    lib.noting.as_mut().filter(|(id, _)| *id == i)
+                                {
+                                    ui.add(
+                                        TextEdit::singleline(text)
+                                            .hint_text("Tooltip annotation")
+                                            .desired_width(160.)
+                                            .char_limit(crate::catalog::NOTE_LIMIT),
+                                    );
+                                    if ui.small_button("Save").clicked() {
+                                        action = Some(Action::Note(i, text.trim().into()))
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        lib.noting = None
+                                    }
+                                } else if let Some((_, text)) =
                                     lib.editing.as_mut().filter(|(id, _)| *id == i)
                                 {
                                     ui.add(
@@ -327,16 +374,32 @@ impl Editor {
                                         lib.editing = None
                                     }
                                 } else {
-                                    if ui.button(name).on_hover_ui(|ui| preview(ui, d)).clicked() {
+                                    let note = lib.catalog.note(name).or_else(|| crate::annotate::tooltip_of(d));
+                                    if ui
+                                        .button(name)
+                                        .on_hover_ui(|ui| tooltip(ui, name, note, d))
+                                        .clicked()
+                                    {
                                         choice = Some((name.clone(), Ok(d.clone())))
                                     }
                                     if ui.small_button("Rename").clicked() {
                                         lib.editing = Some((i, name.clone()));
+                                        lib.noting = None;
+                                        lib.removing = None
+                                    }
+                                    if ui
+                                        .small_button("Note")
+                                        .on_hover_text("Annotate: the text becomes the template's tooltip")
+                                        .clicked()
+                                    {
+                                        lib.noting = Some((i, note.unwrap_or_default().to_string()));
+                                        lib.editing = None;
                                         lib.removing = None
                                     }
                                     if ui.small_button("Remove").clicked() {
                                         lib.removing = Some(i);
-                                        lib.editing = None
+                                        lib.editing = None;
+                                        lib.noting = None
                                     }
                                 }
                             })
@@ -367,7 +430,7 @@ impl Editor {
                                     .button(name)
                                     .on_hover_ui(|ui| {
                                         if let Ok(d) = Library::builtin(name) {
-                                            preview(ui, &d)
+                                            tooltip(ui, name, note(name), &d)
                                         }
                                     })
                                     .clicked()
@@ -444,7 +507,7 @@ fn palette_buttons(ui: &mut Ui, k: usize, entries: &[(String, Doc)], query: &str
             let payload = TemplateDrag(name.clone(), d.clone());
             let r = ui
                 .dnd_drag_source(Id::new(("template", k, j)), payload, |ui| {
-                    ui.button(name).on_hover_ui(|ui| preview(ui, d))
+                    ui.button(name).on_hover_ui(|ui| tooltip(ui, name, note(name), d))
                 })
                 .inner;
             if r.clicked() {
@@ -615,14 +678,8 @@ fn build_palettes() -> Vec<Palette> {
     );
     let cyclo = ["Cyclopropane", "Cyclobutane", "Cyclopentane", "Cyclohexane", "Cycloheptane", "Cyclooctane"];
     let cycloalkanes = (3..=8).map(|n| (cyclo[n - 3].to_string(), ring(n, false))).collect();
-    let mut norbornane = ring(6, false);
-    {
-        let c = norbornane.atoms.iter().fold(Vec2::ZERO, |s, a| s + a.p) / 6.;
-        let (a, b) = (1, 4);
-        let i = norbornane.add(c + vec2(0., -0.35 * L), "C");
-        norbornane.link(a, i, 1);
-        norbornane.link(b, i, 1);
-    }
+    // The same depiction Clean Up uses for bicyclo[2.2.1] (crate::cage).
+    let norbornane = crate::template_sets::cage_doc("bicyclo[2.2.1]heptane").unwrap_or_default();
     let mut spiro = ring(6, false);
     let at = spiro.atoms[1].p;
     spiro.ring(at, 5, false);
@@ -634,14 +691,12 @@ fn build_palettes() -> Vec<Palette> {
         ("Norbornane", norbornane),
         ("Spiro[4.5]decane", spiro),
     ]);
-    bicyclics.extend(
-        [
-            ("Bicyclo[2.2.2]octane", "C1CC2CCC1CC2"),
-            ("Adamantane", "C1C2CC3CC1CC(C2)C3"),
-        ]
-        .iter()
-        .filter_map(|(n, s)| smiles(n, s)),
-    );
+    // The Clean Up cage depictions (crate::cage) and their natural
+    // products (R4-4).
+    if let Some(d) = crate::template_sets::cage_doc("bicyclo[2.2.2]octane") {
+        bicyclics.push(("Bicyclo[2.2.2]octane".into(), d))
+    }
+    bicyclics.extend(crate::template_sets::extra_bicyclics());
     let groups = BUILTINS
         .iter()
         .filter(|(_, s)| s.starts_with('*'))
@@ -678,13 +733,16 @@ fn build_palettes() -> Vec<Palette> {
         ("Tetrahedral C", stereocenter([1, 1, 4, 5])),
     ]);
     let h = 0.25;
-    let conformers = named(vec![
+    let mut conformers = named(vec![
         ("Chair 1", crate::rings::chair_doc(1, L)),
         ("Chair 2", crate::rings::chair_doc(2, L)),
         ("Boat", conformer([2. * h, 0., 0., 2. * h, 0., 0.])),
         ("Twist boat", conformer([h, -h, 2. * h, h, -h, 2. * h])),
         ("Sawhorse ethane", sawhorse()),
     ]);
+    conformers.extend(crate::template_sets::extra_conformers());
+    let mut stereo = stereo;
+    stereo.extend(crate::template_sets::extra_stereo());
     let amino = [
         ("Glycine", "NCC(=O)O"),
         ("Alanine", "NC(C)C(=O)O"),
@@ -719,16 +777,51 @@ fn build_palettes() -> Vec<Palette> {
         ("Stereocenters", stereo),
         ("Conformers", conformers),
         ("Amino Acids", amino),
+        // R4-4 palettes.
+        ("Hexoses", crate::template_sets::hexoses()),
+        ("Polyhedra", crate::template_sets::polyhedra()),
+        ("Amino Acid Side Chains", crate::template_sets::side_chains()),
     ]
+}
+/// Annotation (tooltip) of a built-in template.
+fn note(name: &str) -> Option<&'static str> {
+    crate::template_sets::note(name)
 }
 /// Template tool part of `Editor::gesture`: on a bond a template without an
 /// attachment star fuses onto it; Alt+drag resizes the template.
 pub fn place(e: &Editor, d: &mut Doc, p: Vec2, q: Vec2, free: bool) -> Vec<usize> {
     let t = &fixed_length(e, d);
+    let ids = place_scaled(d, t, p, q, free, e.zoom);
+    // Colours used in the template join the document palette (R4-4).
+    if !ids.is_empty() {
+        for rgb in template_colors(t) {
+            crate::colors::add_to_palette(d, rgb)
+        }
+    }
+    ids
+}
+/// Distinct colours used by a template's atoms, bonds and ring fills, in
+/// first-use order.
+pub fn template_colors(t: &Doc) -> Vec<[u8; 3]> {
+    let mut out: Vec<[u8; 3]> = vec![];
+    let atoms = t.atoms.iter().flat_map(|a| [a.color, a.highlight]);
+    let bonds = (0..t.bonds.len()).flat_map(|i| {
+        let m = t.meta(i);
+        [m.color, m.highlight]
+    });
+    let fills = t.ring_fills.iter().map(|f| Some(f.rgb));
+    for rgb in atoms.chain(bonds).chain(fills).flatten() {
+        if !out.contains(&rgb) {
+            out.push(rgb)
+        }
+    }
+    out
+}
+fn place_scaled(d: &mut Doc, t: &Doc, p: Vec2, q: Vec2, free: bool, zoom: f32) -> Vec<usize> {
     let drag = (q - p).length() > 8.;
     let star = t.atoms.iter().any(|a| a.e == "*");
     if !star && !t.bonds.is_empty() {
-        if let crate::rings::Target::Bond(i) = crate::rings::target(d, p, e.zoom) {
+        if let crate::rings::Target::Bond(i) = crate::rings::target(d, p, zoom) {
             return crate::rings::fuse(d, t, i, if drag { q } else { p });
         }
     }
@@ -837,7 +930,10 @@ mod palette_tests {
                 "Cp Rings & Metallocenes",
                 "Stereocenters",
                 "Conformers",
-                "Amino Acids"
+                "Amino Acids",
+                "Hexoses",
+                "Polyhedra",
+                "Amino Acid Side Chains"
             ]
         );
         assert_eq!(p[7].1.len(), 20, "all amino acids parse");
