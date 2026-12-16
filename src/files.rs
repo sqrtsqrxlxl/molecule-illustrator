@@ -91,7 +91,7 @@ pub fn bond_attributes(d: &Doc, i: usize, k: u8) -> String {
     if crate::query::is_query_bond(k) {
         return crate::query::cdxml_bond(k) + &crate::query_ext::cdxml_bond(d, i);
     }
-    let (order, display, display2) = crate::exchange::cdxml_bond(k);
+    let (order, display, display2) = crate::visual_fix::cdxml_bond(d, i, k);
     let mut s = String::new();
     for (name, v) in [("Order", order), ("Display", display), ("Display2", display2)] {
         if !v.is_empty() {
@@ -103,6 +103,7 @@ pub fn bond_attributes(d: &Doc, i: usize, k: u8) -> String {
     }
     s += &crate::reaction_flags::cdxml_bond(d, i);
     s += &crate::query_ext::cdxml_bond(d, i);
+    s += crate::visual_fix::bridge_attr(d, i);
     s.trim_start().to_string()
 }
 impl Doc {
@@ -219,6 +220,8 @@ impl Doc {
         crate::cdxml_compat::sanitize(&mut d);
         crate::spectrum::prune(&mut d);
         crate::cdxml_attrs::sanitize(&mut d);
+        crate::labeltext::sanitize(&mut d);
+        crate::residue_labels::sanitize(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -240,7 +243,7 @@ impl Doc {
         if !root.has_tag_name("CDXML") {
             return Err("Expected a CDXML document".into());
         }
-        let scale = L / root
+        let scale = crate::cdxml_doc::model_bond(root) / root
             .attribute("BondLength")
             .unwrap_or("30")
             .trim()
@@ -275,7 +278,9 @@ impl Doc {
                     if label.is_none() && n.attribute("NodeType") == Some("Fragment") {
                         // A one-port expanded group is expanded; others (a
                         // residue joined on two sides) keep their label.
-                        if crate::cdxml_compat::ports(n) == 1 {
+                        // ChemDraw shows the label of a group holding a
+                        // generic R ("OR", "CO2R"), so it stays contracted (R8-V).
+                        if crate::cdxml_compat::ports(n) == 1 && !crate::visual_fix::generic_group(n) {
                             nested.push(n);
                             continue;
                         }
@@ -411,6 +416,7 @@ impl Doc {
                     match crate::arrows::Shaft::from_xml(n, tail, head) {
                         Ok(mut a) => {
                             a.5.color = cdxml_color(n, &colors);
+                            a.5.z = crate::visual_fix::z_attr(n);
                             d.arrows.push(a);
                             objects.push((n.id(), crate::groups::Kind::Arrow, d.arrows.len() - 1))
                         }
@@ -520,6 +526,7 @@ impl Doc {
             }
         }
         let mut z = vec![];
+        let mut one_line = vec![];
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
             if inside_label(n, &labeled) {
                 continue;
@@ -562,8 +569,10 @@ impl Doc {
             crate::reaction_flags::read_cdxml_bond(n, &mut d, last);
             crate::query_ext::read_cdxml_bond(n, &mut d, last);
             crate::objsettings::read_cdxml_bond(n, &mut d, last, scale);
+            crate::visual_fix::read_bond(n, &mut d, last, &mut one_line);
             z.push(n.attribute("Z").and_then(|v| v.parse::<i64>().ok()));
         }
+        crate::visual_fix::settle_one_line(&mut d, &one_line);
         if ports.is_empty() {
             crate::exchange::apply_z(&mut d, &z);
         }
@@ -582,6 +591,8 @@ impl Doc {
         crate::docprops::read_cdxml(root, &mut d);
         d.style = crate::cdxml_doc::style_from(root);
         crate::objsettings::read_cdxml_root(root, &mut d);
+        // Polymer brackets ChemDraw drew as two single brackets (R8-O).
+        let paired_away = crate::figure_native::pair_group_brackets(root, &mut d, &bracketed, &objects);
         step(crate::brackets::resolve_cdxml(&mut d, &bracketed, &map), "bracket");
         crate::molquery::adopt_flag_captions(&mut d);
         let (ids, arrow_ids) = crate::cdxml_compat::step_ids(root, &d, &map, &objects);
@@ -590,7 +601,15 @@ impl Doc {
         // Display attributes: shown stereo, label alignment and rotation,
         // atom maps, page set-up, linked captions (R7-1).
         crate::cdxml_attrs::read(root, &mut d, &map, &objects, scale);
+        // Document background colour (R8-F).
+        crate::fills::read_root(root, &mut d, &colors);
+        crate::visual_fix::read_root(root, &mut d);
         crate::cdxml_compat::read_colored_areas(root, &mut d, &map, &colors, &mut skipped);
+        crate::highlight_xml::read(root, &mut d, &map, &colors);
+        crate::residue_labels::read(root, &mut d, &map);
+        for &k in paired_away.iter().rev() {
+            crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, k)
+        }
         ports.sort_unstable();
         ports.dedup();
         d.remove(ports);

@@ -106,6 +106,10 @@ pub struct Symbol {
     /// Rank of a numbered attachment point.
     #[serde(default, skip_serializing_if = "crate::model::is_zero")]
     pub n: u8,
+    /// ChemDraw drawing order (`Z`) when read from a file: the symbol is
+    /// drawn among the shapes, under those drawn after it (R8-V).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<i64>,
 }
 impl Symbol {
     pub fn pos(&self, d: &Doc) -> V {
@@ -215,6 +219,7 @@ pub fn attach(d: &mut Doc, i: usize, kind: SymKind, toward: Option<V>) -> usize 
         kind,
         offset: direction * kind.radius() * scale,
         n,
+        z: None,
     });
     apply(d, i, kind, 1);
     d.symbols.len() - 1
@@ -444,6 +449,7 @@ pub fn free_plus(at: V) -> Symbol {
         kind: Plus,
         offset: at,
         n: 0,
+        z: None,
     }
 }
 /// Box of free symbol `s`.
@@ -493,6 +499,7 @@ pub fn icon(kind: SymKind) -> Vec<Mark> {
         kind,
         offset: V::ZERO,
         n: 1,
+        z: None,
     });
     marks(&d)
 }

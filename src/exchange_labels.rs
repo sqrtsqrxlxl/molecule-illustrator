@@ -34,18 +34,23 @@ impl<'a> Labels<'a> {
         )
     }
     /// CDXML node for atom `j` when it carries a label, else `None`.
-    pub fn node(&self, j: usize, pos: &dyn Fn(V) -> String, next: &mut usize) -> Option<String> {
+    /// `written` is the label's kept ChemDraw text (R8-T), written in
+    /// place of the generated one.
+    pub fn node(&self, j: usize, pos: &dyn Fn(V) -> String, next: &mut usize, written: Option<&str>) -> Option<String> {
         if !is_label(self.doc, j) {
             return None;
         }
         let a = &self.doc.atoms[j];
         // Alignment and rotation of the label (R7-1).
-        let text = format!(
-            r#"<t p="{}"{}><s font="3" size="10" face="96">{}</s></t>"#,
-            pos(a.p),
-            crate::cdxml_attrs::label_t_attrs(a),
-            escape(&a.e)
-        );
+        let text = match written {
+            Some(t) => t.to_string(),
+            None => format!(
+                r#"<t p="{}"{}><s font="3" size="10" face="96">{}</s></t>"#,
+                pos(a.p),
+                crate::cdxml_attrs::label_t_attrs(a),
+                escape(&a.e)
+            ),
+        };
         let charge = if a.q != 0 {
             format!(r#" Charge="{}""#, a.q)
         } else {
@@ -73,13 +78,17 @@ impl<'a> Labels<'a> {
         );
         *next += 1;
         let mut ids = std::collections::HashMap::new();
+        // Aligned inner labels kept from a ChemDraw residue (R8-4).
+        let mut inner = crate::residue_labels::Writer::new(self.doc, j);
         for &x in &members {
             ids.insert(x, *next);
+            let t = inner.next(&e.atoms[x].e, &pos(e.atoms[x].p));
             s += &format!(
-                r#"<n id="{}" p="{}" {}/>"#,
+                r#"<n id="{}" p="{}" {}{}"#,
                 *next,
                 pos(e.atoms[x].p),
-                atom_attributes(&e.atoms[x])
+                atom_attributes(&e.atoms[x]),
+                if t.is_empty() { "/>".to_string() } else { format!(">{t}</n>") }
             );
             *next += 1
         }
@@ -131,12 +140,30 @@ pub fn node_label(n: roxmltree::Node) -> Option<String> {
             let g = n.attribute("GenericNickname")?;
             (g != "R" && storable(g)).then(|| g.to_string())
         }
-        "Unspecified" => text(),
+        "Unspecified" => text().map(latin_nickname),
         "Nickname" | "Fragment" => {
-            let s = text()?;
+            let s = latin_nickname(text()?);
             crate::labels::parse(&s).expansion.is_some().then_some(s)
         }
         _ => None,
+    }
+}
+
+/// A nickname whose Symbol-font letters a written label shows as Greek
+/// ("βAla", R8-T `crate::labeltext`) is the nickname ChemDraw names with the
+/// Latin letter ("bAla"), so that a CDXML round trip keeps the label.
+fn latin_nickname(s: String) -> String {
+    if s.is_ascii() || crate::nicknames::nickname(&s).is_some() {
+        return s;
+    }
+    let latin: String = s
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { (' '..='~').find(|&l| crate::chemtext::from_symbol(l) == c).unwrap_or(c) })
+        .collect();
+    if latin != s && crate::nicknames::nickname(&latin).is_some() {
+        latin
+    } else {
+        s
     }
 }
 

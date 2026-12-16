@@ -305,6 +305,12 @@ fn components(d: &Doc, notes: &mut Vec<String>) -> Res<(Vec<Mol>, i32)> {
             if d.atoms[j].e != "H" && !is_metal(&d.atoms[j].e) && int_order(b.2) == 1 {
                 fold[i] = j
             }
+            // H2 (R8-5): the second atom of an unlabelled H-H molecule is
+            // a hydrogen of the first, as standard InChI writes it ("/h1H").
+            let plain = |k: usize| d.atoms[k].isotope == 0 && d.atoms[k].q == 0;
+            if d.atoms[j].e == "H" && deg[j] == 1 && i > j && plain(i) && plain(j) && int_order(b.2) == 1 {
+                fold[i] = j
+            }
         }
     }
     let mut idx = vec![usize::MAX; n];
@@ -362,6 +368,10 @@ fn components(d: &Doc, notes: &mut Vec<String>) -> Res<(Vec<Mol>, i32)> {
     }
     disconnect_metals(&mut m, notes);
     if m.n() == 0 {
+        // A bare proton is "InChI=1S/p+1".
+        if protons > 0 {
+            return Ok((vec![], protons));
+        }
         return Err("Nothing to convert".into());
     }
     // Split into connected components.
@@ -1734,7 +1744,7 @@ pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
         });
         k = e + 1
     }
-    let mut out = format!("InChI=1S/{}", formulas.join("."));
+    let mut out = if formulas.is_empty() { "InChI=1S".to_string() } else { format!("InChI=1S/{}", formulas.join(".")) };
     let present = |s: &str| s.chars().any(|ch| ch != ';');
     let c = layer(&|p| p.c.clone());
     if present(&c) {
@@ -1779,6 +1789,10 @@ pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
 
 // ---------------------------------------------------------------- InChI to structure
 
+#[path = "inchi_check.rs"]
+mod check;
+
+#[derive(Clone)]
 struct Parsed {
     el: Vec<String>,
     h: Vec<i32>,
@@ -1960,7 +1974,11 @@ fn valences(e: &str, q: i32) -> &'static [i32] {
 /// `relaxed`, valences that cannot be filled exactly are left open instead
 /// of failing (carbon monoxide, an isocyanide carbon, a metal-free carbene
 /// or a charge-separated N-nitro group drawn from its InChI).
-fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
+///
+/// Calls `visit` with each assignment, up to `limit` of them (other Kekulé
+/// structures), until it returns true (then returns true).
+fn bond_orders_each(p: &Parsed, relaxed: bool, limit: usize, visit: &mut dyn FnMut(Vec<u8>) -> bool) -> bool {
+    let fallback = |need: &[i32], visit: &mut dyn FnMut(Vec<u8>) -> bool| relaxed && visit(relaxed_orders(&p.bonds, need));
     let n = p.el.len();
     let mut m = Mol::bare(p.el.clone(), p.q.clone(), p.h.clone(), vec![vec![]; n], (0..n).collect());
     for &(a, b) in &p.bonds {
@@ -1972,7 +1990,8 @@ fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
     let mut need = vec![0; n];
     for i in 0..n {
         let vs = valences(&m.el[i], m.q[i]);
-        need[i] = vs.iter().copied().find(|&v| v >= base[i])? - base[i];
+        let Some(v) = vs.iter().copied().find(|&v| v >= base[i]) else { return false };
+        need[i] = v - base[i];
     }
     // An atom that needs a multiple bond but has no neighbour that could
     // take one was bonded to a metal before standard InChI disconnected it
@@ -2022,7 +2041,7 @@ fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
         // that still needs a double bond (nitro, sulfonyl, phosphoryl).
         tries += 1;
         if tries > 8 {
-            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
+            return fallback(&need, visit);
         }
         let Some(raise) = (0..n).find(|&i| {
             let vs = valences(&m.el[i], m.q[i]);
@@ -2031,19 +2050,21 @@ fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
                 && m.nb[i].iter().any(|e| hetero(&m.el[e.0]) && m.nb[e.0].len() == 1 && need[e.0] > 0)
                 && m.nb[i].iter().filter(|e| need[e.0] > 0).count() as i32 > need[i]
         }) else {
-            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
+            return fallback(&need, visit);
         };
         let vs = valences(&m.el[raise], m.q[raise]);
         let cur = base[raise] + need[raise];
         let Some(v) = vs.iter().copied().find(|&v| v > cur) else {
-            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
+            return fallback(&need, visit);
         };
         need[raise] = v - base[raise];
     }
-    // Recover the orders by assigning greedily with backtracking.
-    fn solve(edges: &[(usize, usize)], k: usize, need: &mut [i32], ord: &mut [u8]) -> bool {
+    // Recover the orders by assigning greedily with backtracking. `f` gets
+    // each complete assignment and returns true to stop.
+    type Found<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+    fn solve(edges: &[(usize, usize)], k: usize, need: &mut [i32], ord: &mut [u8], f: Found) -> bool {
         if k == edges.len() {
-            return need.iter().all(|&x| x == 0);
+            return need.iter().all(|&x| x == 0) && f(ord);
         }
         let (a, b) = edges[k];
         for extra in (0..=2u8).rev() {
@@ -2062,7 +2083,7 @@ fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
                 });
                 if ok {
                     ord[k] = 1 + extra;
-                    if solve(edges, k + 1, need, ord) {
+                    if solve(edges, k + 1, need, ord, f) {
                         return true;
                     }
                 }
@@ -2076,10 +2097,17 @@ fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
     let mut nd = need.clone();
     // Single bonds first is how `solve` tries extra 2..0; restrict triple
     // bonds to atoms needing two.
-    if solve(&p.bonds, 0, &mut nd, &mut ord) {
-        Some(ord)
+    let mut seen = 0;
+    let mut stopped = false;
+    let any = solve(&p.bonds, 0, &mut nd, &mut ord, &mut |o: &[u8]| {
+        seen += 1;
+        stopped = visit(o.to_vec());
+        stopped || seen >= limit
+    });
+    if any || seen > 0 {
+        stopped
     } else {
-        relaxed.then(|| relaxed_orders(&p.bonds, &need))
+        fallback(&need, visit)
     }
 }
 
@@ -2156,12 +2184,30 @@ pub fn parse(text: &str) -> Res<Doc> {
         .strip_prefix("InChI=1S/")
         .or_else(|| t.strip_prefix("InChI=1/"))
         .ok_or("Expected text starting with InChI=1S/")?;
+    // Bare protons: "InChI=1S/p+1" (R8-5).
+    if let Some(n) = body.strip_prefix("p+").and_then(|x| x.parse::<usize>().ok()) {
+        if !(1..=8).contains(&n) {
+            return Err("Bad protonation layer".into());
+        }
+        let mut d = Doc::default();
+        for k in 0..n {
+            let a = d.add(eframe::egui::vec2(k as f32 * 2. * L, 0.), "H");
+            d.atoms[a].q = 1
+        }
+        return Ok(d);
+    }
     let mut layers = body.split('/');
     let formula = layers.next().filter(|f| !f.is_empty()).ok_or("Missing formula")?;
     let mut comps = vec![];
+    // Per-component target layers, checked when the structure is rebuilt.
+    let mut target = check::Targets::default();
     let mut total = 0usize;
     for f in formula.split('.') {
         let (k, atoms) = parse_formula(f)?;
+        let bare = f.trim_start_matches(|c: char| c.is_ascii_digit());
+        for _ in 0..k.min(MAX_ATOMS) {
+            target.formula.push(bare.to_string())
+        }
         total = k.saturating_mul(atoms.len().max(1)).saturating_add(total);
         if total > MAX_ATOMS {
             return Err("Too many atoms in the InChI".into());
@@ -2212,6 +2258,7 @@ pub fn parse(text: &str) -> Res<Doc> {
         }
         match tag {
             "c" => {
+                target.c = split(rest);
                 for (k, s) in split(rest).iter().enumerate() {
                     let p = parsed.get_mut(k).ok_or("More connection tables than components")?;
                     parse_connections(s, &mut p.bonds)?;
@@ -2221,12 +2268,14 @@ pub fn parse(text: &str) -> Res<Doc> {
                 }
             }
             "h" => {
+                target.h = split(rest);
                 for (k, s) in split(rest).iter().enumerate() {
                     let p = parsed.get_mut(k).ok_or("More hydrogen layers than components")?;
                     parse_hydrogens(s, p)?;
                 }
             }
             "q" => {
+                target.q = split(rest);
                 for (k, s) in split(rest).iter().enumerate() {
                     if s.is_empty() {
                         continue;
@@ -2239,7 +2288,10 @@ pub fn parse(text: &str) -> Res<Doc> {
                 }
             }
             "p" => protons = rest.parse::<i32>().map_err(|_| "Bad protonation layer")?,
-            "b" => dbl = split(rest),
+            "b" => {
+                dbl = split(rest);
+                target.b = dbl.clone()
+            }
             "t" => tet = split(rest),
             "m" => mflags = rest.split('.').map(str::to_string).collect(),
             "i" => iso = Some(split(rest)),
@@ -2248,13 +2300,27 @@ pub fn parse(text: &str) -> Res<Doc> {
         }
     }
     // Mobile hydrogens go to endpoints where the bond orders work out.
+    // First choice (R8-5): per component, the tautomer, charge sites and
+    // removed or added protons whose own InChI layers are the ones given,
+    // so the structure reads back to the same InChI. When no such choice
+    // is found, the first bond-order solution and the generic proton rule.
+    let charge_of = |k: usize| charges.iter().filter(|c| c.0 == k).map(|c| c.1).sum::<i32>();
+    let verified = check::choose(&mut parsed, &charge_of, &target, protons);
     let mut el = vec![];
     let mut q = vec![];
     let mut bonds = vec![];
     let mut offsets = vec![];
-    for (k, p) in parsed.iter_mut().enumerate() {
-        let charge = charges.iter().filter(|c| c.0 == k).map(|c| c.1).sum();
-        let ord = solve_component(p, charge)?;
+    let mut ords = vec![];
+    let was_verified = verified.is_some();
+    match verified {
+        Some(found) => ords = found,
+        None => {
+            for (k, p) in parsed.iter_mut().enumerate() {
+                ords.push(solve_component(p, charge_of(k))?)
+            }
+        }
+    }
+    for (p, ord) in parsed.iter().zip(&ords) {
         let off = el.len();
         offsets.push(off);
         el.extend(p.el.iter().cloned());
@@ -2263,7 +2329,9 @@ pub fn parse(text: &str) -> Res<Doc> {
             bonds.push((a + off, b + off, ord[k]))
         }
     }
-    apply_protons(&mut parsed, &mut q, &offsets, protons);
+    if !was_verified {
+        apply_protons(&mut parsed, &mut q, &offsets, protons);
+    }
     // Pentavalent nitrogen (nitro, N-oxide) is drawn charge-separated.
     for a in 0..el.len() {
         if el[a] != "N" || q[a] != 0 {
@@ -2288,6 +2356,15 @@ pub fn parse(text: &str) -> Res<Doc> {
     for (pi, p) in parsed.iter().enumerate() {
         for i in 0..p.el.len() {
             let a = offsets[pi] + i;
+            // A hydrogen atom with hydrogens (H2) gets them as atoms.
+            if p.el[i] == "H" && p.h[i] > 0 {
+                for k in 0..p.h[i].min(1) {
+                    let at = d.atoms[a].p + eframe::egui::vec2((k + 1) as f32 * L, 0.);
+                    let b = d.add(at, "H");
+                    d.link(a, b, 1)
+                }
+                continue;
+            }
             let v = d.valences()[a];
             if d.hydrogens(a, v) != p.h[i] {
                 d.atoms[a].fixed_h = Some(p.h[i].max(0) as u8)
@@ -2375,6 +2452,8 @@ fn charge_sites(p: &Parsed, v: i32) -> Vec<usize> {
                 ("N" | "P", 4) => 0,
                 ("N", 3) => 1,
                 ("O" | "S", 3) => 2,
+                // Sulfoxonium (R8-5).
+                ("S" | "Se", 4) => 2,
                 ("O" | "S", 2) => 3,
                 ("Li" | "Na" | "K" | "Rb" | "Cs" | "Ag" | "Mg" | "Ca" | "Zn" | "Fe" | "Cu", 0) => 0,
                 ("C", 3) => 5,
@@ -2457,12 +2536,33 @@ fn place_mobile(
     budget: &mut u32,
     relaxed: bool,
 ) -> Option<Vec<u8>> {
+    let mut out = None;
+    place_mobile_each(p, groups, k, budget, relaxed, 1, &mut |_, o| {
+        out = Some(o);
+        true
+    });
+    out
+}
+
+/// Every placement of the mobile hydrogens of groups `k..` that has bond
+/// orders, in the order [`place_mobile`] tries them, until `visit` returns
+/// true (then this returns true).
+fn place_mobile_each(
+    p: &mut Parsed,
+    groups: &[(i32, Vec<usize>)],
+    k: usize,
+    budget: &mut u32,
+    relaxed: bool,
+    alts: usize,
+    visit: &mut dyn FnMut(&Parsed, Vec<u8>) -> bool,
+) -> bool {
     if k == groups.len() {
         if *budget == 0 {
-            return None;
+            return false;
         }
         *budget -= 1;
-        return bond_orders(p, relaxed);
+        let q: &Parsed = p;
+        return bond_orders_each(q, relaxed, alts, &mut |o| visit(q, o));
     }
     let (count, atoms) = &groups[k];
     let n = atoms.len();
@@ -2479,7 +2579,7 @@ fn place_mobile(
         }
         ways = next;
         if ways.len() > 20_000 {
-            return None;
+            return false;
         }
     }
     let deg = |i: usize| p.bonds.iter().filter(|b| b.0 == i || b.1 == i).count();
@@ -2503,17 +2603,18 @@ fn place_mobile(
         for (j, &a) in atoms.iter().enumerate() {
             p.h[a] += w[j]
         }
-        if let Some(o) = place_mobile(p, groups, k + 1, budget, relaxed) {
-            return Some(o);
-        }
+        let stop = place_mobile_each(p, groups, k + 1, budget, relaxed, alts, visit);
         for (j, &a) in atoms.iter().enumerate() {
             p.h[a] -= w[j]
         }
+        if stop {
+            return true;
+        }
         if *budget == 0 {
-            return None;
+            return false;
         }
     }
-    None
+    false
 }
 
 fn apply_protons(parsed: &mut [Parsed], q: &mut [i32], offsets: &[usize], protons: i32) {

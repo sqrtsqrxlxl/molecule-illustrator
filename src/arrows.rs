@@ -70,9 +70,10 @@ impl Kind {
     pub fn curved(self) -> bool {
         matches!(self, Pair | Fishhook)
     }
-    /// Kinds whose single shaft can be bent into an arc with the middle handle.
+    /// Kinds whose single shaft can be bent into an arc with the middle
+    /// handle (block arrows too since R8-F, as in ChemDraw).
     pub fn arcs(self) -> bool {
-        !matches!(self, Equilibrium | Unbalanced | Retro | Hollow)
+        !matches!(self, Equilibrium | Unbalanced | Retro)
     }
     pub fn equilibrium(self) -> bool {
         matches!(self, Equilibrium | Unbalanced)
@@ -153,6 +154,20 @@ pub struct Style {
     /// the arrow, R7-1); `None` uses the document line width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_width: Option<f32>,
+    /// Block arrow shaft and fill (ChemDraw `ArrowShaftSpacing` and
+    /// `FadePercent` on a hollow arrow, R8-F `crate::fills`). On a block
+    /// arrow it takes precedence over `spacing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::fills::Block>,
+    /// ChemDraw `ArrowShaftSpacing` other than Bondpaper's own (R8-4,
+    /// `crate::arrow_spacing`): equilibrium shaft gap, block shaft width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<crate::arrow_spacing::Spacing>,
+    /// ChemDraw drawing order (`Z`) when read from a file: the arrow is
+    /// drawn among the shapes, under those drawn after it (R8-V,
+    /// `crate::visual_fix`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<i64>,
 }
 impl Style {
     pub fn k(&self) -> f32 {
@@ -160,7 +175,9 @@ impl Style {
     }
     fn valid(&self) -> bool {
         self.exact.is_none_or(|g| g.valid())
+            && self.block.is_none_or(|b| b.valid())
             && self.line_width.is_none_or(|w| w.is_finite() && (0.05..=40.).contains(&w))
+            && self.spacing.is_none_or(|s| s.valid())
             && self.scale.is_finite()
             && (0.0..=4.).contains(&self.scale)
             && (0.0..=0.9).contains(&self.cut_a)
@@ -423,11 +440,13 @@ impl Shaft {
             - self.normal() * ((self.1 - self.0).length() * 0.5 / (self.3.to_radians() * 0.5).tan())
     }
     pub fn path(&self) -> Vec<V> {
-        if !self.2.arcs() || self.3.abs() < 0.1 {
+        // A sweep read from a file is checked only after the arrow is built
+        // (R8-F reads block arrows first): never size by a wild angle.
+        if !self.2.arcs() || self.3.abs() < 0.1 || !self.3.is_finite() {
             return vec![self.0, self.1];
         }
         let c = self.center();
-        let steps = 2 * ((self.3.abs() / 6.).ceil() as usize).max(6);
+        let steps = 2 * ((self.3.abs().min(360.) / 6.).ceil() as usize).max(6);
         let mut pts = Vec::with_capacity(steps + 1);
         pts.push(self.0);
         for i in 1..steps {
@@ -493,6 +512,8 @@ impl Shaft {
         let (h, w) = self.head_size();
         match kind {
             Equilibrium | Unbalanced => {
+                // Each shaft sits half the ChemDraw spacing off the axis.
+                let side = st.spacing.map_or(w * 0.75, |s| s.length() * 0.5);
                 for (i, (end, d)) in [(b, u), (a, -u)].into_iter().enumerate() {
                     let offset = vec2(d.y, -d.x);
                     let (mut cut, mut shrink) = (if i == 0 { st.cut_a } else { st.cut_b }, 0.);
@@ -500,7 +521,7 @@ impl Shaft {
                         shrink = 0.25;
                         cut = cut.max(0.)
                     }
-                    let point = end + offset * w * 0.75 - d * len * shrink;
+                    let point = end + offset * side - d * len * shrink;
                     let span = len * (1. - 2. * shrink) * (1. - cut);
                     out.push(Line(point - d * span, point));
                     if self.shape() == Head::Angled {
@@ -517,20 +538,10 @@ impl Shaft {
                 }
             }
             Hollow => {
-                let hh = (len * 0.4).min(18. * st.k());
-                let wide = hh * 0.8;
-                let t = wide * 0.45;
-                let pts = [
-                    a + n * t,
-                    b - u * hh + n * t,
-                    b - u * hh + n * wide,
-                    b,
-                    b - u * hh - n * wide,
-                    b - u * hh - n * t,
-                    a - n * t,
-                    a + n * t,
-                ];
-                for s in pts.windows(2) {
+                // Block arrow outline, curved with an arc (R8-F); its tinted
+                // fill is drawn under it by `fills::block_fills_of`; shaft and
+                // head sizes from `ArrowShaftSpacing` and `HeadSize` (R8-4).
+                for s in crate::fills::block_outline(self).windows(2) {
                     out.push(Line(s[0], s[1]))
                 }
             }
@@ -637,15 +648,22 @@ impl Shaft {
             .attribute("ArrowheadTail")
             .or_else(|| node.attribute("ArrowHeadTail"))
             .unwrap_or("None");
+        // ChemDraw counts AngularSize counter-clockwise on the page, the
+        // opposite of Bondpaper's bend (checked against ChemDraw's drawing
+        // of the Alcohol Metabolism sample).
         let angle = if attr("AngularSize").is_empty() {
             0.
         } else {
-            attr("AngularSize")
+            -attr("AngularSize")
                 .parse::<f32>()
                 .map_err(|_| "Bad arc angle")?
         };
         let head_type = attr("ArrowheadType");
         let half_head = head.starts_with("Half");
+        // A curve without arrowheads is a line figure, not an arrow (R8-V).
+        if head == "None" && matches!(tail, "None" | "") {
+            return Err("No arrowheads".into());
+        }
         let kind = if attr("Dipole") == "yes" {
             Dipole
         } else if attr("NoGo") == "Hash" {
@@ -687,6 +705,7 @@ impl Shaft {
         let mut style = Style {
             exact: crate::cdxml_attrs::head_geom(node),
             line_width: crate::cdxml_attrs::own_line_width(node),
+            spacing: crate::arrow_spacing::read(node, kind, crate::cdxml_attrs::points_per_unit(node)),
             ..Style::default()
         };
         if let Ok(size) = attr("HeadSize").parse::<f32>() {
@@ -715,7 +734,7 @@ impl Shaft {
             };
             style.both = kind != Resonance && tail != "None" && !tail.is_empty();
         }
-        let arrow = Self(
+        let mut arrow = Self(
             a,
             b,
             kind,
@@ -724,6 +743,7 @@ impl Shaft {
             style,
             Default::default(),
         );
+        crate::fills::read_arrow(node, &mut arrow);
         if !arrow.valid() {
             return Err("Unsupported arrow curvature".into());
         }
@@ -742,11 +762,12 @@ impl Shaft {
             Head::Angled => "Angle",
             _ => "Solid",
         };
+        let gap = crate::arrow_spacing::value(kind, st.spacing);
         let mut attrs = match kind {
-            Equilibrium => r#"ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="400" ArrowheadType="Solid""#.to_string(),
-            Unbalanced => r#"ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="400" ArrowheadType="Solid" EquilibriumRatio="2""#.to_string(),
-            Retro => r#"ArrowheadHead="Full" ArrowheadType="Angle" ArrowShaftSpacing="400" ArrowType="RetroSynthetic""#.to_string(),
-            Hollow => r#"ArrowheadHead="Full" ArrowheadType="Hollow" ArrowShaftSpacing="600" FillType="None""#.to_string(),
+            Equilibrium => format!(r#"ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="{gap}" ArrowheadType="Solid""#),
+            Unbalanced => format!(r#"ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="{gap}" ArrowheadType="Solid" EquilibriumRatio="2""#),
+            Retro => format!(r#"ArrowheadHead="Full" ArrowheadType="Angle" ArrowShaftSpacing="{gap}" ArrowType="RetroSynthetic""#),
+            Hollow => crate::fills::block_attrs(self),
             Fishhook => format!(r#"ArrowheadHead="{}" ArrowheadType="{head_type}""#, half("HalfLeft")),
             _ => {
                 let mut s = format!(r#"ArrowheadHead="{}" ArrowheadType="{head_type}""#, half("Full"));
@@ -774,7 +795,7 @@ impl Shaft {
             let radius = (self.0 - c).length();
             attrs += &format!(
                 r#" AngularSize="{}" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0""#,
-                self.3,
+                -self.3,
                 pos(c),
                 pos(c + vec2(radius, 0.)),
                 pos(c + vec2(0., radius))
@@ -1298,6 +1319,8 @@ impl Editor {
                 }
             });
         ui.checkbox(&mut style.both, "Both ends");
+        // Block arrow fill and shaft width (R8-F).
+        crate::fills::arrow_ui(ui, current.kind, &mut style, self.doc.style.stroke);
         if style != before && choice.is_none() {
             if selected.is_empty() {
                 self.arrow_tool.style = style

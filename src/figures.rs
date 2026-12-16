@@ -59,6 +59,9 @@ pub enum Shade {
     Shaded,
     /// The fill colour as a lighter tint.
     Faded,
+    /// Linear gradient from white at the top left to the fill colour (R8-F;
+    /// `Shaded` is ChemDraw's shading since then).
+    Linear,
 }
 /// Arrowhead at one end of a line or curve (Curves menu).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +140,7 @@ impl FigureKind {
     pub fn paired(self) -> bool {
         matches!(self, Brackets | Parentheses | Braces)
     }
-    fn sweep(self) -> Option<f32> {
+    pub fn sweep(self) -> Option<f32> {
         match self {
             Arc90 => Some(90.),
             Arc120 => Some(120.),
@@ -268,6 +271,13 @@ pub struct Figure {
     /// `crate::cdxml_attrs`).
     #[serde(default, skip_serializing_if = "crate::cdxml_attrs::FigureAttrs::is_default")]
     pub attrs: crate::cdxml_attrs::FigureAttrs,
+    /// Shadow size and fade (R8-F, `crate::fills`).
+    #[serde(default, skip_serializing_if = "crate::fills::Look::is_default")]
+    pub look: crate::fills::Look,
+    /// The minus phase of a hybrid or dz² orbital: ChemDraw fills the
+    /// other part (R8-O, `crate::orbitals`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minus: bool,
 }
 
 pub fn regular(n: usize) -> Vec<Vec2> {
@@ -468,6 +478,8 @@ impl Figure {
             bio: None,
             spectrum: None,
             attrs: Default::default(),
+            look: Default::default(),
+            minus: false,
         }
     }
     pub fn valid(&self) -> bool {
@@ -495,6 +507,7 @@ impl Figure {
                 self.y.length() >= min && self.x.normalized().dot(self.y.normalized()).abs() < 0.01
             }
             && self.bio.as_ref().is_none_or(|b| b.valid())
+            && self.look.valid()
     }
     pub fn corners(&self) -> [Vec2; 4] {
         let (c, x, y) = (self.center, self.x, self.y);
@@ -577,10 +590,8 @@ impl Figure {
                 v
             }
             SOrbital => vec![curve(64, &|t| pt((TAU * t).cos(), (TAU * t).sin()))],
-            Sigma => vec![curve(96, &|t| {
-                let a = TAU * t;
-                pt(a.cos(), 0.6 * a.sin() * (0.7 + 0.3 * (2. * a).cos()))
-            })],
+            // ChemDraw's oval orbital is an ellipse (R8-O).
+            Sigma => vec![curve(96, &|t| pt((TAU * t).cos(), (TAU * t).sin()))],
             Hybrid2 => vec![curve(64, &|t| {
                 // A slimmer, longer lobe than the sp lobe.
                 let axial = (1. - (t * TAU).cos()) * 0.5;
@@ -629,7 +640,8 @@ impl Figure {
                     vec![
                         lobe(0.),
                         lobe(PI),
-                        curve(48, &|t| pt(0.22 * (TAU * t).sin(), 0.6 * (TAU * t).cos())),
+                        // A flat collar wider than the lobes (R8-O).
+                        curve(48, &|t| pt(0.14 * (TAU * t).sin(), 1.5 * (TAU * t).cos())),
                     ]
                 }
             }
@@ -727,8 +739,13 @@ impl Figure {
         if let Some(s) = &self.spectrum {
             return crate::spectrum::marks(self, s).into_iter();
         }
+        // Decoded embedded pictures and ChemDraw-style orbitals (R8-O).
+        if let Some(m) = crate::pictures::marks(self).or_else(|| crate::orbitals::marks(self)) {
+            return m.into_iter();
+        }
         let mut pen = self.pen;
         let closed = self.is_closed();
+        let fill_pen = pen;
         pen.filled &= closed;
         pen.outline |= !pen.filled;
         if self.kind == BoldLine {
@@ -743,27 +760,16 @@ impl Figure {
                 }
             }
         }
-        let mut out = vec![];
+        // ChemDraw fills open curves too (R8-F).
+        let mut out = crate::fills::open_fill(self, &paths, &fill_pen);
         let heads = if closed {
             vec![]
         } else {
             crate::curves::tips(&mut paths, &pen)
         };
         if self.shadow && closed {
-            let shade = Pen {
-                filled: true,
-                fill: [140, 146, 156],
-                opacity: 70,
-                outline: false,
-                dashed: false,
-                ..pen
-            };
-            for path in &paths {
-                out.push(Mark::Path(
-                    path.iter().map(|&p| p + vec2(4., 4.)).collect(),
-                    shade,
-                ))
-            }
+            // ChemDraw's shadow (R8-F): a tint of the shape's colour.
+            out.extend(crate::fills::shadow_marks(self, &paths, &pen))
         }
         for (i, path) in paths.into_iter().enumerate() {
             let mut style = pen;
@@ -972,6 +978,8 @@ impl Editor {
             self.stack_figures(front)
         }
         self.figure_extras(ui);
+        // Fill style, shadow offset and corner radius (R8-F).
+        self.fill_options(ui);
         // The Spectrum bar for a selected spectrum (R6-6).
         crate::spectrum::options_ui(self, ui);
         // The Plasmid bar for a selected plasmid map (R7-6).
@@ -1036,10 +1044,11 @@ pub fn place(
             (q - c).normalized()
         };
         let side = vec2(-axis.y, axis.x);
+        // Lobes as wide as ChemDraw draws them (R8-O).
         let (x, y) = if k == SOrbital {
             (axis * size * 0.5, side * size * 0.5)
         } else {
-            (axis * size, side * size * 0.6)
+            (axis * size, side * size * crate::orbitals::default_minor(k))
         };
         let mut f = Figure::new(k, c - vec2(1., 1.), c + vec2(1., 1.), pen);
         f.center = c;
@@ -1090,17 +1099,21 @@ impl Editor {
                 }
             }
             if kinds.iter().any(|k| k.orbital()) {
-                for (name, filled, opacity) in [
-                    ("Open", false, 80),
-                    ("Shaded", true, 35),
-                    ("Solid", true, 100),
+                // ChemDraw's open, shaded and filled orbitals (R8-O).
+                for (name, fill) in [
+                    ("Open", crate::orbitals::Fill::Open),
+                    ("Shaded", crate::orbitals::Fill::Shaded),
+                    ("Solid", crate::orbitals::Fill::Filled),
                 ] {
                     if ui.button(name).clicked() {
                         for &i in &ids {
-                            let pen = &mut d.figures[i].pen;
-                            pen.filled = filled;
-                            pen.opacity = opacity
+                            crate::orbitals::set_fill(&mut d.figures[i], fill)
                         }
+                    }
+                }
+                if ui.button("Swap phases").on_hover_text("Fill the other phase").clicked() {
+                    for &i in &ids {
+                        crate::orbitals::swap_phases(&mut d.figures[i])
                     }
                 }
             }

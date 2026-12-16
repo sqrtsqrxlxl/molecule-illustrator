@@ -1626,7 +1626,11 @@ fn fills_and_order() {
     e.doc.link(0, 1, 1);
     assert!(pixel(&e.doc).blue() < 110);
     let legacy = Doc::parse(include_str!("../examples/illustrations.bond"), "bond").unwrap();
-    assert!(!legacy.svg(false).contains("fill-opacity"));
+    // Old shapes stay hollow. Orbitals are left out: open orbitals are
+    // opaque white like ChemDraw's (R8-O).
+    let mut shapes = legacy.clone();
+    shapes.figures.retain(|f| !f.kind.orbital());
+    assert!(!shapes.svg(false).contains("fill-opacity"));
     assert!(!legacy.figures[1].touches(legacy.figures[1].center))
 }
 

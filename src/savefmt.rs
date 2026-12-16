@@ -150,7 +150,14 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
         ];
         // Display attributes (R7-1): rotation, alignment, shown stereo,
         // arrowheads, page tiling, linked captions…
-        fixed.into_iter().chain(crate::cdxml_attrs::counts(d)).collect::<Vec<_>>()
+        fixed
+            .into_iter()
+            .chain(crate::cdxml_attrs::counts(d))
+            // Fills, shading, shadows, block arrows, background (R8-F).
+            .chain(crate::fills::counts(d))
+            // Orbital types, arcs, single brackets and daggers (R8-O).
+            .chain(crate::orbitals::counts(d))
+            .collect::<Vec<_>>()
     };
     let lost: Vec<String> = counts(d)
         .iter()

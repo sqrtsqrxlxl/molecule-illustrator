@@ -177,7 +177,9 @@ fn legacy_arrow_graphics_become_arrows() {
 #[test]
 fn table_cells_and_further_pages_are_placed_on_one_page() {
     let d = Doc::parse(LEGACY, "cdxml").unwrap();
-    let text = |s: &str| d.notes.iter().find(|n| n.1 == s).unwrap_or_else(|| panic!("{s}")).0;
+    // R8-T: a caption's CDXML `p` is its first baseline; the model keeps
+    // the line's centre, so compare the baseline point.
+    let text = |s: &str| d.notes.iter().find(|n| n.1 == s).unwrap_or_else(|| panic!("{s}")).baseline_anchor(d.style.caption);
     let scale = crate::model::L / 14.4;
     // Cell text at the cell's place in the table.
     assert!((text("Yield") - emath::vec2(50., 520.) * scale).length() < 0.5);
@@ -244,7 +246,11 @@ fn one_bad_object_does_not_fail_the_document() {
     // A head at the tail end is the arrow drawn the other way.
     assert_eq!(d.arrows.len(), 1);
     assert!(d.arrows[0].1.x < d.arrows[0].0.x);
-    assert!((d.arrows[0].3 + 30.).abs() < 1e-3);
+    // ChemDraw's +30 bends counter-clockwise from tail to head (below the
+    // line here); reversed, the same curve is Bondpaper's +30.
+    assert!((d.arrows[0].3 - 30.).abs() < 1e-3);
+    let path = d.arrows[0].path();
+    assert!(path[path.len() / 2].y > 0.1, "{path:?}");
     // An arrow without heads is a line; a skewed oval gets principal axes;
     // a three-point closed curve stays a closed curve.
     use crate::figures::FigureKind as F;
@@ -332,7 +338,8 @@ fn fragment_counts(f: roxmltree::Node, nested: bool) -> (usize, usize) {
         }
         let expanded = n.attribute("NodeType") == Some("Fragment")
             && crate::exchange_labels::node_label(n).is_none()
-            && (cdxml_compat::ports(n) == 1 || cdxml_compat::text_label(n).is_none());
+            // A group holding a generic R keeps its label (R8-V).
+            && (cdxml_compat::ports(n) == 1 && !crate::visual_fix::generic_group(n) || cdxml_compat::text_label(n).is_none());
         if expanded {
             for inner in n.children().filter(|c| c.has_tag_name("fragment")) {
                 let (a, b) = fragment_counts(inner, true);

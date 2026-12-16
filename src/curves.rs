@@ -584,7 +584,9 @@ mod tests {
         apply(&mut d, &s, Style::Shaded);
         assert!(d.figures[0].pen.filled && d.figures[0].pen.shade == Shade::Shaded);
         let svg = d.svg(false);
-        assert!(svg.contains("<linearGradient") && svg.contains("url(#bpshade1)"), "{svg}");
+        // Since R8-F Shaded is ChemDraw's shading, drawn as flat bands in
+        // every renderer (it was a linear gradient, now Shade::Linear).
+        assert!(!svg.contains("<linearGradient") && svg.matches("<polygon").count() >= 8, "{svg}");
         crate::style::parse_svg(&svg).unwrap();
         apply(&mut d, &s, Style::Faded);
         let pen = d.figures[0].pen;

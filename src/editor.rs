@@ -417,6 +417,8 @@ impl Editor {
             d.ring_circles.push(r.iter().map(|i| i + offset).collect())
         }
         crate::attach::pasted(&mut d, &self.clip, offset);
+        // Residue inner labels and tags (R7-1, R8-4) stay on their residues.
+        crate::residue_labels::pasted(&mut d, &self.clip, offset);
         crate::annotate::pasted(&mut d, &self.clip, offset, delta);
         for f in &self.clip.ring_fills {
             d.ring_fills.push(crate::colors::RingFill {
@@ -448,6 +450,8 @@ impl Editor {
         crate::groups::pasted(&mut d, &self.clip, &self.doc);
         let free = crate::symbols::pasted_free(&mut d, &self.clip, delta);
         crate::insert::paste_extras(&mut d, &mut self.clip, delta, self.doc.arrows.len());
+        // ChemDraw drawing order (R8-V): the pasted objects keep theirs, above the drawing.
+        crate::visual_fix::pasted_z(&mut d, self.doc.figures.len(), self.doc.arrows.len(), self.doc.symbols.len());
         self.selection = Default::default();
         self.selection.symbols = free;
         self.selection.atoms = (offset..d.atoms.len()).collect();
@@ -699,7 +703,7 @@ impl Editor {
                 self.context_press(q);
             }
             if matches!(self.tool, Select | Lasso) && response.double_clicked() {
-                if crate::transform::handle_dialog(self, q) {
+                if crate::capwrap::double_click(self, q) || crate::transform::handle_dialog(self, q) {
                     self.start = None
                 } else if let Hit::Note(i) = hit_zoom(&self.doc, q, self.zoom) {
                     self.begin_caption(q, Some(i));
@@ -865,6 +869,7 @@ impl Editor {
         }
         crate::symbols::paint_selected(&self.selection.symbols, d, &painter, o, z);
         crate::transform::paint_handles(self, d, &painter, o, z);
+        crate::capwrap::paint(self, d, &painter, o, z, response.hovered().then_some(q));
         crate::tlc::highlight(self, d, &painter, o, z);
         crate::annotate::paint(self, d, &painter, o, z);
         crate::spectrum::paint(self, d, &painter, o, z, q, response.hovered());

@@ -131,12 +131,13 @@ fn orbital_variants_are_distinct_and_in_the_palette() {
         },
     ));
     assert!(d.svg(false).contains("fill"));
-    // They survive CDXML; dxy is written as the dxy orbital type.
+    // They survive CDXML; dxy is written as the dxy orbital type (with
+    // ChemDraw's fill suffix since R8-O: this one is filled).
     let xml = d.cdxml();
     assert!(Doc::parse(&xml, "cdxml").unwrap().figures[0].kind == FigureKind::Dz2Ring);
     d.figures[0].kind = FigureKind::Dxy;
     let xml = d.cdxml();
-    assert!(xml.contains(r#"OrbitalType="dxy""#));
+    assert!(xml.contains(r#"OrbitalType="dxyFilled""#));
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().figures[0].kind, FigureKind::Dxy);
 }
 

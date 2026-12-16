@@ -223,6 +223,12 @@ fn get(extra: &[(String, String)], k: &str) -> Option<f32> {
     extra.iter().find(|e| e.0 == k)?.1.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
+/// Points per unit of a region's `RegionOffset`: ChemDraw stores it in
+/// units of 1200/65536 pt, as measured against the region's own drawing frame
+/// (`MajorAxisEnd3D` − `Center3D` = ring radius + offset), which holds for
+/// every offset ring in the installed samples (R8-V).
+pub(crate) const OFFSET_UNIT: f32 = 1200. / 65536.;
+
 /// A figure for a `<plasmidmap>`; `None` when it has no position.
 pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option<Figure> {
     let ring = n.children().find(|c| c.has_tag_name("graphic"));
@@ -301,7 +307,7 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
             shaft: hundredths("ArrowShaftSpacing", 6.).max(0.5),
             head_len: hundredths("HeadSize", 6.),
             head_width: hundredths("ArrowheadWidth", 1.5),
-            offset: number(g, "RegionOffset").unwrap_or(0.) * scale,
+            offset: number(g, "RegionOffset").unwrap_or(0.) * OFFSET_UNIT * scale,
             width: (w * scale).clamp(0.25, 16.),
             extra: keep(
                 g,
@@ -445,7 +451,8 @@ pub fn marks(f: &Figure, p: &PlasmidMap) -> Vec<Mark> {
             out.push(text(l))
         }
     }
-    if let Some(t) = &p.title {
+    // A title ChemDraw hides (`Visible="no"`) is kept but not drawn (R8-V).
+    if let Some(t) = p.title.as_ref().filter(|t| !t.extra.iter().any(|(k, v)| k == "Visible" && v == "no")) {
         out.push(text(t))
     }
     out

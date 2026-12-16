@@ -106,6 +106,16 @@ pub fn assert_consistent(e: &Editor, what: &str) {
     for t in &d.display.tags {
         assert!(t.atom < n, "{what}: residue tag on atom {} of {n}", t.atom);
     }
+    // Residue inner labels (R8-4) too; R8 looks stay in their ranges.
+    for l in &d.display.inner_labels {
+        assert!(l.atom < n, "{what}: inner label on atom {} of {n}", l.atom);
+    }
+    for c in &d.notes {
+        assert!(c.2.wrap.is_none_or(|w| w.is_finite() && w >= 1.), "{what}: wrap width {:?}", c.2.wrap);
+    }
+    for a in &d.arrows {
+        assert!(a.5.block.is_none_or(|b| b.valid()) && a.5.spacing.is_none_or(|s| s.valid()), "{what}: arrow shaft {:?}", a.5);
+    }
     assert!(d.atoms.iter().all(|a| a.label_angle.is_finite()), "{what}: atom label angle");
     for a in &d.arrows {
         for t in [a.6.from, a.6.to].into_iter().flatten() {
@@ -513,6 +523,27 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
                     let k = r.below(d.arrows.len());
                     d.arrows[k].5.exact = None;
                     d.arrows[k].5.line_width = [None, Some(3.)][r.below(2)];
+                    // R8-4 (no extra random draws, so later sessions are
+                    // unchanged): an exact shaft spacing on equilibrium and
+                    // block arrows, Number Conditions, a highlightColor
+                    // atom and a bond attached to a label character.
+                    if matches!(d.arrows[k].2, crate::arrows::Kind::Equilibrium | crate::arrows::Kind::Hollow) {
+                        d.arrows[k].5.spacing = Some(crate::arrow_spacing::Spacing { value: 300, lw: 1.5 });
+                        // A block arrow's shaft lives in its R8-F block
+                        // too, as when read from a file.
+                        if d.arrows[k].2 == crate::arrows::Kind::Hollow {
+                            let fade = d.arrows[k].5.block.and_then(|b| b.fade);
+                            d.arrows[k].5.block = Some(crate::fills::Block { spacing: 300, lw: 1.5, fade })
+                        }
+                    }
+                    d.display.rxn_conditions = !d.display.rxn_conditions;
+                    if let Some(a) = d.atoms.first_mut() {
+                        a.highlight = Some([255, 200, 0]);
+                        a.highlight_own = true
+                    }
+                    if !d.bonds.is_empty() {
+                        d.meta_mut(0).attach = [Some(1), None]
+                    }
                 }
                 _ => {}
             }
@@ -1297,6 +1328,26 @@ fn random_sessions_stay_consistent() {
             if step_no % 16 == 15 {
                 ole_update_check(&mut e)
             }
+            // R8-F, also without random draws: the session's shapes filled,
+            // shaded and shadowed in turn keep their looks through CDXML
+            // and CDX and draw without panicking.
+            if step_no % 16 == 7 {
+                fills_check(&e, step_no)
+            }
+            // R8-T, also without random draws: drag and double-click the
+            // wrap handle of the first caption.
+            if step_no % 16 == 7 {
+                wrap_handle_check(&mut e)
+            }
+            // R8 review, without random draws and in every fourth session
+            // only: the round-8 page (shapes, orbitals, pictures, wrapped
+            // captions, block arrows, drawing order, residues) is inserted,
+            // so the later random edits work on it.
+            if step_no == 40 && seed % 4 == 0 {
+                e.insert_doc(Doc::parse(&r8_fixture(), "cdxml").unwrap());
+                assert_consistent(&e, &format!("seed {seed}: R8 page inserted"));
+                r8_exchange(&e.doc, &format!("seed {seed}: R8 page inserted"));
+            }
             if std::env::var("FUZZLOG").is_ok_and(|v| v == seed.to_string()) {
                 eprintln!("before: sel {:?}, notes {}", e.selection, e.doc.notes.len());
             }
@@ -1323,6 +1374,60 @@ fn random_sessions_stay_consistent() {
             );
         }
     }
+}
+
+fn fills_check(e: &Editor, step_no: usize) {
+    use crate::figures::Shade;
+    let mut d = e.doc.clone();
+    let shades = [Shade::Flat, Shade::Shaded, Shade::Linear, Shade::Faded];
+    for (i, f) in d.figures.iter_mut().enumerate() {
+        if f.is_closed() && !f.kind.orbital() && f.bio.is_none() && f.spectrum.is_none() && f.embedded.is_none() {
+            f.pen.filled = !(i + step_no).is_multiple_of(3);
+            f.pen.shade = shades[(i + step_no) % 4];
+            f.shadow = (i + step_no).is_multiple_of(2);
+        }
+    }
+    for a in &mut d.arrows {
+        if a.2 == crate::arrows::Kind::Hollow {
+            a.5.block = Some(crate::fills::Block { spacing: 900, lw: 1., fade: Some(300) })
+        }
+    }
+    let _ = d.marks(true);
+    let before = crate::fills::counts(&d);
+    let back = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(crate::fills::counts(&back), before, "fills through CDXML at step {step_no}");
+    let back = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+    assert_eq!(crate::fills::counts(&back), before, "fills through CDX at step {step_no}");
+}
+
+/// Drags the first caption's wrap handle through Select (one undo step),
+/// then double-clicks it to clear the width (R8-T).
+fn wrap_handle_check(e: &mut Editor) {
+    if e.doc.notes.is_empty() {
+        return;
+    }
+    let (tool, sel) = (e.tool, e.selection.clone());
+    e.tool = crate::editor::Tool::Select;
+    e.selection = crate::selection::Selection { notes: vec![0], ..Default::default() };
+    let h = crate::capwrap::handle_pos(&e.doc, &e.doc.notes[0]);
+    let (d, s) = e.select_drag(h, h - vec2(25., 0.), false);
+    let steps = e.undo.len();
+    let changed = d != e.doc;
+    if changed {
+        e.change(d);
+        e.selection = s;
+    }
+    assert_eq!(e.undo.len(), steps + usize::from(changed));
+    assert_consistent(e, "wrap handle drag");
+    if let Some(w) = e.doc.notes.first().and_then(|c| c.2.wrap) {
+        assert!(w >= 1. && w.is_finite(), "{w}");
+        let h = crate::capwrap::handle_pos(&e.doc, &e.doc.notes[0]);
+        assert!(crate::capwrap::double_click(e, h));
+        assert_eq!(e.doc.notes[0].2.wrap, None);
+        assert_consistent(e, "wrap handle double-click");
+    }
+    e.tool = tool;
+    e.selection = sel;
 }
 
 fn editor(d: Doc) -> Editor {
@@ -1978,4 +2083,465 @@ fn pasting_a_large_drawing_with_a_tiny_bond_stays_loadable() {
     }
     assert_eq!(e.doc.atoms.len(), 6);
     assert_consistent(&e, "large paste");
+}
+
+// ------------------------------------------------------------------ R8 review
+
+/// Hex PNG of `w` × `h` pixels from `f`.
+fn png_hex(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> String {
+    let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(f(x, y)));
+    let mut out = vec![];
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// A hand-written ChemDraw-style page with every round-8 look: filled,
+/// shaded and shadowed shapes, orbitals of several types and fills, an arc
+/// and a single bracket, filled curves, block, curved block, equilibrium
+/// and arc arrows with drawing order, a picture, wrapped captions, a
+/// highlighted atom and bond, an attachment character, an order-1.5 chain
+/// bond, a bridged bond, residues with stacked inner labels and a plasmid
+/// region at an offset.
+fn r8_fixture() -> String {
+    let png = png_hex(12, 9, |x, y| if (x + y) % 3 == 0 { [200, 20, 20, 255] } else { [20, 20, 200, if x > 8 { 0 } else { 255 }] });
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<CDXML BondLength="14.4" LineWidth="0.6" BoldWidth="2" bgcolor="4">
+<colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="0.6" g="0.9" b="0.8"/><color r="0" g="0.5" b="0.5"/><color r="1" g="0" b="0"/></colortable>
+<fonttable><font id="3" charset="iso-8859-1" name="Arial"/><font id="4" charset="Symbol" name="Symbol"/></fonttable>
+<page id="1">
+<graphic id="2" Z="1" color="5" GraphicType="Rectangle" RectangleType="RoundEdge Shaded Shadow" ShadowSize="300" CornerRadius="1200" BoundingBox="300 300 20 20"/>
+<graphic id="3" Z="5" color="5" GraphicType="Oval" OvalType="Shaded Bold" BoundingBox="90 60 30 60" Center3D="60 60 0" MajorAxisEnd3D="90 60 0" MinorAxisEnd3D="60 75 0"/>
+<graphic id="4" Z="6" color="6" bgcolor="5" GraphicType="Oval" OvalType="Circle Filled" BoundingBox="170 60 150 60" Center3D="150 60 0" MajorAxisEnd3D="170 60 0" MinorAxisEnd3D="150 80 0"/>
+<graphic id="5" Z="7" color="6" GraphicType="Rectangle" RectangleType="Shadow" ShadowSize="400" FadePercent="300" BoundingBox="140 200 40 120"/>
+<graphic id="6" Z="8" GraphicType="Rectangle" RectangleType="Filled Dashed" BoundingBox="280 280 200 220"/>
+<graphic id="7" Z="9" color="5" GraphicType="Orbital" OrbitalType="sShaded" OvalType="Circle Shaded" BoundingBox="420 100 400 100" Center3D="400 100 0" MajorAxisEnd3D="420 100 0" MinorAxisEnd3D="400 120 0"/>
+<graphic id="8" Z="10" color="5" GraphicType="Orbital" OrbitalType="lobeFilled" BoundingBox="450 70 450 100"/>
+<graphic id="9" Z="11" color="5" GraphicType="Orbital" OrbitalType="hybridMinusShaded" BoundingBox="500 70 500 100"/>
+<graphic id="10" Z="12" color="5" GraphicType="Orbital" OrbitalType="dz2PlusFilled" FadePercent="200" BoundingBox="550 70 550 100"/>
+<graphic id="11" Z="13" color="6" GraphicType="Orbital" OrbitalType="ovalFilled" OvalType="Filled" Center3D="600 100 0" MajorAxisEnd3D="624 106 0" MinorAxisEnd3D="597 75 0" BoundingBox="624 106 600 100"/>
+<graphic id="12" Z="14" GraphicType="Orbital" OrbitalType="dxy" BondpaperKind="Dxy" BoundingBox="650 70 650 100"/>
+<graphic id="13" Z="15" GraphicType="Orbital" OrbitalType="pFilled" BoundingBox="700 70 700 100"/>
+<graphic id="14" Z="16" GraphicType="Arc" BoundingBox="190 250 229 289" AngularSize="-90"/>
+<graphic id="15" Z="17" GraphicType="Bracket" BracketType="Curly" LipSize="60" BoundingBox="452 538 153 538"/>
+<curve id="16" Z="18" color="5" FillType="Shaded" CurvePoints="40 250 40 250 60 230 80 250 100 270 120 250 120 250 120 290 40 290 40 250" Closed="yes"/>
+<curve id="17" Z="19" color="6" FillType="Solid" CurvePoints="40 320 40 320 60 300 80 320 100 340 120 320 120 320"/>
+<arrow id="18" Z="2" color="6" LineWidth="0.6" FillType="None" ArrowheadHead="Full" ArrowheadType="Hollow" ArrowShaftSpacing="1200" HeadSize="2000" ArrowheadCenterSize="2000" ArrowheadWidth="1000" FadePercent="300" Head3D="250 100 0" Tail3D="200 100 0"/>
+<arrow id="19" Z="20" ArrowheadHead="Full" ArrowheadType="Hollow" HeadSize="2000" ArrowheadCenterSize="2000" ArrowheadWidth="500" AngularSize="-60" ArrowShaftSpacing="2000" Tail3D="100 400 0" Head3D="150 486.6 0" Center3D="0 486.6 0"/>
+<arrow id="20" Z="21" ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="300" ArrowheadType="Solid" Head3D="400 400 0" Tail3D="300 400 0"/>
+<arrow id="21" Z="22" ArrowheadHead="Full" ArrowheadType="Solid" HeadSize="1000" AngularSize="90" Center3D="500 400 0" MajorAxisEnd3D="520 400 0" Tail3D="520 400 0" Head3D="500 420 0"/>
+<arrow id="22" Z="23" ArrowheadType="Solid" AngularSize="120" Center3D="500 500 0" MajorAxisEnd3D="520 500 0" Tail3D="520 500 0" Head3D="490 517.3 0"/>
+<embeddedobject id="23" Z="24" BoundingBox="50 50 90 80" PNG="{png}"/>
+<t id="24" Z="25" p="100 600" WordWrapWidth="40.5" LineStarts="6 11"><s font="3" size="10">alpha beta gamma delta</s></t>
+<t id="25" Z="26" p="200 600" CaptionJustification="Center" Justification="Center" WordWrapWidth="30"><s font="4" size="10">a</s><s font="3" size="10">-D-Glucose x</s></t>
+<fragment id="30" Z="27">
+<n id="31" p="300 650" highlightColor="6"/><n id="32" p="314 650" Element="8" NumHydrogens="1"><t p="310 654" LabelJustification="Left" LabelAlignment="Below"><s font="3" size="10" face="96">OH</s></t></n>
+<n id="33" p="328 650"/><n id="34" p="342 650" Element="7" NumHydrogens="2"/>
+<b id="35" B="31" E="32" highlightColor="5" EndAttach="1"/><b id="36" B="33" E="34" Order="1.5"/><b id="37" B="31" E="33"/>
+</fragment>
+<fragment id="38" Z="28"><n id="39" p="300 700" Element="16"/><n id="40" p="330 700" Element="16"/><n id="41" p="360 700" Element="8"/><n id="42" p="390 700" Element="16"/>
+<b id="43" B="39" E="40"/><b id="44" B="40" E="41"/><b id="45" B="41" E="42"/><b id="46" B="39" E="42" Connectivity="Bridged" HashSpacing="15"/></fragment>
+<fragment id="109" Z="29">
+<n id="110" p="0 0" NodeType="Fragment"><fragment id="111"><n id="112" p="0 0" Element="7"><t p="0 0" LabelJustification="Left" LabelAlignment="Below"><s font="3" size="10" face="96">NH</s></t></n><n id="113" p="10 0"/><n id="114" p="20 0"/><n id="115" p="25 -8" Element="8"/><n id="116" p="20 12" Element="16"/><n id="117" p="30 0" NodeType="ExternalConnectionPoint"/><n id="118" p="-10 0" NodeType="ExternalConnectionPoint"/><b B="112" E="113"/><b B="113" E="114"/><b B="114" E="115" Order="2"/><b B="113" E="116"/><b B="114" E="117"/><b B="112" E="118"/></fragment><t p="0 0"><s font="3" size="10" face="96">Cys</s></t></n>
+<n id="120" p="30 0" NodeType="Fragment"><fragment id="121"><n id="122" p="30 0" Element="7"><t p="30 0" LabelAlignment="Below"><s>NH</s></t></n><n id="123" p="40 0"/><n id="124" p="50 0"/><n id="125" p="55 -8" Element="8"/><n id="126" p="40 12" Element="16"/><n id="127" p="0 0" NodeType="ExternalConnectionPoint"/><b B="122" E="123"/><b B="123" E="124"/><b B="124" E="125" Order="2"/><b B="123" E="126"/><b B="122" E="127"/></fragment><t p="30 0"><s font="3" size="10" face="96">Cys</s></t></n>
+<b B="110" E="120"/></fragment>
+<plasmidmap id="60" Z="30" p="200 800" RingRadius="3932160" NumberBasePairs="100"><t p="200 800" Visible="no"><s font="3" size="12">100bp</s></t><plasmidregion id="61" RegionStart="1" RegionEnd="25" RegionOffset="3112" LineWidth="2" ArrowShaftSpacing="1000" Center3D="200 800 0" MajorAxisEnd3D="317 800 0"/></plasmidmap>
+</page></CDXML>"#
+    )
+}
+
+/// The round-8 looks of a drawing, compared across saves.
+fn r8_sig(d: &Doc) -> String {
+    let n = d.bonds.len();
+    let mut s = format!("{:?}\n{:?}\n", crate::fills::counts(d), crate::orbitals::counts(d));
+    s += &format!("wraps {:?}\n", d.notes.iter().map(|c| c.2.wrap.map(|w| (w * 4.).round() as i64)).collect::<Vec<_>>());
+    s += &format!(
+        "arrows {:?}\n",
+        d.arrows
+            .iter()
+            .map(|a| (a.2, a.5.block.map(|b| ((b.shaft() * 4.).round() as i64, b.fade)), a.5.spacing.map(|p| (p.length() * 4.).round() as i64)))
+            .collect::<Vec<_>>()
+    );
+    s += &format!(
+        "highlights {} {} one-line {} bridged {} inner {} pictures {} background {:?}",
+        d.atoms.iter().filter(|a| a.highlight_own).count(),
+        (0..n).filter(|&k| d.meta(k).highlight_own).count(),
+        (0..n).filter(|&k| d.meta(k).one_line.is_some()).count(),
+        (0..n).filter(|&k| d.meta(k).bridged).count(),
+        d.display.inner_labels.len(),
+        d.figures.iter().filter(|f| f.embedded.is_some()).count(),
+        d.doc_settings.background,
+    );
+    s
+}
+
+/// Draws and exports `d` everywhere, then checks that what Bondpaper saves
+/// reopens and keeps the round-8 looks from its first save on.
+fn r8_exchange(d: &Doc, what: &str) {
+    let _ = d.marks(true);
+    let _ = d.svg(true);
+    let _ = crate::imgexport::prims(d, true);
+    let _ = crate::eps::write(d, true);
+    let _ = crate::emf::write(d, true);
+    let _ = crate::emf::wmf::write(d, true, None);
+    let _ = crate::savefmt::losses(d, "cdxml");
+    let json = serde_json::to_string(d).unwrap();
+    let b = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what}: .bond does not reopen: {e}"));
+    assert_eq!(r8_sig(&b), r8_sig(d), "{what}: .bond");
+    let a = Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{what}: own CDXML does not reopen: {e}"));
+    let again = Doc::parse(&a.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{what}: second CDXML does not reopen: {e}"));
+    assert_eq!(r8_sig(&again), r8_sig(&a), "{what}: second CDXML save");
+    let c = Doc::from_cdx(&a.to_cdx().unwrap()).unwrap_or_else(|e| panic!("{what}: own CDX does not reopen: {e}"));
+    assert_eq!(r8_sig(&c), r8_sig(&a), "{what}: CDX");
+}
+
+#[test]
+fn r8_fixture_keeps_its_looks_through_every_format() {
+    let d = Doc::parse(&r8_fixture(), "cdxml").unwrap();
+    let sig = r8_sig(&d);
+    assert!(d.figures.iter().any(|f| f.shadow) && d.figures.iter().any(|f| f.pen.filled), "{sig}");
+    assert_eq!(d.arrows.iter().filter(|a| a.5.block.is_some()).count(), 2, "{sig}");
+    assert_eq!(d.display.inner_labels.len(), 2, "{sig}");
+    assert!(d.notes.iter().filter(|c| c.2.wrap.is_some()).count() >= 2, "{sig}");
+    assert!(crate::pictures::marks(d.figures.iter().find(|f| f.embedded.is_some()).unwrap()).is_some());
+    r8_exchange(&d, "fixture");
+    // The first save keeps everything already.
+    let a = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(r8_sig(&a), sig);
+    assert_consistent(&editor(d), "R8 fixture");
+}
+
+/// Mutation fuzz of the round-8 readers: hostile and in-domain values for
+/// fill flags, orbital types, shadow, fade and shaft sizes, wrap widths,
+/// highlight colours, bond orders, drawing order and picture data never
+/// panic, and whatever opens saves and reopens with the same looks.
+#[test]
+fn r8_mutated_files_never_panic_and_resave_stably() {
+    const NAMES: &[&str] = &[
+        "RectangleType", "OvalType", "OrbitalType", "ShadowSize", "FadePercent", "bgcolor", "color", "FillType", "ArrowShaftSpacing",
+        "AngularSize", "Center3D", "MajorAxisEnd3D", "MinorAxisEnd3D", "BoundingBox", "WordWrapWidth", "LineStarts", "highlightColor",
+        "Order", "Connectivity", "HashSpacing", "Z", "LabelAlignment", "BondpaperKind", "BracketType", "LipSize", "RegionOffset",
+        "Visible", "PNG", "CornerRadius", "LineWidth", "HeadSize", "EndAttach", "BeginAttach", "font", "ArrowheadType", "Closed",
+        "CurvePoints", "BondLength", "NumHydrogens", "Justification",
+    ];
+    const HOSTILE: &[&str] = &[
+        "nan", "inf", "-inf", "-1", "1e39", "", "0", "65535", "-32768", "1e-45", "x", "Filled", "Shaded", "Shadow", "Shadowed",
+        "Circle Filled Shaded Shadow Bold Dashed", "RoundEdge Shadow Shaded", "sFilled", "pShaded", "hybridMinusFilled",
+        "dz2MinusShaded", "dxyFilled", "lobeShadedFilled", "Filled Filled", "Hollow", "Bridged", "1.5", "Below", "-1e30", "3 4",
+        "1 2 3", "0 0 0 0", "99999999", "20001", "1 1 1 1", "Dxy", "Arc270", "Hybrid2", "Square", "Round", "no", "yes", "2", "7",
+        "100000", "0.001", "1e6 1e6 0", "-5 3",
+    ];
+    let xml = r8_fixture();
+    let mut spots = vec![];
+    let mut k = 0;
+    while let Some(off) = xml[k..].find("=\"") {
+        let start = k + off + 2;
+        let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+        let name = &xml[name_start..k + off];
+        let Some(len) = xml[start..].find('"') else { break };
+        if NAMES.contains(&name) {
+            spots.push((name.to_string(), start, start + len));
+        }
+        k = start + len;
+    }
+    assert!(spots.len() > 150, "{}", spots.len());
+    let png = spots.iter().find(|s| s.0 == "PNG").map(|s| xml[s.1..s.2].to_string()).unwrap();
+    // A PNG header claiming a huge picture, with no pixel data.
+    let huge = {
+        let mut b = image::codecs::png::PngEncoder::new(Vec::new());
+        let _ = &mut b;
+        let bytes = crate::pictures::bytes(&png).unwrap();
+        let mut v = bytes[..33].to_vec();
+        v[16..20].copy_from_slice(&30000u32.to_be_bytes());
+        v[20..24].copy_from_slice(&30000u32.to_be_bytes());
+        v.iter().map(|b| format!("{b:02X}")).collect::<String>()
+    };
+    let mut r = Rng(0x0008_F00D_5EED_1357);
+    let rounds = std::env::var("FUZZ_R8").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    let mut opened = 0;
+    for round in 0..rounds {
+        let mut s = String::with_capacity(xml.len());
+        let mut at = 0;
+        let mut picks: Vec<usize> = (0..1 + r.below(3)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let mut log = vec![];
+        for i in picks {
+            let (name, a, b) = &spots[i];
+            s.push_str(&xml[at..*a]);
+            let v = if name == "PNG" {
+                match r.below(5) {
+                    0 => png[..png.len() / 2].to_string(),
+                    1 => png[..png.len() - 1].to_string(),
+                    2 => huge.clone(),
+                    3 => png.replacen("49444154", "49444155", 1),
+                    _ => "iVBORw0KGgo=".to_string(),
+                }
+            } else {
+                HOSTILE[r.below(HOSTILE.len())].to_string()
+            };
+            log.push(format!("{name}={v:.40}"));
+            s.push_str(&v);
+            at = *b;
+        }
+        s.push_str(&xml[at..]);
+        if let Ok(d) = Doc::parse(&s, "cdxml") {
+            opened += 1;
+            r8_exchange(&d, &format!("round {round}: {}", log.join(", ")));
+        }
+    }
+    assert!(opened > rounds / 2, "{opened} of {rounds} opened");
+}
+
+/// Undo, redo, copy and paste keep every round-8 look: the pasted copy has
+/// the same fills, shadows, orbital phases, wraps, block shafts, picture,
+/// highlights, bond kinds and residue inner labels as the original.
+#[test]
+fn r8_looks_survive_undo_redo_copy_and_paste() {
+    let ctx = Context::default();
+    let d = Doc::parse(&r8_fixture(), "cdxml").unwrap();
+    let mut e = editor(d.clone());
+    let one = r8_sig(&d);
+    e.selection = crate::selection::Selection::all(&e.doc);
+    e.copy();
+    e.paste();
+    assert_consistent(&e, "R8 paste");
+    let (nf, nn, na) = (d.figures.len(), d.notes.len(), d.arrows.len());
+    assert_eq!(e.doc.figures.len(), 2 * nf);
+    for i in 0..nf {
+        let (a, b) = (&e.doc.figures[i], &e.doc.figures[nf + i]);
+        assert_eq!(
+            (a.kind, a.pen, a.shadow, crate::fills::Look { z: None, ..a.look }, a.minus, &a.embedded, a.x, a.y),
+            (b.kind, b.pen, b.shadow, crate::fills::Look { z: None, ..b.look }, b.minus, &b.embedded, b.x, b.y),
+            "figure {i}"
+        );
+    }
+    for i in 0..nn {
+        assert_eq!(e.doc.notes[i].2, e.doc.notes[nn + i].2, "caption {i}");
+    }
+    for i in 0..na {
+        let (a, b) = (e.doc.arrows[i].5, e.doc.arrows[na + i].5);
+        assert_eq!(crate::arrows::Style { z: None, ..a }, crate::arrows::Style { z: None, ..b }, "arrow {i}");
+    }
+    let two = r8_sig(&e.doc);
+    let count = |s: &str, key: &str| s.split(key).nth(1).and_then(|t| t.split_whitespace().next()).and_then(|v| v.parse::<usize>().ok());
+    for key in ["highlights ", "one-line ", "bridged ", "inner ", "pictures "] {
+        assert_eq!(count(&two, key), count(&one, key).map(|v| 2 * v), "{key} after paste:\n{one}\n{two}");
+    }
+    // The pasted copy saves its looks too.
+    r8_exchange(&e.doc, "pasted");
+    let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+    assert_eq!(back.display.inner_labels.len(), 2 * d.display.inner_labels.len(), "inner labels of the pasted residues are written");
+    // Edits and undo come back to the same document.
+    let pasted = e.doc.clone();
+    for cmd in [Cmd::FlipH, Cmd::Rotate180V, Cmd::BringToFront, Cmd::SendToBack, Cmd::Group, Cmd::Ungroup] {
+        e.selection = crate::selection::Selection::all(&e.doc);
+        e.exec(cmd, &ctx);
+        assert_consistent(&e, &format!("R8 {cmd:?}"));
+    }
+    e.selection = crate::selection::Selection::all(&e.doc);
+    e.delete();
+    assert!(e.doc.figures.is_empty() && e.doc.display.inner_labels.is_empty());
+    while e.doc != pasted && !e.undo.is_empty() {
+        e.history(true);
+    }
+    assert_eq!(e.doc, pasted, "undo returns to the pasted drawing");
+    e.history(true);
+    assert_eq!(r8_sig(&e.doc), one, "undo of the paste");
+    e.history(false);
+    assert_eq!(e.doc, pasted, "redo");
+    // Copying only the residues keeps their inner labels.
+    let residues: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.display.inner_labels.iter().any(|l| l.atom == i)).collect();
+    let mut e = editor(d.clone());
+    e.selection = crate::selection::Selection { atoms: residues.clone(), ..Default::default() };
+    e.copy();
+    assert_eq!(e.clip.display.inner_labels.len(), d.display.inner_labels.len());
+    e.paste();
+    assert_eq!(e.doc.display.inner_labels.len(), 2 * d.display.inner_labels.len());
+    assert_consistent(&e, "residue paste");
+}
+
+/// Review find: a curved arrow whose `AngularSize` is not a number or is
+/// huge made opening the file abort (the block-arrow reader traced the arc
+/// before the arrow was checked).
+#[test]
+fn curved_arrow_with_a_wild_sweep_opens_without_panicking() {
+    for v in ["1e39", "inf", "-inf", "nan", "4e9"] {
+        for head in ["Hollow\" ArrowShaftSpacing=\"1200", "Solid"] {
+            let xml = format!(
+                r#"<CDXML BondLength="14.4"><page id="1"><arrow id="2" ArrowheadHead="Full" ArrowheadType="{head}" AngularSize="{v}" Center3D="0 0 0" Tail3D="10 0 0" Head3D="0 10 0"/></page></CDXML>"#
+            );
+            if let Ok(d) = Doc::parse(&xml, "cdxml") {
+                r8_exchange(&d, v)
+            }
+        }
+    }
+}
+
+/// Review find: ChemDraw measures `ArrowShaftSpacing` in hundredths of the
+/// arrow's written line width, but a block or equilibrium arrow made at
+/// another line width (or read from a Bondpaper file with its own bond
+/// length) came back with a wider or narrower shaft.
+#[test]
+fn block_and_equilibrium_shafts_keep_their_size_through_cdxml_and_cdx() {
+    use crate::arrows::{Kind, Shaft};
+    for (stroke, lw, bond) in [(1.0f32, 1.0f32, None), (2.0, 1.0, None), (1.0, 1.0, Some(30.0f32)), (1.5, 0.7, Some(80.0))] {
+        let mut d = Doc::default();
+        d.style.stroke = stroke;
+        if let Some(b) = bond {
+            d.style.bond_length = b;
+        }
+        let mut a = Shaft::new(vec2(0., 0.), vec2(200., 0.), Kind::Hollow);
+        a.5.block = Some(crate::fills::Block { spacing: 900, lw, fade: Some(300) });
+        d.arrows.push(a);
+        let mut q = Shaft::new(vec2(0., 50.), vec2(200., 50.), Kind::Equilibrium);
+        q.5.spacing = Some(crate::arrow_spacing::Spacing { value: 300, lw });
+        d.arrows.push(q);
+        let sizes = |d: &Doc| (d.arrows[0].5.block.unwrap().shaft(), d.arrows[1].5.spacing.unwrap().length());
+        let want = sizes(&d);
+        for (fmt, back) in [
+            ("cdxml", Doc::parse(&d.cdxml(), "cdxml").unwrap()),
+            ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap()),
+        ] {
+            let got = sizes(&back);
+            assert!(
+                (got.0 - want.0).abs() < 0.05 && (got.1 - want.1).abs() < 0.05,
+                "stroke {stroke}, lw {lw}, bond {bond:?}, {fmt}: {got:?} for {want:?}"
+            );
+        }
+    }
+}
+
+/// Review find: EPS and WMF have no transparency, and the shadow ChemDraw
+/// draws as a light tint (and any see-through fill) came out in the full
+/// colour, as a dark copy of the shape beside it.
+#[test]
+fn eps_and_wmf_draw_shadows_as_a_light_tint() {
+    let xml = r#"<CDXML BondLength="14.4"><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="0" g="0" b="0.6"/></colortable><page id="1">
+<graphic id="2" color="4" GraphicType="Rectangle" RectangleType="Shadow" ShadowSize="600" BoundingBox="100 100 20 20"/></page></CDXML>"#;
+    let d = Doc::parse(xml, "cdxml").unwrap();
+    assert!(d.figures[0].shadow);
+    let blue = d.figures[0].pen.rgb;
+    let fills: Vec<[u8; 3]> = crate::imgexport::prims(&d, true)
+        .0
+        .iter()
+        .filter_map(|p| match p {
+            crate::imgexport::Prim::Poly { fill: Some(c), .. } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert!(!fills.is_empty());
+    assert!(fills.iter().all(|&c| c != blue), "shadow drawn in the full colour: {fills:?}");
+    let tint = crate::figures::blend([255, 255, 255], blue, 0.3);
+    assert!(fills.contains(&tint), "{fills:?} {tint:?}");
+    let eps = String::from_utf8(crate::eps::write(&d, true)).unwrap();
+    let full = format!("{:.3} {:.3} {:.3} setrgbcolor", 0., 0., blue[2] as f32 / 255.);
+    assert!(!eps.lines().any(|l| l.contains(&full) && l.contains(" fill")), "EPS fills with the full colour");
+}
+
+/// Review find: the picture cache emptied itself past 64 pictures, so a
+/// document with more decoded every picture again on every frame.
+#[test]
+fn many_pictures_are_decoded_once() {
+    let figs: Vec<_> = (0..80u32)
+        .map(|i| {
+            let xml = format!(
+                r#"<CDXML BondLength="14.4"><page id="1"><embeddedobject id="2" BoundingBox="0 0 30 20" PNG="{}"/></page></CDXML>"#,
+                png_hex(4 + i % 7, 3 + i / 7, |x, y| [(x * 40) as u8, (y * 30) as u8, i as u8, 255])
+            );
+            Doc::parse(&xml, "cdxml").unwrap().figures.remove(0)
+        })
+        .collect();
+    for _ in 0..2 {
+        for f in &figs {
+            assert!(crate::pictures::marks(f).is_some());
+        }
+    }
+    assert!(figs.iter().all(|f| crate::pictures::cached(f.embedded.as_ref().unwrap())));
+}
+
+/// Review find: arrows and symbols kept under a shape by their ChemDraw
+/// drawing order (R8-V) ignored Bring to Front and Send to Back, so an
+/// arrow behind a reagent circle could not be brought over it, and a shape
+/// sent to the back still covered them.
+#[test]
+fn bring_to_front_and_send_to_back_follow_the_chemdraw_drawing_order() {
+    use crate::visual_fix::Layers;
+    let ctx = Context::default();
+    let xml = r#"<CDXML BondLength="48"><page id="1">
+    <graphic id="2" Z="10" GraphicType="Rectangle" RectangleType="Filled" BoundingBox="0 0 100 100"/>
+    <arrow id="3" Z="5" ArrowheadHead="Full" ArrowheadType="Solid" Tail3D="-50 50 0" Head3D="50 50 0"/>
+    <arrow id="4" Z="20" ArrowheadHead="Full" ArrowheadType="Solid" Tail3D="-50 70 0" Head3D="50 70 0"/>
+    </page></CDXML>"#;
+    let mut e = editor(Doc::parse(xml, "cdxml").unwrap());
+    assert!(Layers::new(&e.doc).arrow_drawn(0) && !Layers::new(&e.doc).arrow_drawn(1));
+    // The lower arrow brought to front is drawn over the box, and stays so
+    // in the saved file.
+    e.selection = crate::selection::Selection { arrows: vec![0], ..Default::default() };
+    e.exec(Cmd::BringToFront, &ctx);
+    let upper = |d: &Doc| if d.arrows[0].0.y < d.arrows[1].0.y { 0 } else { 1 };
+    let i = upper(&e.doc);
+    assert!(!Layers::new(&e.doc).arrow_drawn(i), "brought to front");
+    let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+    assert!((0..back.arrows.len()).all(|k| !Layers::new(&back).arrow_drawn(k)), "saved over the box");
+    // The upper arrow sent to back goes under the box.
+    let j = 1 - i;
+    e.selection = crate::selection::Selection { arrows: vec![j], ..Default::default() };
+    e.exec(Cmd::SendToBack, &ctx);
+    let j = 1 - upper(&e.doc);
+    assert!(Layers::new(&e.doc).arrow_drawn(j), "sent to back");
+    // The box brought to front covers the arrow drawn over it before.
+    let mut e = editor(Doc::parse(xml, "cdxml").unwrap());
+    e.selection = crate::selection::Selection { figures: vec![0], ..Default::default() };
+    e.exec(Cmd::BringToFront, &ctx);
+    assert!((0..2).all(|k| Layers::new(&e.doc).arrow_drawn(k)), "box over both arrows");
+    // Sent to back, it is under both.
+    e.exec(Cmd::SendToBack, &ctx);
+    assert!((0..2).all(|k| !Layers::new(&e.doc).arrow_drawn(k)), "box under both arrows");
+    assert_consistent(&e, "restack");
+}
+
+/// Review find: a shadowed box from ChemDraw with a fade tint, its fill
+/// turned off, was saved with its `FadePercent`, which ChemDraw (and
+/// Bondpaper reading it back) takes as a tinted fill: the box came back
+/// filled.
+#[test]
+fn an_unfilled_shadowed_box_stays_unfilled_through_cdxml_and_cdx() {
+    let xml = r#"<CDXML BondLength="14.4"><page id="1"><graphic id="2" GraphicType="Rectangle" RectangleType="Shadow" ShadowSize="400" FadePercent="300" BoundingBox="140 200 40 120"/></page></CDXML>"#;
+    let mut d = Doc::parse(xml, "cdxml").unwrap();
+    assert!(d.figures[0].pen.filled && d.figures[0].shadow, "ChemDraw fills it with the tint");
+    d.figures[0].pen.filled = false;
+    for back in [Doc::parse(&d.cdxml(), "cdxml").unwrap(), Doc::from_cdx(&d.to_cdx().unwrap()).unwrap()] {
+        assert!(back.figures[0].shadow && !back.figures[0].pen.filled);
+    }
+    // Filled again, it keeps its tint.
+    d.figures[0].pen.filled = true;
+    let back = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert!(back.figures[0].pen.filled && back.figures[0].pen.fill == d.figures[0].pen.fill);
+}
+
+/// Review find: a pasted arrow that ChemDraw drew under a shape went under
+/// the original shape (the first with its drawing order) and so over its
+/// own pasted shape.
+#[test]
+fn pasted_arrows_stay_under_their_pasted_shape() {
+    let xml = r#"<CDXML BondLength="48"><page id="1">
+    <graphic id="2" Z="10" GraphicType="Rectangle" RectangleType="Filled" BoundingBox="0 0 100 100"/>
+    <arrow id="3" Z="5" ArrowheadHead="Full" ArrowheadType="Solid" Tail3D="-50 50 0" Head3D="50 50 0"/>
+    <arrow id="4" Z="20" ArrowheadHead="Full" ArrowheadType="Solid" Tail3D="-50 70 0" Head3D="50 70 0"/>
+    </page></CDXML>"#;
+    let mut e = editor(Doc::parse(xml, "cdxml").unwrap());
+    e.selection = crate::selection::Selection::all(&e.doc);
+    e.copy();
+    e.paste();
+    assert_eq!((e.doc.figures.len(), e.doc.arrows.len()), (2, 4));
+    let under = |i: usize| crate::visual_fix::arrow_figure(&e.doc, i);
+    assert_eq!(under(0), Some(0), "original arrow under the original box");
+    assert_eq!(under(2), Some(1), "pasted arrow under the pasted box");
+    assert_eq!(under(3), None, "pasted upper arrow on top");
+    // Saved and read back, the same.
+    let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+    let low: Vec<usize> = (0..4).filter(|&i| crate::visual_fix::arrow_figure(&back, i).is_some()).collect();
+    assert!(low.len() >= 2, "{low:?}");
+    assert_consistent(&e, "pasted layers");
 }

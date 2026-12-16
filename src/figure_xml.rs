@@ -71,8 +71,9 @@ pub fn to_xml(
         format!("{:.4} {:.4}", q.x, q.y)
     };
     let pen = &f.pen;
+    // Z keeps the drawing order when the file is read back (R8-F).
     let mut style = format!(
-        r#" color="{}" LineWidth="{:.4}""#,
+        r#" Z="{id}" color="{}" LineWidth="{:.4}""#,
         color_index(palette, pen.rgb),
         pen.width * k
     );
@@ -84,17 +85,18 @@ pub fn to_xml(
         style += r#" LineType="Bold""#
     }
     style += &crate::cdxml_attrs::figure_attrs(f, k);
-    if pen.filled && f.is_closed() {
-        let fill = match pen.shade {
-            crate::figures::Shade::Flat => "Solid",
-            crate::figures::Shade::Shaded => "Shaded",
-            crate::figures::Shade::Faded => "Faded",
-        };
+    // Rectangles and ovals keep their fill in the type flags (R8-F); other
+    // closed shapes in FillType, which ChemDraw knows as Solid or Shaded.
+    let flags = crate::fills::type_attr(f);
+    // Orbitals keep their fill in the orbital type (R8-O).
+    if pen.filled && crate::fills::fillable(f) && flags.is_none() && !f.kind.orbital() {
         style += &format!(
-            r#" FillType="{fill}" bgcolor="{}""#,
+            r#" FillType="{}" bgcolor="{}""#,
+            crate::fills::fill_type(pen),
             color_index(palette, pen.fill)
         )
     }
+    style += &crate::fills::attrs(f, k, &mut |c| color_index(palette, c));
     for (name, tip) in [("ArrowheadHead", pen.end), ("ArrowheadTail", pen.start)] {
         if let Some(t) = tip_name(tip) {
             style += &format!(r#" {name}="{t}" ArrowheadType="Solid""#)
@@ -102,6 +104,16 @@ pub fn to_xml(
     }
     if pen.closed && !f.kind.closed() && f.kind != Curve {
         style += r#" BondpaperClosed="yes""#
+    }
+    // Orbitals, arcs, single brackets and daggers as ChemDraw's own
+    // objects (R8-O).
+    if f.kind.orbital() {
+        if let Some(x) = crate::orbitals::to_xml(f, id, pos, &style, &mut |c| color_index(palette, c)) {
+            return x;
+        }
+    }
+    if let Some(x) = crate::figure_native::to_xml(f, id, pos, k, &style) {
+        return x;
     }
     if f.kind == Curve {
         // ChemDraw order: in-handle, anchor, out-handle for every anchor.
@@ -154,9 +166,8 @@ pub fn to_xml(
         );
     }
     let (ty, sub) = match f.kind {
-        Rectangle => ("Rectangle", String::new()),
-        Rounded => ("Rectangle", r#" RectangleType="RoundEdge""#.into()),
-        Ellipse => ("Oval", String::new()),
+        Rectangle | Rounded => ("Rectangle", flags.unwrap_or_default()),
+        Ellipse => ("Oval", flags.unwrap_or_default()),
         Brackets => ("Bracket", r#" BracketType="SquarePair""#.into()),
         Parentheses => ("Bracket", r#" BracketType="RoundPair""#.into()),
         Braces => ("Bracket", r#" BracketType="CurlyPair""#.into()),
@@ -209,9 +220,9 @@ fn pen_from(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Pen {
     };
     if n.attribute("FillType").is_some_and(|t| t != "None") {
         pen.filled = true;
-        if let Some(c) = color("bgcolor") {
-            pen.fill = c
-        }
+        // Without a bgcolor ChemDraw fills with the object's own colour
+        // (the RNA strands of HIV Infections, R8-V).
+        pen.fill = color("bgcolor").unwrap_or(pen.rgb)
     }
     pen
 }
@@ -263,6 +274,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             pen.closed = n.attribute("Closed") == Some("yes");
             let mut f = crate::curves::new_curve(ctrl, pen);
             crate::cdxml_attrs::read_figure(n, &mut f, scale);
+            crate::fills::read(n, &mut f, scale, palette);
             return if f.valid() {
                 Ok(Some(f))
             } else {
@@ -283,7 +295,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
         }
         let r = ((hi - lo) * 0.5).max(Vec2::splat(1.));
         let c = (lo + hi) * 0.5;
-        let f = Figure {
+        let mut f = Figure {
             kind: Polygon,
             center: c,
             x: vec2(r.x, 0.),
@@ -297,7 +309,10 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             bio: None,
             spectrum: None,
             attrs: Default::default(),
+            look: Default::default(),
+            minus: false,
         };
+        crate::fills::read(n, &mut f, scale, palette);
         if f.valid() {
             return Ok(Some(f));
         }
@@ -307,12 +322,41 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
         if crate::curves::valid_points_len(ctrl.len()) {
             let mut pen = f.pen;
             pen.closed = true;
-            let c = crate::curves::new_curve(ctrl, pen);
+            let mut c = crate::curves::new_curve(ctrl, pen);
+            c.shadow = f.shadow;
+            c.look = f.look;
             if c.valid() {
                 return Ok(Some(c));
             }
         }
         return Err("Invalid CDXML polygon".into());
+    }
+    // Daggers are ChemDraw symbols; arcs, single brackets and orbitals
+    // have readers of their own (R8-O).
+    if let Some(k) = n.attribute("SymbolType").and_then(crate::figure_native::dagger_kind) {
+        let f = crate::figure_native::dagger_from_xml(n, scale, pen, k);
+        return finish_native(n, f, scale, palette);
+    }
+    match (n.attribute("GraphicType"), n.attribute("BracketType").and_then(crate::figure_native::single_kind)) {
+        (Some("Arc"), _) => {
+            let f = crate::figure_native::arc_from_xml(n, scale, native_pen(n, pen, scale));
+            return finish_native(n, f, scale, palette);
+        }
+        (Some("Bracket"), Some(k)) => {
+            let f = crate::figure_native::bracket_from_xml(n, scale, native_pen(n, pen, scale), k);
+            return finish_native(n, f, scale, palette);
+        }
+        // Older Bondpaper files wrote arcs and other kinds as orbitals with
+        // their kind in BondpaperKind; those take the generic path.
+        (Some("Orbital"), _)
+            if n
+                .attribute("BondpaperKind")
+                .is_none_or(|k| FigureKind::ALL.into_iter().any(|f| f.orbital() && format!("{f:?}") == k)) =>
+        {
+            let f = crate::orbitals::from_xml(n, scale, palette, native_pen(n, pen, scale));
+            return finish_native(n, f, scale, palette);
+        }
+        _ => {}
     }
     if n.attribute("ArrowType").is_some() || n.attribute("SymbolType").is_some() {
         return Ok(None);
@@ -330,8 +374,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
         ("Bracket", _, "RoundPair", _) => Parentheses,
         ("Bracket", _, "CurlyPair", _) => Braces,
         ("Bracket", ..) => Brackets,
-        ("Orbital", .., o) if o.starts_with('p') || o.starts_with("lobe") => POrbital,
-        ("Orbital", .., o) if o.starts_with('d') => DOrbital,
+        // An older Bondpaper kind written as an orbital (BondpaperKind).
         ("Orbital", ..) => Hybrid,
         _ => return Ok(None),
     };
@@ -364,6 +407,8 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             bio: None,
             spectrum: None,
             attrs: Default::default(),
+            look: Default::default(),
+            minus: false,
         }
     } else if let (Some(c), Some(x), Some(y)) = (
         point("Center3D"),
@@ -384,12 +429,43 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             bio: None,
             spectrum: None,
             attrs: Default::default(),
+            look: Default::default(),
+            minus: false,
         }
     } else {
         Figure::new(kind, a, b, pen)
     };
     f.pen.width = f.pen.width.clamp(0.25, 16.);
     crate::cdxml_attrs::read_figure(n, &mut f, scale);
+    crate::fills::read(n, &mut f, scale, palette);
+    if !f.valid() {
+        crate::cdxml_compat::regularize(&mut f)
+    }
+    if f.valid() {
+        Ok(Some(f))
+    } else {
+        Err("Invalid CDXML graphic".into())
+    }
+}
+
+/// ChemDraw draws a figure without `LineWidth` at the document's line
+/// width (R8-O: orbitals, arcs and brackets).
+fn native_pen(n: roxmltree::Node, mut pen: Pen, scale: f32) -> Pen {
+    if n.attribute("LineWidth").is_none() {
+        if let Some(w) = n.document().root_element().attribute("LineWidth").and_then(|v| v.trim().parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.) {
+            pen.width = (w * scale).clamp(0.25, 16.)
+        }
+    }
+    pen
+}
+/// The common attributes of a figure read by a reader of its own.
+fn finish_native(n: roxmltree::Node, f: Option<Figure>, scale: f32, palette: &[[u8; 3]]) -> Result<Option<Figure>> {
+    let Some(mut f) = f else {
+        return Err("Invalid CDXML graphic".into());
+    };
+    f.pen.width = f.pen.width.clamp(0.25, 16.);
+    crate::cdxml_attrs::read_figure(n, &mut f, scale);
+    crate::fills::read(n, &mut f, scale, palette);
     if !f.valid() {
         crate::cdxml_compat::regularize(&mut f)
     }

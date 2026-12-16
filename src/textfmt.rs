@@ -159,7 +159,7 @@ pub fn spacing_ui(ui: &mut Ui, spacing: &mut LineSpacing, base: f32) {
     ui.selectable_value(&mut kind, 2, "Fixed");
     let mut value = match spacing {
         LineSpacing::Fixed(v) => *v,
-        _ => (base * 1.36).round(),
+        _ => (base * crate::chemtext::AUTO_PITCH).round(),
     };
     if kind == 2 {
         ui.add(
@@ -198,7 +198,9 @@ pub fn display_text(d: &Doc, i: usize) -> String {
     let v = d.valences()[i];
     let h = d.hydrogens(i, v).max(0);
     let mut s = a.e.clone();
-    if a.isotope != 0 {
+    if let Some(dt) = crate::labeltext::isotope_symbol(a) {
+        s = dt.into()
+    } else if a.isotope != 0 {
         s = format!("{}{s}", a.isotope)
     }
     match h {

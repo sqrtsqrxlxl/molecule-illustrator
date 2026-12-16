@@ -284,7 +284,7 @@ pub(crate) fn fill_name(pen: &Pen) -> &'static str {
     match (pen.filled, pen.shade) {
         (false, _) => "None",
         (true, Shade::Flat) => "Solid",
-        (true, Shade::Shaded) => "Shaded",
+        (true, Shade::Shaded | Shade::Linear) => "Shaded",
         (true, Shade::Faded) => "Faded",
     }
 }

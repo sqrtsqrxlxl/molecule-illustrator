@@ -137,6 +137,7 @@ impl Doc {
         }
         crate::aromatic::copy_circles(self, &index, &mut doc);
         crate::attach::copy(self, &index, &mut doc);
+        crate::residue_labels::copy(self, &index, &mut doc);
         doc
     }
 }

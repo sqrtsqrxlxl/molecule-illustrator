@@ -126,8 +126,8 @@ pub(crate) fn features() -> Vec<(&'static str, Doc)> {
     v.push(("ring_circle", d));
     // Chemical symbols.
     let mut d = smiles("C[NH3+]");
-    d.symbols.push(Symbol { atom: 1, kind: SymKind::CirclePlus, offset: vec2(12., -12.), n: 0 });
-    d.symbols.push(Symbol { atom: 0, kind: SymKind::LonePair, offset: vec2(-12., 0.), n: 0 });
+    d.symbols.push(Symbol { atom: 1, kind: SymKind::CirclePlus, offset: vec2(12., -12.), n: 0, z: None });
+    d.symbols.push(Symbol { atom: 0, kind: SymKind::LonePair, offset: vec2(-12., 0.), n: 0, z: None });
     v.push(("chemical_symbols", d));
     // Rotated caption (R7-1) and a plain caption.
     let mut d = smiles("CCO");

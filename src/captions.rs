@@ -63,6 +63,11 @@ pub struct Format {
     /// (R7-1: ChemDraw `RotationAngle`; rotation handle and Rotate/Flip).
     #[serde(default, skip_serializing_if = "crate::cdxml_attrs::upright")]
     pub angle: f32,
+    /// Word-wrap width in drawing units: lines longer than this break at
+    /// spaces and hyphens (R8-T: ChemDraw `WordWrapWidth`, the caption's
+    /// wrap handle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<f32>,
 }
 pub fn is_auto(s: &LineSpacing) -> bool {
     *s == LineSpacing::Auto
@@ -109,6 +114,25 @@ fn metrics(i: usize) -> Option<&'static ttf_parser::Face<'static>> {
     })[i]
         .as_ref()
 }
+/// Advance of each character of `text` drawn with `flags`, `size` and the
+/// family `font` (`None` or Arial for the caption face).
+pub fn advances(text: &str, flags: u8, size: f32, font: Option<&str>) -> Vec<f32> {
+    let idx = (flags & 3) as usize;
+    let custom = font.filter(|f| !crate::fonts::is_default(f));
+    let face = match custom {
+        Some(name) => crate::fonts::metrics(name, flags & BOLD != 0, flags & ITALIC != 0).or_else(|| metrics(idx)),
+        None => metrics(idx),
+    };
+    text.chars()
+        .map(|c| {
+            face.filter(|f| f.glyph_index(c).is_some())
+                .or_else(|| metrics(4))
+                .and_then(|f| Some(f.glyph_hor_advance(f.glyph_index(c)?)? as f32 / f.units_per_em() as f32))
+                .unwrap_or(if c.is_ascii() { 0.57 } else { 1. })
+                * size
+        })
+        .collect()
+}
 pub fn install(ctx: &Context) {
     let mut defs = FontDefinitions::default();
     if let Some(data) = symbols() {
@@ -132,7 +156,10 @@ pub fn install(ctx: &Context) {
     crate::fonts::remember(&defs);
     ctx.set_fonts(defs)
 }
-#[derive(Clone)]
+/// A laid-out caption row: spans with their sizes, width, tallest size.
+type Row = (Vec<(Span, f32)>, f32, f32);
+
+#[derive(Clone, Debug)]
 pub struct Span {
     pub p: Vec2,
     pub text: String,
@@ -171,27 +198,7 @@ impl Span {
             .filter(|f| !crate::fonts::is_default(f))
     }
     fn measure(&self) -> f32 {
-        let idx = (self.flags & 3) as usize;
-        let font = match self.custom_font() {
-            Some(name) => crate::fonts::metrics(name, self.flags & BOLD != 0, self.flags & ITALIC != 0)
-                .or_else(|| metrics(idx)),
-            None => metrics(idx),
-        };
-        self.text
-            .chars()
-            .map(|c| {
-                font.filter(|f| f.glyph_index(c).is_some())
-                    .or_else(|| metrics(4))
-                    .and_then(|f| {
-                        Some(
-                            f.glyph_hor_advance(f.glyph_index(c)?)? as f32
-                                / f.units_per_em() as f32,
-                        )
-                    })
-                    .unwrap_or(if c.is_ascii() { 0.57 } else { 1. })
-            })
-            .sum::<f32>()
-            * self.size
+        advances(&self.text, self.flags, self.size, self.font.as_deref()).iter().sum()
     }
     pub fn paint(&self, p: &Painter, o: Pos2, z: f32) {
         let [r, g, b] = self.rgb;
@@ -309,6 +316,7 @@ impl Caption {
             }
             && self.2.angle.is_finite()
             && (0.0..360.).contains(&self.2.angle)
+            && self.2.wrap.is_none_or(|w| (1.0..=100_000.).contains(&w))
             && self
                 .1
                 .chars()
@@ -363,39 +371,105 @@ impl Caption {
         }
         chunks
     }
-    pub fn layout(&self, style: DrawingStyle) -> (Rect, Vec<Span>) {
-        let mut rows = vec![Vec::new()];
-        let interpret = self.2.interpret;
-        for (face, text) in self.chunks() {
-            for (i, part) in text.split('\n').enumerate() {
-                if i > 0 {
-                    rows.push(vec![]);
-                }
-                if !part.is_empty() {
-                    if interpret && face.flags & SCRIPT == 0 {
-                        // Interpreted captions read as formulas: digits go
-                        // down and trailing signs up, like formula labels.
-                        let mut piece = String::new();
-                        let mut last = None;
-                        for c in part.chars() {
-                            let f = formula_script(c);
-                            if last.is_some_and(|l| l != f) {
-                                let mut x = face;
-                                x.flags |= last.unwrap_or(0);
-                                rows.last_mut().unwrap().push((x, std::mem::take(&mut piece)));
-                            }
-                            last = Some(f);
-                            piece.push(c)
-                        }
-                        let mut x = face;
-                        x.flags |= last.unwrap_or(0);
-                        rows.last_mut().unwrap().push((x, piece));
-                    } else {
-                        rows.last_mut().unwrap().push((face, part.to_string()))
-                    }
+    /// Rows of (face, text) pieces: hard line breaks, the Formula reading of
+    /// interpreted captions and, with a wrap width, soft breaks (R8-T).
+    fn rows(&self, style: DrawingStyle) -> Vec<Vec<(Face, String)>> {
+        let chars: Vec<char> = self.1.chars().collect();
+        let mut faces = self.faces();
+        if self.2.interpret {
+            // Interpreted captions read as formulas: digits go down and
+            // trailing signs up, like formula labels.
+            for (f, bit) in faces.iter_mut().zip(crate::chemtext::formula_scripts(&self.1, None)) {
+                if f.flags & SCRIPT == 0 {
+                    f.flags |= bit
                 }
             }
         }
+        let mut hard: Vec<(Vec<char>, Vec<Face>)> = vec![(vec![], vec![])];
+        for (&c, &f) in chars.iter().zip(&faces) {
+            if c == '\n' {
+                hard.push((vec![], vec![]));
+            } else if c != '\r' {
+                let row = hard.last_mut().unwrap();
+                row.0.push(c);
+                row.1.push(f)
+            }
+        }
+        let mut lines: Vec<(Vec<char>, Vec<Face>)> = vec![];
+        for (cs, fs) in hard {
+            let width = self.2.wrap.filter(|w| w.is_finite() && *w > 0.);
+            let breaks = match width {
+                Some(w) if !cs.is_empty() => {
+                    let adv: Vec<f32> = cs
+                        .iter()
+                        .zip(&fs)
+                        .map(|(c, f)| {
+                            let size = f.size.unwrap_or(style.caption) * if f.flags & SCRIPT != 0 { 0.7 } else { 1. };
+                            advances(&c.to_string(), f.flags, size, self.2.font.as_deref())[0]
+                        })
+                        .collect();
+                    crate::chemtext::wrap_points(&cs, &adv, w)
+                }
+                _ => vec![],
+            };
+            let mut start = 0;
+            for end in breaks.into_iter().chain([cs.len()]) {
+                let mut stop = end;
+                if end < cs.len() {
+                    // Spaces at a soft break hang past the edge.
+                    while stop > start && cs[stop - 1] == ' ' {
+                        stop -= 1
+                    }
+                }
+                lines.push((cs[start..stop].to_vec(), fs[start..stop].to_vec()));
+                start = end
+            }
+        }
+        lines
+            .into_iter()
+            .map(|(cs, fs)| {
+                let mut row: Vec<(Face, String)> = vec![];
+                for (c, f) in cs.into_iter().zip(fs) {
+                    match row.last_mut() {
+                        Some(last) if last.0 == f => last.1.push(c),
+                        _ => row.push((f, c.to_string())),
+                    }
+                }
+                row
+            })
+            .collect()
+    }
+    /// Size of the tallest character on the first line (the anchor's line):
+    /// the first character's size when that line is empty.
+    pub fn first_size(&self, default: f32) -> f32 {
+        let faces = self.faces();
+        let first = self
+            .1
+            .chars()
+            .zip(&faces)
+            .take_while(|(c, _)| *c != '\n')
+            .map(|(_, f)| f.size.unwrap_or(default))
+            .fold(0f32, f32::max);
+        if first > 0. {
+            first
+        } else {
+            faces.first().and_then(|f| f.size).unwrap_or(default)
+        }
+    }
+    /// The point ChemDraw stores as the caption's `p`: the start of the
+    /// first line's baseline (its centre or end when centred or
+    /// right-justified), turned with the caption.
+    pub fn baseline_anchor(&self, default: f32) -> Vec2 {
+        let drop = vec2(0., crate::chemtext::BASE * self.first_size(default));
+        self.0 + emath::Rot2::from_angle(self.2.angle.to_radians()) * drop
+    }
+    /// Anchor for a ChemDraw `p` (see `baseline_anchor`).
+    pub fn set_baseline_anchor(&mut self, p: Vec2, default: f32) {
+        let drop = vec2(0., crate::chemtext::BASE * self.first_size(default));
+        self.0 = p - emath::Rot2::from_angle(self.2.angle.to_radians()) * drop
+    }
+    pub fn layout(&self, style: DrawingStyle) -> (Rect, Vec<Span>) {
+        let rows = self.rows(style);
         let font = self.2.font.clone();
         let tallest = |row: &[(Face, String)]| {
             row.iter()
@@ -407,7 +481,8 @@ impl Caption {
             .map(|r| tallest(r))
             .fold(0f32, f32::max)
             .max(if rows.iter().all(|r| r.is_empty()) { style.caption } else { 0. });
-        let mut built: Vec<(Vec<Span>, f32, f32)> = vec![];
+        // Each row: its spans with their sizes, its width and tallest size.
+        let mut built: Vec<Row> = vec![];
         for row in rows {
             let mut x = 0.;
             let mut spans = vec![];
@@ -422,7 +497,7 @@ impl Caption {
                     _ => 0.,
                 };
                 let span = Span::new(
-                    vec2(x, shift * size),
+                    vec2(x, 0.),
                     text,
                     face.flags,
                     if shift == 0. { size } else { size * 0.7 },
@@ -430,7 +505,8 @@ impl Caption {
                     font.clone(),
                 );
                 x += span.width;
-                spans.push(span)
+                // Every piece of a line sits on the line's baseline.
+                spans.push((span, (shift - crate::chemtext::BASE) * size))
             }
             built.push((spans, x, height));
         }
@@ -438,17 +514,26 @@ impl Caption {
         let count = built.len();
         let mut bounds = Rect::NOTHING;
         let mut out = vec![];
-        let mut y = self.0.y;
+        // Baseline of the first line (the anchor is that line's centre).
+        let mut y = self.0.y + crate::chemtext::BASE * self.first_size(style.caption);
         let mut previous = 0.;
-        for (k, (mut spans, mut x, height)) in built.into_iter().enumerate() {
-            if previous != 0. {
+        let pitch = crate::chemtext::AUTO_PITCH;
+        for (k, (spans, mut x, height)) in built.into_iter().enumerate() {
+            if k > 0 {
                 y += match self.2.spacing {
-                    LineSpacing::Variable => 0.68 * (previous + height),
-                    LineSpacing::Auto => 1.36 * all_tallest,
+                    LineSpacing::Variable => 0.5 * pitch * (previous + height),
+                    LineSpacing::Auto => pitch * all_tallest,
                     LineSpacing::Fixed(v) => v,
                 }
             }
             previous = height;
+            let mut spans: Vec<Span> = spans
+                .into_iter()
+                .map(|(mut s, dy)| {
+                    s.p.y = dy;
+                    s
+                })
+                .collect();
             if self.2.align == Justify::Justified && k + 1 < count && x < widest {
                 spans = justify(spans, widest - x);
                 x = widest
@@ -463,8 +548,8 @@ impl Caption {
                 span.p += vec2(left, y)
             }
             bounds = bounds.union(Rect::from_min_max(
-                pos2(left, y - height * 0.8),
-                pos2(left + x, y + height * 0.7),
+                pos2(left, y - 0.92 * height),
+                pos2(left + x, y + 0.26 * height),
             ));
             out.extend(spans)
         }
@@ -481,7 +566,6 @@ impl Caption {
             Justify::Justified => "Full".to_string(),
             a => format!("{a:?}"),
         };
-        let font = crate::fonts::cdxml_id(self.2.font.as_deref());
         let spacing = match self.2.spacing {
             LineSpacing::Auto => String::new(),
             LineSpacing::Variable => r#" LineHeight="variable""#.into(),
@@ -493,9 +577,16 @@ impl Caption {
             ""
         };
         let turn = crate::cdxml_attrs::rotation_attr(self.2.angle);
-        let mut xml = format!(
-            r#"<t id="{id}" p="{at}" Justification="{justification}"{spacing}{interpret}{turn}>"#
+        let wrap = crate::capwrap::wrap_attr(self.2.wrap, style.scale);
+        let xml = format!(
+            r#"<t id="{id}" p="{at}" Justification="{justification}"{spacing}{interpret}{turn}{wrap}>"#
         );
+        xml + &self.runs_xml(style, palette) + "</t>"
+    }
+    /// The `<s>` runs of the caption's text.
+    pub fn runs_xml(&self, style: DrawingStyle, palette: &mut Vec<[u8; 3]>) -> String {
+        let font = crate::fonts::cdxml_id(self.2.font.as_deref());
+        let mut xml = String::new();
         for (face, text) in self.chunks() {
             let rgb = face.color.unwrap_or(style.ink);
             let index = palette.iter().position(|&c| c == rgb).unwrap_or_else(|| {
@@ -509,7 +600,7 @@ impl Caption {
                 escape(text)
             )
         }
-        xml + "</t>"
+        xml
     }
     pub fn from_xml(n: roxmltree::Node, at: Vec2, scale: f32, palette: &[[u8; 3]]) -> Result<Self> {
         let mut label = Self::plain(at, String::new());
@@ -531,13 +622,12 @@ impl Caption {
         label.2.interpret = n.attribute("InterpretChemically") == Some("yes");
         label.2.angle = crate::cdxml_attrs::rotation_of(n);
         let fonts = crate::fonts::read_table(n.document());
-        label.2.font = n
-            .children()
-            .find(|s| s.has_tag_name("s"))
-            .and_then(|s| s.attribute("font"))
-            .and_then(|id| fonts.get(id))
-            .filter(|name| !crate::fonts::is_default(name))
-            .cloned();
+        // R8-T: each run keeps its own typeface. Symbol runs are Greek and
+        // math letters written in Latin codes; they become the Unicode
+        // characters ChemDraw shows. "Arial Bold" and the like are the
+        // family with a style. The caption takes the family of most of its
+        // other characters.
+        let mut families: Vec<(String, usize)> = vec![];
         let mut faces = vec![];
         let styled = n.children().any(|s| s.has_tag_name("s"));
         for s in n.children().filter(|s| {
@@ -547,7 +637,7 @@ impl Caption {
                 s.is_text()
             }
         }) {
-            let text = s
+            let mut text = s
                 .text()
                 .unwrap_or("")
                 .replace("\r\n", "\n")
@@ -557,34 +647,72 @@ impl Caption {
                 .unwrap_or("0")
                 .parse::<u8>()
                 .map_err(|_| "Invalid caption face")?;
+            let name = s.attribute("font").and_then(|id| fonts.get(id));
+            let mut style_bits = 0;
+            match name {
+                Some(f) if crate::chemtext::is_symbol(f) => text = text.chars().map(crate::chemtext::from_symbol).collect(),
+                Some(f) => {
+                    let (family, bits) = crate::chemtext::family_and_style(f);
+                    style_bits = bits;
+                    let count = text.chars().filter(|c| !c.is_whitespace()).count();
+                    match families.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&family)) {
+                        Some(x) => x.1 += count,
+                        None => families.push((family, count)),
+                    }
+                }
+                None => {}
+            }
             let size = s
                 .attribute("size")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|v| v * scale);
-            let color = s
-                .attribute("color")
-                .and_then(|v| v.parse::<usize>().ok())
-                .and_then(|id| id.checked_sub(2))
-                .and_then(|i| palette.get(i).copied());
-            let mut face = Face {
-                flags: flags & 7,
-                size,
-                color,
-            };
-            for c in text.chars() {
+            // Colour 0 is black and 1 white before the table's own (R8-T:
+            // "CH3" red and "MgBr" color="0" in one label).
+            let color = s.attribute("color").and_then(|v| v.parse::<usize>().ok()).and_then(|id| match id {
+                0 => Some([0, 0, 0]),
+                1 => Some([255, 255, 255]),
+                _ => palette.get(id - 2).copied(),
+            });
+            let base = (flags & 7) | style_bits;
+            for _ in text.chars() {
                 if faces.len() >= LIMIT {
                     return Err("Caption is too long".into());
                 }
-                face.flags = (flags & 7)
-                    | match flags & SCRIPT {
-                        SCRIPT => formula_script(c),
-                        f => f,
-                    };
-                faces.push(face)
+                // Formula runs (both script bits) are read in context below.
+                faces.push(Face { flags: base | (flags & SCRIPT), size, color });
             }
             label.1 += &text;
         }
+        // The Formula face looks across runs ("DMSO" "-" "H2O").
+        for (f, bit) in faces.iter_mut().zip(crate::chemtext::formula_scripts(&label.1, None)) {
+            if f.flags & SCRIPT == SCRIPT {
+                f.flags = (f.flags & !SCRIPT) | bit
+            }
+        }
+        let mut best: Option<&(String, usize)> = None;
+        for f in &families {
+            if best.is_none_or(|b| f.1 > b.1) {
+                best = Some(f)
+            }
+        }
+        label.2.font = best.map(|b| b.0.clone()).filter(|name| !crate::fonts::is_default(name));
+        label.2.wrap = n
+            .attribute("BondpaperWordWrapWidth")
+            .or(n.attribute("WordWrapWidth"))
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map(|v| v * scale)
+            .filter(|v| (1.0..=100_000.).contains(v));
         label.set_faces(&faces);
+        // ChemDraw's `p` is on the first line's baseline (R8-T).
+        let default = n
+            .document()
+            .root_element()
+            .attribute("CaptionSize")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| (1.0..=512.).contains(v))
+            .unwrap_or(12.)
+            * scale;
+        label.set_baseline_anchor(at, default);
         Ok(label)
     }
 }
@@ -620,15 +748,6 @@ fn justify(spans: Vec<Span>, extra: f32) -> Vec<Span> {
         }
     }
     out
-}
-pub fn formula_script(c: char) -> u8 {
-    if c.is_ascii_digit() {
-        SUB
-    } else if matches!(c, '+' | '-' | '−') {
-        SUP
-    } else {
-        0
-    }
 }
 pub fn palette(root: roxmltree::Node) -> Vec<[u8; 3]> {
     root.children()
@@ -732,11 +851,11 @@ impl Draft {
                 )
                 .clicked()
             {
-                for (face, c) in selected
-                    .iter_mut()
-                    .zip(self.caption.1.chars().skip(range.start))
-                {
-                    face.flags = (face.flags & !SCRIPT) | formula_script(c)
+                // The Formula face reads digits and signs in context (R8-T).
+                let text: String = self.caption.1.chars().skip(range.start).take(range.len()).collect();
+                let before = range.start.checked_sub(1).and_then(|k| self.caption.1.chars().nth(k));
+                for (face, bit) in selected.iter_mut().zip(crate::chemtext::formula_scripts(&text, before)) {
+                    face.flags = (face.flags & !SCRIPT) | bit
                 }
             }
         });
@@ -770,6 +889,7 @@ impl Draft {
         ui.horizontal_wrapped(|ui| {
             crate::textfmt::font_combo(ui, "caption_font", &mut self.caption.2.font);
             crate::textfmt::spacing_ui(ui, &mut self.caption.2.spacing, style.caption);
+            crate::capwrap::wrap_ui(ui, &mut self.caption.2.wrap, 20. * style.caption);
             ui.checkbox(&mut self.caption.2.interpret, "Interpret chemically")
                 .on_hover_text("Read the caption as a chemical formula");
             if let Some(link) = self.caption.2.link.as_mut() {

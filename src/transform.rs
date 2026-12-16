@@ -899,6 +899,7 @@ fn reorder<T: Clone>(v: &mut [T], selected: &mut Vec<usize>, front: bool) -> Vec
 pub fn restack(ed: &mut Editor, front: bool) {
     let mut d = ed.doc.clone();
     let mut s = ed.selection.clone();
+    restack_z(&mut d, &s, front);
     let map = reorder(&mut d.figures, &mut s.figures, front);
     groups::permute(&mut d, groups::Kind::Figure, &map);
     let map = reorder(&mut d.notes, &mut s.notes, front);
@@ -917,6 +918,43 @@ pub fn restack(ed: &mut Editor, front: bool) {
     }
     ed.selection = s;
     ed.change(d)
+}
+
+/// The ChemDraw drawing order kept from a file (R8-V `Z`) follows Bring to
+/// Front and Send to Back: a selected arrow or symbol goes over every
+/// shape (no `Z`, drawn on top) or under all of them, and a selected shape
+/// takes a `Z` past every other object's, so arrows and symbols read from
+/// the file are drawn under or over it accordingly.
+fn restack_z(d: &mut Doc, s: &crate::selection::Selection, front: bool) {
+    let zs = d
+        .figures
+        .iter()
+        .map(|f| f.look.z)
+        .chain(d.arrows.iter().map(|a| a.5.z))
+        .chain(d.symbols.iter().map(|y| y.z))
+        .flatten();
+    let (lo, hi) = zs.fold((i64::MAX, i64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+    if lo > hi {
+        // Nothing has a drawing order: Bondpaper's own stacking applies.
+        return;
+    }
+    let edge = if front { None } else { Some(lo.saturating_sub(1)) };
+    for &i in &s.arrows {
+        if let Some(a) = d.arrows.get_mut(i) {
+            a.5.z = edge
+        }
+    }
+    for &i in &s.symbols {
+        if let Some(y) = d.symbols.get_mut(i) {
+            y.z = edge
+        }
+    }
+    let shape = Some(if front { hi.saturating_add(1) } else { lo.saturating_sub(1) });
+    for &i in &s.figures {
+        if let Some(f) = d.figures.get_mut(i) {
+            f.look.z = shape
+        }
+    }
 }
 
 /// Bond lengths inside the selection, median.

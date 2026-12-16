@@ -167,30 +167,11 @@ const REFERENCE: &[(&str, &str, &str, &str)] = &[
 /// `dictionary_inchi_round_trips` checks every other entry, so a new
 /// failure is still caught.
 const NO_ROUND_TRIP: &[(&str, &str)] = &[
-    ("hydrogen", "InChI has no layer for H2 (crate::inchi reports it)"),
-    ("trimethylsulfoxonium iodide", "the proton layer moves H to the iodide"),
-    // Heteroatom tautomers: the mobile-hydrogen group of the structure
-    // rebuilt from the InChI is not the group of the drawn tautomer.
-    ("guanine", "tautomer group differs after the round trip"),
-    ("hypoxanthine", "tautomer group differs after the round trip"),
-    ("xanthine", "tautomer group differs after the round trip"),
-    ("uric acid", "tautomer group differs after the round trip"),
-    ("allopurinol", "tautomer group differs after the round trip"),
-    ("metformin", "tautomer group differs after the round trip"),
-    ("zeatin", "tautomer group differs after the round trip"),
-    ("kinetin", "tautomer group differs after the round trip"),
-    ("safranin O", "tautomer group differs after the round trip"),
-    ("rhodamine B", "the proton layer picks another acidic site"),
-    ("potassium phthalimide", "the proton layer picks another acidic site"),
-    ("sodium ascorbate", "the proton layer picks another acidic site"),
-    ("MMPP", "the proton layer picks another acidic site"),
-    ("Oxone", "the proton layer picks another acidic site"),
-    ("ceric ammonium nitrate", "the proton layer picks another acidic site"),
-    ("thiamine pyrophosphate", "the proton layer picks another acidic site"),
-    ("heme", "the proton layer picks another acidic site"),
-    ("acetylferrocene", "the proton layer picks another acidic site"),
-    ("1,1'-ferrocenedicarboxylic acid", "the proton layer picks another acidic site"),
-    ("Burgess reagent", "the charge-separated form is rebuilt as the ylide"),
+    // R8-5 fixed hydrogen, the mobile-H purines, the salts and the Burgess
+    // reagent (`inchi_check.rs`). Heme stays: the writer lists the
+    // porphyrin's meso double bonds in /b from the drawn geometry, and the
+    // drawing rebuilt from the InChI lists one more.
+    ("heme", "the /b layer of the rebuilt porphyrin has one more meso bond"),
 ];
 
 fn inchi_of(d: &Doc) -> String {

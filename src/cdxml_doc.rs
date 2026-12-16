@@ -136,9 +136,12 @@ pub fn write(d: &Doc) -> String {
     } else {
         String::new()
     };
+    // Colour table, with the background colour first (R8-F).
+    let mut colors = vec![[255, 255, 255], [0, 0, 0]];
+    let background = crate::fills::root_attr(d, &mut colors);
     let mut s = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}"{}{}>"#,
+<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}"{}{}{background}>"#,
         num(st.bond_length * k),
         num(st.stroke * k),
         num(st.bold * k),
@@ -149,19 +152,21 @@ pub fn write(d: &Doc) -> String {
         crate::objsettings::root_cdxml(d),
         crate::cdxml_attrs::root_attrs(d),
     );
+    if st.bond_length != crate::model::L {
+        let at = s.rfind('>').unwrap_or(s.len());
+        s.insert_str(at, &format!(r#" BondpaperBondLength="{}""#, num(st.bond_length)))
+    }
     // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial.
-    s += &crate::fonts::cdxml_table(d.notes.iter().map(|n| n.2.font.as_deref()));
+    s += &crate::fonts::cdxml_table(d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)));
     let (lo, hi) = d.bounds();
     let insert = s.len();
-    let mut colors = vec![[255, 255, 255], [0, 0, 0]];
     let size = (hi - lo) * k + V::splat(90.);
     // Page coordinates start at the drawing's corner, except for a drawing
     // that reaches across most of the ±1e6 range: read back from 0 it would
     // pass the limit, so it is written centred on the origin instead. The
-    // reader scales by L / BondLength, so a drawing with bonds shorter than
-    // L grows by that factor when it is read back.
-    let grow = (crate::model::L / st.bond_length).max(1.);
-    let origin = if (hi - lo).max_elem() * grow + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
+    // reader keeps Bondpaper's bond length (`model_bond`), so the drawing
+    // reads back at its own size.
+    let origin = if (hi - lo).max_elem() + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
     let at = |p: V| (p - origin) * k + V::splat(45.);
     let pos = |p: V| {
         let v = at(p);
@@ -198,13 +203,16 @@ pub fn write(d: &Doc) -> String {
         for &j in &group {
             seen[j] = true;
             fragment_of[j] = frag;
-            if let Some(xml) = labels.node(j, &pos, &mut next) {
-                x += &crate::cdxml_attrs::decorate_label_node(d, j, xml, &pos, &stereo, k);
+            // Label text kept from ChemDraw (R8-T).
+            let written = crate::labeltext::t_xml(d, j, &pos, &crate::cdxml_attrs::label_t_attrs(&d.atoms[j]), &mut colors);
+            if let Some(xml) = labels.node(j, &pos, &mut next, written.as_deref()) {
+                let xml = crate::cdxml_attrs::decorate_label_node(d, j, xml, &pos, &stereo, k);
+                x += &crate::highlight_xml::insert(xml, &crate::highlight_xml::atom_attr(d, j, &mut colors));
                 continue;
             }
-            let inner = crate::cdxml_attrs::node_children(d, j, &pos, &stereo, k);
+            let inner = written.unwrap_or_default() + &crate::cdxml_attrs::node_children(d, j, &pos, &stereo, k);
             x += &format!(
-                r#"<n id="{}" p="{}"{} {}{}{}{}{}"#,
+                r#"<n id="{}" p="{}"{} {}{}{}{}{}{}"#,
                 j + 2,
                 pos(d.atoms[j].p),
                 crate::perspective::cdxml_xyz(d, j, &pos(d.atoms[j].p), k),
@@ -213,6 +221,7 @@ pub fn write(d: &Doc) -> String {
                 color_attribute(d.atoms[j].color, &mut colors),
                 crate::objsettings::atom_cdxml(d, j),
                 crate::cdxml_attrs::node_attrs(d, j),
+                crate::highlight_xml::atom_attr(d, j, &mut colors),
                 if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</n>") }
             )
         }
@@ -220,7 +229,7 @@ pub fn write(d: &Doc) -> String {
             if group.contains(&a) {
                 let inner = crate::cdxml_attrs::bond_children(bi, &pos, &stereo);
                 x += &format!(
-                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}{}{}{}"#,
+                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}{}{}{}{}"#,
                     crate::exchange::z_order(d, bi),
                     a + 2,
                     b + 2,
@@ -228,6 +237,7 @@ pub fn write(d: &Doc) -> String {
                     color_attribute(d.meta(bi).color, &mut colors),
                     crate::objsettings::bond_cdxml(d, bi),
                     crate::cdxml_attrs::bond_attrs(d, bi),
+                    crate::highlight_xml::bond_attr(d, bi, &mut colors),
                     if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</b>") }
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);
@@ -313,7 +323,9 @@ pub fn write(d: &Doc) -> String {
         items.push((crate::stoich::to_cdxml(d, g, &mut next, &at, k), vec![]));
     }
     for (i, note) in d.notes.iter().enumerate() {
-        items.push((note.xml(&pos(note.0), next, d.style, &mut colors), vec![(Kind::Note, i)]));
+        // ChemDraw places a caption by its first baseline (R8-T).
+        let anchor = note.baseline_anchor(d.style.caption);
+        items.push((note.xml(&pos(anchor), next, d.style, &mut colors), vec![(Kind::Note, i)]));
         note_ids.push(next);
         next += 1;
     }
@@ -321,12 +333,19 @@ pub fn write(d: &Doc) -> String {
         crate::arrows::Target::Atom(i) => Some(i + 2),
         crate::arrows::Target::Bond(a, b) => bond_ids.get(&(a.min(b), a.max(b))).copied(),
     };
+    // Arrows ChemDraw draws under a shape take that shape's Z (R8-V).
+    let mut under = vec![];
     for (i, arrow) in d.arrows.iter().enumerate() {
+        // Shaft spacings in hundredths of the line width written here.
+        let arrow = &crate::fills::for_line_width(arrow, arrow.5.line_width.unwrap_or(st.stroke));
         let mut props = arrow.attributes(&pos) + &color_attribute(arrow.5.color, &mut colors) + &crate::cdxml_attrs::arrow_attrs(arrow, k);
         for (name, slot) in [("BondpaperTail", arrow.6.from), ("BondpaperHead", arrow.6.to)] {
             if let Some(id) = slot.and_then(|a| target_id(a.target)) {
                 props += &format!(r#" {name}="{id}""#)
             }
+        }
+        if let Some(j) = crate::visual_fix::arrow_figure(d, i) {
+            under.push((items.len(), j))
         }
         items.push((
             format!(
@@ -352,6 +371,11 @@ pub fn write(d: &Doc) -> String {
             }
         };
         items.push((xml, vec![(Kind::Figure, i)]));
+    }
+    for (item, j) in under {
+        if figure_ids[j] != 0 {
+            crate::visual_fix::with_z(&mut items[item].0, figure_ids[j])
+        }
     }
     for p in &d.plates {
         items.push((plate_xml(p, &mut next, k, &at, &mut colors), vec![]));
@@ -468,15 +492,27 @@ fn pair(n: roxmltree::Node, k: &str) -> Option<V> {
     (v.len() >= 2).then(|| vec2(v[0], v[1]))
 }
 
+/// Model length of one bond of the document: `L`, or for a drawing
+/// Bondpaper wrote with another bond length, that length
+/// (`BondpaperBondLength`, R8-4). Reading in these units keeps every
+/// position and size of Bondpaper's own drawing as it was: scaling such a
+/// drawing to `L` moved a far-off table past the ±1e6 coordinate limit and
+/// widened its columns.
+pub fn model_bond(root: roxmltree::Node) -> f32 {
+    attr_f32(root, "BondpaperBondLength").filter(|b| (10.0..=200.).contains(b)).unwrap_or(L)
+}
+
 /// Drawing settings from the CDXML document attributes (ChemDraw defaults
-/// for missing ones). Bonds of `BondLength` points become `L` units.
+/// for missing ones). Bonds of `BondLength` points become `L` units
+/// ([`model_bond`] units in a Bondpaper file).
 pub fn style_from(root: roxmltree::Node) -> DrawingStyle {
     let get = |k: &str, default: f32| attr_f32(root, k).filter(|v| *v > 0.).unwrap_or(default);
     let bond = get("BondLength", 30.).clamp(2.4, 192.);
-    let s = bond / L;
+    let unit = model_bond(root);
+    let s = bond / unit;
     DrawingStyle {
         scale: s,
-        bond_length: L,
+        bond_length: unit,
         stroke: (get("LineWidth", 1.) / s).clamp(0.5, 4.),
         bold: (get("BoldWidth", 4.) / s).clamp(1., 16.),
         hash: attr_f32(root, "HashSpacing")
@@ -599,6 +635,14 @@ pub fn finish(
     let mut rings: Option<Vec<Vec<usize>>> = None;
     for n in deferred {
         if n.attribute("GraphicType") == Some("Symbol") {
+            // Daggers are figures (R8-O).
+            if n.attribute("SymbolType").and_then(crate::figure_native::dagger_kind).is_some() {
+                if let Ok(Some(f)) = crate::figure_xml::from_xml(n, scale, colors) {
+                    d.figures.push(f);
+                    objects.push((n.id(), Kind::Figure, d.figures.len() - 1))
+                }
+                continue;
+            }
             let Some(kind) = symbol_kind(n) else { continue };
             let bb: Vec<f32> = n
                 .attribute("BoundingBox")
@@ -627,6 +671,7 @@ pub fn finish(
                 kind,
                 offset: c - d.atoms[atom].p,
                 n: n.attribute("BondpaperRank").and_then(|v| v.parse().ok()).unwrap_or(0),
+                z: crate::visual_fix::z_attr(n),
             });
             continue;
         }
@@ -656,6 +701,9 @@ pub fn finish(
             }
         }
     }
+    // Figures in ChemDraw's drawing order, so a page-size background shape
+    // stays behind the rest (R8-F).
+    crate::fills::sort_by_z(root, d, objects);
     // Electron-pushing arrow links.
     let target = |id: &str| -> Option<crate::arrows::Target> {
         if let Some(&(a, b)) = bonds.get(id) {

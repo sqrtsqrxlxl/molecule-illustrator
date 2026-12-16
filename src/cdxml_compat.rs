@@ -176,6 +176,14 @@ fn graphic_kind(n: roxmltree::Node, arrows: &[Ends]) -> Graphic {
         return Graphic::Drop;
     }
     let ty = n.attribute("GraphicType").unwrap_or("");
+    // An arc that is not superseded is a figure of its own (R8-O), unless
+    // its twin arrow is in the file (CDX may lose SupersededBy).
+    if ty == "Arc" {
+        let start = n.attribute("BoundingBox").and_then(floats).filter(|v| v.len() == 4).map(|bb| (bb[0], bb[1]));
+        let twin = matches!(n.attribute("ArrowType"), Some(k) if k != "NoHead")
+            && start.is_some_and(|s| arrows.iter().any(|&(h, _)| (h.0 - s.0).abs() < 0.6 && (h.1 - s.1).abs() < 0.6));
+        return if twin { Graphic::Drop } else { Graphic::Keep };
+    }
     if let Some(kind) = n.attribute("ArrowType") {
         if ty != "Line" {
             return Graphic::Skip("legacy curved arrow".into());
@@ -514,7 +522,7 @@ impl Embedded {
     /// Pixel size of the picture when its JPEG or PNG data decodes.
     pub fn decode_size(&self) -> Option<(u32, u32)> {
         let data = self.attrs.iter().find(|a| a.0 == "PNG" || a.0 == "JPEG")?;
-        let bytes = base64(&data.1)?;
+        let bytes = crate::pictures::bytes(&data.1)?;
         let r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
         r.into_dimensions().ok()
     }
@@ -1053,13 +1061,15 @@ pub fn colored_areas_xml(
         Some(x) => x.1.push(id),
         None => by_color.push((rgb, vec![id])),
     };
+    // Highlights read from ChemDraw's per-object highlightColor are written
+    // back as that attribute (`crate::highlight_xml`).
     for &i in group {
-        if let Some(rgb) = d.atoms[i].highlight {
+        if let (Some(rgb), false) = (d.atoms[i].highlight, d.atoms[i].highlight_own) {
             add(rgb, i + 2)
         }
     }
     for (k, &Bond(a, b, _)) in d.bonds.iter().enumerate() {
-        if let (Some(rgb), true) = (d.meta(k).highlight, group.contains(&a)) {
+        if let (Some(rgb), true, false) = (d.meta(k).highlight, group.contains(&a), d.meta(k).highlight_own) {
             if let Some(id) = bond_id(a, b) {
                 add(rgb, id)
             }
@@ -1207,6 +1217,12 @@ pub fn arrow_line(n: roxmltree::Node, tail: V, head: V, scale: f32, colors: &[[u
         pen.rgb = *c
     }
     pen.dashed = n.attribute("LineType").is_some_and(|t| t.contains("Dash"));
+    // A bold line is drawn at the bold width (R8-V).
+    if n.attribute("LineType").is_some_and(|t| t.contains("Bold")) {
+        let root = n.document().root_element();
+        let bold = ["BoldWidth"].iter().find_map(|k| n.attribute(*k).or_else(|| root.attribute(*k))).and_then(|v| v.trim().parse::<f32>().ok());
+        pen.width = (bold.filter(|w| w.is_finite() && *w > 0.).unwrap_or(2.) * scale).clamp(0.25, 16.)
+    }
     if (head - tail).length() < 0.01 {
         return None;
     }

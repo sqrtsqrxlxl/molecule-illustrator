@@ -85,12 +85,13 @@ fn named_samples_open_with_their_attributes() {
         }
     }
     if let Some(d) = sample("Alcohol Metabolism") {
-        // Its 32 reaction arrows have 1.5× heads (HeadSize 1500).
+        // Its 31 reaction arrows have 1.5× heads (HeadSize 1500); the
+        // headless NAD+ arc is a curve, as ChemDraw draws it (R8-V).
         let heads = |d: &Doc| d.arrows.iter().filter_map(|a| a.5.exact).filter(|g| g.size == 1500).collect::<Vec<_>>();
-        assert_eq!(heads(&d).len(), 32);
+        assert_eq!(heads(&d).len(), 31);
         assert_eq!(heads(&via_cdxml(&d)), heads(&d));
         assert_eq!(heads(&via_cdx(&d)), heads(&d));
-        assert_eq!(d.cdxml().matches(r#"HeadSize="1500""#).count(), 32);
+        assert_eq!(d.cdxml().matches(r#"HeadSize="1500""#).count(), 31);
     }
 }
 

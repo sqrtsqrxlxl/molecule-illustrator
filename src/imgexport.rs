@@ -80,7 +80,9 @@ impl Default for ImageOptions {
     fn default() -> Self {
         Self {
             dpi: 300,
-            transparent: true,
+            // An opaque white (or background-coloured) page unless the
+            // user asks for transparency (R8-F).
+            transparent: false,
         }
     }
 }
@@ -400,7 +402,13 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
                     width: pen.width,
                     dashed: pen.dashed,
                 }),
-                fill: pen.filled.then(|| pen.fill_rgb()),
+                // EPS and WMF have no transparency: a translucent fill (a
+                // shadow tint, a see-through shape) is mixed with the paper,
+                // as the EMF writer does.
+                fill: pen.filled.then(|| {
+                    let paper = d.doc_settings.background.unwrap_or([255, 255, 255]);
+                    crate::figures::blend(paper, pen.fill_rgb(), f32::from(pen.opacity.min(100)) / 100.)
+                }),
             }),
             Mark::Line(a, b) => out.push(Prim::Poly {
                 pts: vec![a, b],

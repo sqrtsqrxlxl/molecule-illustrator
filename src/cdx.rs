@@ -267,6 +267,11 @@ const ORBITAL: Names = &[
     ("ovalShaded", 0x101),
     ("lobeShaded", 0x102),
     ("pShaded", 0x103),
+    ("hybridPlusShaded", 0x104),
+    ("hybridMinusShaded", 0x105),
+    ("dz2PlusShaded", 0x106),
+    ("dz2MinusShaded", 0x107),
+    ("dxyShaded", 0x108),
     ("sFilled", 0x200),
     ("ovalFilled", 0x201),
     ("lobeFilled", 0x202),
@@ -402,6 +407,9 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("B", 0x0604, Id),
     ("E", 0x0605, Id),
     ("Justification", 0x0701, Enum8(JUSTIFY)),
+    // Caption wrap width in points (R8-T); a fractional width also goes in
+    // a private property so that Bondpaper reads it back exactly.
+    ("WordWrapWidth", 0x0703, I16),
     ("InterpretChemically", 0x0708, Bool),
     ("ChainAngle", 0x0803, Angle),
     ("BondSpacing", 0x0804, Tenths),
@@ -440,6 +448,9 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("ArrowheadType", 0x0a2f, Enum16(HEAD_TYPE)),
     ("ArrowheadCenterSize", 0x0a30, I16),
     ("ArrowheadWidth", 0x0a31, I16),
+    // Shadowed rectangles (R8-F; between the arrowhead width and the shaft
+    // spacing in ChemDraw's numbering).
+    ("ShadowSize", 0x0a32, I16),
     ("ArrowShaftSpacing", 0x0a33, I16),
     ("EquilibriumRatio", 0x0a34, I16),
     ("ArrowheadHead", 0x0a35, Enum16(HEADS)),
@@ -775,6 +786,16 @@ fn prop(out: &mut Vec<u8>, tag: u16, value: &[u8]) {
     }
     out.extend(value)
 }
+/// Private name of an exact fractional wrap width (R8-T); the caption
+/// reader prefers it to the rounded `WordWrapWidth`.
+const WRAP_EXACT: &str = "BondpaperWordWrapWidth";
+
+/// A fractional `WordWrapWidth`, rounded for the native INT16 property.
+fn wrap_width(key: &str, value: &str) -> Option<i16> {
+    let w = value.trim().parse::<f64>().ok().filter(|w| w.is_finite())?.round();
+    (key == "WordWrapWidth" && (1. ..=32767.).contains(&w)).then_some(w as i16)
+}
+
 fn private(out: &mut Vec<u8>, name: &str, value: &str) {
     prop(out, PRIVATE_ATTR, &[name.as_bytes(), &[0], value.as_bytes()].concat())
 }
@@ -932,7 +953,13 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         match PROPS.iter().find(|p| p.0 == key) {
             Some(&(_, t, ty)) => match encode(ty, a.value(), utf8) {
                 Some(v) => prop(out, t, &v),
-                None => private(out, key, a.value()),
+                None => match wrap_width(key, a.value()) {
+                    Some(w) => {
+                        prop(out, t, &w.to_le_bytes());
+                        private(out, WRAP_EXACT, a.value())
+                    }
+                    None => private(out, key, a.value()),
+                },
             },
             None => private(out, key, a.value()),
         }

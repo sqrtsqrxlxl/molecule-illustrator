@@ -105,12 +105,15 @@ impl Doc {
         items.extend(self.plates.iter().flat_map(|p| p.marks()));
         items.extend(crate::annotate::marks(self));
         items.extend(self.gels.iter().flat_map(|g| g.marks()));
-        items.extend(self.figures.iter().flat_map(|f| f.marks()));
+        // Shapes, with the arrows and symbols ChemDraw draws among them (R8-V).
+        let layers = crate::visual_fix::Layers::new(self);
+        items.extend(layers.figure_marks(self));
         let vals = self.valences();
         let style = self.style;
         let degrees = crate::cdxml_attrs::carbon_degrees(self);
         let visible = |i: usize| {
-            !crate::attach::hidden(self, i) && (self.atoms[i].show_c.unwrap_or_else(|| style.show_c || crate::cdxml_attrs::carbon_shown(self, i, &degrees))
+            !crate::attach::hidden(self, i) && (crate::labeltext::current(self, i).is_some()
+                || self.atoms[i].show_c.unwrap_or_else(|| style.show_c || crate::cdxml_attrs::carbon_shown(self, i, &degrees))
                 || self.atoms[i].isotope != 0
                 || !self.atoms[i].radical.absent() && !crate::symbols::radical_shown(self, i)
                 || self.atoms[i].lone_pairs > 0
@@ -119,7 +122,7 @@ impl Doc {
                 || self.atoms[i].e != "C"
                 || crate::query::relabeled(&self.atoms[i])
                 || self.atoms[i].q != 0 && !crate::symbols::charge_shown(self, i)
-                || vals[i] == 0 && !self.bonds.iter().any(|b| b.0 == i || b.1 == i))
+                || vals[i] == 0 && self.atoms[i].show_c != Some(false) && !self.bonds.iter().any(|b| b.0 == i || b.1 == i))
         };
         // Bond kinds, double-bond placement and crossing gaps: crate::bonds.
         // Object Settings: each bond in its own style (R4-3).
@@ -138,6 +141,11 @@ impl Doc {
         }
         for (i, a) in self.atoms.iter().enumerate() {
             if !visible(i) {
+                continue;
+            }
+            // The label text as ChemDraw wrote it (R8-T).
+            if let Some(marks) = crate::labeltext::marks(self, i) {
+                items.extend(marks);
                 continue;
             }
             if (crate::labels::custom(&a.e) || crate::textfmt::plain(a)) && !crate::query::relabeled(a) {
@@ -163,8 +171,10 @@ impl Doc {
             };
             let c = crate::perspective::fade_label(depth, a.z, c);
             let first = items.len();
-            items.push(Text(a.p, crate::query::label(a), 18., c));
-            if a.isotope != 0 {
+            // Deuterium and tritium show as D and T (R8-T).
+            let dt = crate::labeltext::isotope_symbol(a).filter(|_| !crate::query::relabeled(a));
+            items.push(Text(a.p, dt.map_or_else(|| crate::query::label(a), String::from), 18., c));
+            if a.isotope != 0 && dt.is_none() {
                 items.push(Text(
                     a.p + vec2(
                         -12. - if a.e.len() > 1 { 5. } else { 0. }
@@ -301,23 +311,18 @@ impl Doc {
         items.extend(crate::query::marks(self));
         // Kept ChemDraw object tags such as residue IDs (R7-1).
         items.extend(crate::cdxml_attrs::marks(self));
-        for arrow in &self.arrows {
-            // Colour and per-arrow line width (R7-1).
-            match (arrow.5.color, arrow.5.line_width) {
-                (None, None) => items.extend(arrow.marks()),
-                (rgb, w) => items.extend(
-                    arrow
-                        .marks()
-                        .into_iter()
-                        .map(|m| crate::colors::tint(m, rgb.unwrap_or(style.ink), w.unwrap_or(style.stroke))),
-                ),
-            }
+        // Tinted block arrow interiors under their outlines (R8-F).
+        items.extend(crate::fills::block_fills_of(self, &|i| !layers.arrow_drawn(i)));
+        for i in (0..self.arrows.len()).filter(|&i| !layers.arrow_drawn(i)) {
+            items.extend(crate::visual_fix::arrow_marks(self, i));
         }
-        items.extend(crate::colors::symbol_marks(self));
+        items.extend(layers.symbols_on_top(self));
         for note in &self.notes {
             items.extend(note.layout(style).1.into_iter().map(CaptionSpan))
         }
         items.extend(crate::stoich::marks(self));
+        // Shaded fills as flat bands, the same in every renderer (R8-F).
+        crate::fills::expand(&mut items);
         items
     }
     pub fn raster(

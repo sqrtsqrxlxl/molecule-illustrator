@@ -4,7 +4,9 @@
 //! compound number centred below it, in reading order (rows top to bottom,
 //! left to right). A compound drawn more than once (the product of one step
 //! redrawn as the reactant of the next, water formed in two steps) keeps a
-//! single number. Reagents over and under the arrows are not numbered.
+//! single number. Reagents drawn over and under the arrows are numbered
+//! only when the document's Number Conditions setting is on (ChemDraw's
+//! `RxnAutonumberConditions`, R8-4).
 //!
 //! The numbers are linked captions (`crate::linked`, property `Compound`):
 //! they move with their molecule and disappear with it. The style (Arabic,
@@ -250,8 +252,13 @@ impl Doc {
         let groups = self.groups();
         let scheme = scheme_steps(self, &groups, atoms, arrows);
         let mut members: BTreeSet<usize> = BTreeSet::new();
+        let roles: &[Role] = if self.display.rxn_conditions {
+            &[Role::Reactant, Role::Product, Role::Above, Role::Below]
+        } else {
+            &[Role::Reactant, Role::Product]
+        };
         for s in &scheme {
-            for role in [Role::Reactant, Role::Product] {
+            for &role in roles {
                 members.extend(s.molecules(role))
             }
         }
@@ -396,9 +403,12 @@ impl Editor {
             ui.add(eframe::egui::DragValue::new(&mut s.start).range(1..=9999));
             ui.weak(s.text(0));
         });
-        if s != self.doc.style.rxn_numbers {
+        let mut conditions = self.doc.display.rxn_conditions;
+        ui.checkbox(&mut conditions, "Number conditions (reagents over and under arrows)");
+        if s != self.doc.style.rxn_numbers || conditions != self.doc.display.rxn_conditions {
             let mut d = self.doc.clone();
             d.style.rxn_numbers = s;
+            d.display.rxn_conditions = conditions;
             self.cmds.action = Some("Reaction Numbering".into());
             self.change(d)
         }

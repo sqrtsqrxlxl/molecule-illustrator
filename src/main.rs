@@ -2,12 +2,16 @@
 mod amounts;
 mod analysis;
 mod aromatic;
+mod arrow_spacing;
 mod arrows;
 mod atoms;
 mod attach;
 mod bonds;
 mod cage;
 mod captions;
+mod capwrap;
+mod chemtext;
+mod labeltext;
 mod charmap;
 mod chains;
 mod colors;
@@ -24,6 +28,12 @@ mod cml;
 mod exchange;
 mod exchange_labels;
 mod figure_xml;
+mod figure_native;
+mod newman;
+mod orbitals;
+mod pictures;
+mod visual_fix;
+mod fills;
 mod print;
 mod pagedef;
 mod pagesize;
@@ -45,9 +55,11 @@ mod files;
 mod fonts;
 mod gestures;
 mod groups;
+mod highlight_xml;
 mod hotkeys;
 mod hdisplay;
 mod isotopes;
+mod label_attach;
 mod labels;
 mod linked;
 mod iupac;
@@ -132,6 +144,7 @@ mod nickname_whole;
 mod bioshapes;
 mod plasmid;
 mod residue_keys;
+mod residue_labels;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
@@ -634,3 +647,15 @@ mod tests_r7_2;
 mod tests_r7_3;
 #[cfg(test)]
 mod tests_r7_review;
+#[cfg(test)]
+mod tests_visual;
+#[cfg(test)]
+mod tests_r8_f;
+#[cfg(test)]
+mod tests_r8_t;
+#[cfg(test)]
+mod tests_r8_m;
+#[cfg(test)]
+mod tests_r8_o;
+#[cfg(test)]
+mod tests_r8_v;

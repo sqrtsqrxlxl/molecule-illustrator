@@ -543,7 +543,7 @@ pub fn bond_marks(d: &Doc, per: Vec<Vec<Mark>>, visible: &dyn Fn(usize) -> bool)
             out.extend(marks.into_iter().map(|m| tint(m, rgb, stroke)));
             continue;
         }
-        let end = |i: usize| d.atoms[i].color.filter(|_| !visible(i));
+        let end = |i: usize| d.atoms[i].color.filter(|_| !visible(i) && !d.display.plain_bonds);
         let (ca, cb) = (end(b.0), end(b.1));
         if ca.is_none() && cb.is_none() {
             out.extend(marks)
@@ -913,6 +913,7 @@ mod tests {
             kind: crate::symbols::SymKind::CirclePlus,
             offset: vec2(10., -10.),
             n: 0,
+            z: None,
         });
         let plain = symbol_marks(&d).len();
         assert!(plain > 0);

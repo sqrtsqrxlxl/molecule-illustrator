@@ -1370,6 +1370,10 @@ pub fn label_marks_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)])
 /// Distance from atom `i` along unit direction `d` at which a bond should stop.
 /// Takes the bonds at the atom (`nb`, see `layout_nb`).
 pub fn clip_nb(doc: &Doc, i: usize, d: V, nb: &[(usize, usize)]) -> f32 {
+    // A label kept as ChemDraw wrote it clips by its characters (R8-T).
+    if let Some(t) = crate::labeltext::clip(doc, i, d) {
+        return t;
+    }
     let a = &doc.atoms[i];
     // Document Settings ▸ Margin Width widens (or narrows) the clearance
     // along the bond (WP-G).
@@ -1397,6 +1401,40 @@ pub fn clip_nb(doc: &Doc, i: usize, d: V, nb: &[(usize, usize)]) -> f32 {
     };
     let t = (hx / d.x.abs().max(1e-4)).min(hy / d.y.abs().max(1e-4));
     (t * s + extra).max(0.)
+}
+
+/// Centre (offset from the atom) and half size of character `k` of the
+/// drawn label of atom `i`, counted in reading order as ChemDraw's
+/// `BeginAttach`/`EndAttach` count it (R8-4). None for a one-character or
+/// rotated label, or an index past the end.
+pub fn char_box(doc: &Doc, i: usize, k: usize, nb: &[(usize, usize)]) -> Option<(V, V)> {
+    let a = doc.atoms.get(i)?;
+    if !custom(&a.e) && !crate::textfmt::plain(a) || crate::query::relabeled(a) || !crate::gestures::is_upright(&a.label_angle) {
+        return None;
+    }
+    let s = doc.style.label / 18.;
+    let l = layout_nb(doc, i, false, nb);
+    let mut glyphs = l.glyphs;
+    // Reading order: line by line, left to right.
+    glyphs.sort_by(|p, q| (p.0.y / 10.).round().total_cmp(&(q.0.y / 10.).round()).then(p.0.x.total_cmp(&q.0.x)));
+    let count: usize = glyphs.iter().map(|g| g.1.chars().count()).sum();
+    if count < 2 {
+        return None;
+    }
+    let mut seen = 0;
+    for (c, text, size, _) in glyphs {
+        let n = text.chars().count();
+        if k < seen + n {
+            let mut x = c.x - piece_width(&text, size) / 2.;
+            for ch in text.chars().take(k - seen) {
+                x += char_width(ch) * size
+            }
+            let w = text.chars().nth(k - seen).map_or(0.6, char_width) * size;
+            return Some((V::new(x + w / 2., c.y) * s, V::new(w / 2. + 2., 10.) * s));
+        }
+        seen += n
+    }
+    None
 }
 
 /// Direction for a new bond drawn from a multi-token label: horizontal from the

@@ -38,6 +38,11 @@ pub struct Atom {
     /// Highlight colour: a halo disc drawn behind the atom (WP-C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<[u8; 3]>,
+    /// The highlight is ChemDraw's own per-atom `highlightColor` (R8-4,
+    /// `crate::highlight_xml`), written back as that attribute instead of
+    /// a coloured area.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub highlight_own: bool,
     /// Label font, style, alignment, Interpret Chemically and Atom ID (WP-B).
     #[serde(default, skip_serializing_if = "crate::textfmt::AtomText::is_default")]
     pub label_fmt: crate::textfmt::AtomText,
@@ -73,6 +78,10 @@ pub struct Atom {
     /// from the viewer; 0 for a flat drawing.
     #[serde(default, skip_serializing_if = "crate::perspective::flat")]
     pub z: f32,
+    /// Label text as ChemDraw wrote it, drawn while the atom still matches
+    /// it (R8-T, `crate::labeltext`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Box<crate::labeltext::Written>>,
 }
 pub fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -130,6 +139,19 @@ pub struct BondMeta {
     /// the bond attaches to (R7-1, `crate::cdxml_attrs`).
     #[serde(default, skip_serializing_if = "crate::cdxml_attrs::no_attach")]
     pub attach: [Option<u8>; 2],
+    /// The highlight is ChemDraw's per-bond `highlightColor` (R8-4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub highlight_own: bool,
+    /// An aromatic bond (kind 12) that ChemDraw draws with its first line
+    /// only, as this kind: order 1.5 outside any ring with no second-line
+    /// display in the file (R8-V, `crate::visual_fix`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_line: Option<u8>,
+    /// ChemDraw `Connectivity="Bridged"`: a disulfide bridge between two
+    /// residues of one sequence row, drawn as a bracket over the row at
+    /// the bond's hash spacing (R8-V, `crate::visual_fix`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
 }
 pub const MAX_BOND_KIND: u8 = 18;
 /// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
@@ -244,6 +266,7 @@ impl Doc {
             warn_off: false,
             color: None,
             highlight: None,
+            highlight_own: false,
             label_fmt: Default::default(),
             rxn: Default::default(),
             label_angle: 0.,
@@ -254,6 +277,7 @@ impl Doc {
             link: None,
             query_shown: None,
             z: 0.,
+            written: None,
         });
         self.atoms.len() - 1
     }
@@ -300,6 +324,7 @@ impl Doc {
             crate::colors::forget_atom(self, i);
             crate::cdxml_compat::atom_removed(self, i);
             crate::cdxml_attrs::atom_removed(self, i);
+            crate::residue_labels::atom_removed(self, i);
             crate::spectrum::atom_removed(self, i);
             crate::symbols::atom_removed(self, i);
             crate::attach::atom_removed(self, i);

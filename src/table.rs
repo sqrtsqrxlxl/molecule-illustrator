@@ -884,7 +884,7 @@ pub fn cdxml(
         for r in 0..t.nrows() {
             for c in 0..t.ncols() {
                 let cap = t.placed(r, c, d.style);
-                let q = at(cap.0);
+                let q = at(cap.baseline_anchor(d.style.caption));
                 let xml = cap.xml(&format!("{} {}", num(q.x), num(q.y)), *next, d.style, colors);
                 *next += 1;
                 s += &xml.replacen("<t ", &format!(r#"<t BondpaperCell="{r} {c}" "#), 1);

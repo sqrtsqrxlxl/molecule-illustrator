@@ -83,7 +83,7 @@ impl Fill {
         match (r.filled, r.shade) {
             (false, _) => Fill::None,
             (true, Shade::Flat) => Fill::Filled,
-            (true, Shade::Shaded) => Fill::Shaded,
+            (true, Shade::Shaded | Shade::Linear) => Fill::Shaded,
             (true, Shade::Faded) => Fill::Faded,
         }
     }
@@ -226,7 +226,7 @@ pub fn sync_region(m_total: Option<u32>, r: &mut Region, k: f32) {
     set(&mut r.extra, "ArrowShaftSpacing", Some(num((r.shaft / w * 100.).round())));
     set(&mut r.extra, "HeadSize", Some(num((r.head_len / w * 100.).round())));
     set(&mut r.extra, "ArrowheadWidth", Some(num((r.head_width / w * 100.).round())));
-    set(&mut r.extra, "RegionOffset", Some(num(r.offset * k)));
+    set(&mut r.extra, "RegionOffset", Some(num((r.offset * k / crate::plasmid::OFFSET_UNIT).round())));
     let lw = r.width * k;
     let keep = (lw - 1.).abs() > 0.01 || get(&r.extra, "LineWidth").is_some();
     set(&mut r.extra, "LineWidth", keep.then(|| num(lw)));

@@ -286,6 +286,10 @@ pub fn bond_marks(d: &Doc, g: &Graph, i: usize, visible: &dyn Fn(usize) -> bool)
     use Mark::*;
     let style = d.style;
     let Bond(i0, j0, k) = d.bonds[i];
+    let k = crate::visual_fix::drawn_kind(d, i, k);
+    if let Some(marks) = crate::visual_fix::bridge_marks(d, g, i, visible) {
+        return marks;
+    }
     let (mut a, mut b) = (d.atoms[i0].p, d.atoms[j0].p);
     // Bonds to multicenter / variable attachment nodes (crate::attach).
     if let Some(p) = crate::attach::bond_end(d, i0, b) {
@@ -294,13 +298,31 @@ pub fn bond_marks(d: &Doc, g: &Graph, i: usize, visible: &dyn Fn(usize) -> bool)
     if let Some(p) = crate::attach::bond_end(d, j0, a) {
         b = p
     }
+    // A bond attached to one character of a label (ChemDraw BeginAttach /
+    // EndAttach, R8-4) leaves from that character.
+    let attach = crate::label_attach::ends(d, i, (i0, j0), &g.adj, visible);
+    if let Some((p, _)) = attach[0] {
+        a = p
+    }
+    if let Some((p, _)) = attach[1] {
+        b = p
+    }
     let dir = (b - a).normalized();
     let n = dir.rot90();
-    if visible(i0) {
+    if let Some((_, half)) = attach[0] {
+        a += dir * crate::label_attach::clip(half, dir, d.style.label)
+    } else if visible(i0) {
         a += dir * crate::labels::clip_nb(d, i0, dir, &g.adj[i0])
+    } else if let Some(r) = crate::newman::clip(d, i0, dir) {
+        // The back atom of a Newman projection (R8-O).
+        a += dir * r
     }
-    if visible(j0) {
+    if let Some((_, half)) = attach[1] {
+        b -= dir * crate::label_attach::clip(half, -dir, d.style.label)
+    } else if visible(j0) {
         b -= dir * crate::labels::clip_nb(d, j0, -dir, &g.adj[j0])
+    } else if let Some(r) = crate::newman::clip(d, j0, -dir) {
+        b -= dir * r
     }
     let mut items = vec![];
     let parallel = |items: &mut Vec<Mark>, count: usize| {

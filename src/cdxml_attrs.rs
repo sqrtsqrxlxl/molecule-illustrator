@@ -72,6 +72,15 @@ pub struct DocDisplay {
     /// Object tags kept with their atom (ChemDraw residue IDs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<KeptTag>,
+    /// Aligned labels inside contracted residue nicknames (R8-4,
+    /// `crate::residue_labels`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inner_labels: Vec<crate::residue_labels::InnerLabel>,
+    /// Uncoloured bonds keep the foreground colour next to a coloured
+    /// unlabeled atom, as ChemDraw draws them (documents from ChemDraw;
+    /// R8-V, `crate::visual_fix`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_bonds: bool,
 }
 fn is_auto(a: &LabelAlign) -> bool {
     *a == LabelAlign::Auto
@@ -384,10 +393,13 @@ fn f32_attr(n: roxmltree::Node, k: &str) -> Option<f32> {
     n.attribute(k)?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 /// Points per drawing unit of the document `n` belongs to.
+pub fn points_per_unit(n: roxmltree::Node) -> f32 {
+    doc_scale(n)
+}
 fn doc_scale(n: roxmltree::Node) -> f32 {
     let root = n.document().root_element();
     let bond = f32_attr(root, "BondLength").filter(|b| *b > 0.).unwrap_or(30.);
-    bond / L
+    bond / crate::cdxml_doc::model_bond(root)
 }
 /// Exact arrowhead geometry of a ChemDraw `<arrow>`: present when the
 /// file gives the centre size or width, or a head size other than
@@ -524,7 +536,7 @@ pub fn root_attrs(d: &Doc) -> String {
         st.start,
         yes(x.rxn_conditions),
         escape(x.rxn_format.as_deref().unwrap_or("#"))
-    )
+    ) + crate::visual_fix::root_attr(d)
 }
 /// The single print margin Bondpaper keeps for ChemDraw's four.
 fn margin_of(m: &[f32; 4]) -> f32 {
@@ -553,7 +565,11 @@ pub fn node_children(d: &Doc, j: usize, pos: &dyn Fn(V) -> String, stereo: &Ster
     let a = &d.atoms[j];
     let mut s = String::new();
     let labeled = crate::labels::is_label(d, j);
-    if !labeled && (a.label_fmt.align != LabelAlign::Auto || !upright(&a.label_angle)) {
+    // A kept ChemDraw label text is written by the caller (R8-T); a lone
+    // shown carbon writes its "CH4" so that ChemDraw shows it too.
+    let kept = crate::labeltext::current(d, j).is_some();
+    let lone_c = crate::labeltext::lone_carbon_shown(d, j);
+    if !kept && !labeled && (a.label_fmt.align != LabelAlign::Auto || !upright(&a.label_angle) || lone_c) {
         s += &format!(
             r#"<t p="{}"{}><s font="3" size="{}" face="96">{}</s></t>"#,
             pos(a.p),
@@ -960,11 +976,14 @@ pub fn read(
     }
     // Atoms: shown stereo, label alignment and rotation, kept tags, maps.
     let mut mapped_by_file = false;
+    let palette = crate::captions::palette(root);
     for n in root.descendants().filter(|n| n.has_tag_name("n")) {
         let Some(&i) = n.attribute("id").and_then(|id| map.get(id)) else { continue };
         if i >= d.atoms.len() || expanded(n, map) {
             continue;
         }
+        // An unlabeled atom without bonds is invisible in ChemDraw (R8-T).
+        crate::labeltext::read_unlabeled(n, d, i);
         let tag = |name: &str| {
             n.children()
                 .find(|c| c.has_tag_name("objecttag") && c.attribute("Name") == Some(name))
@@ -984,6 +1003,8 @@ pub fn read(
                 d.atoms[i].label_angle = deg
             }
         }
+        // Label text as ChemDraw wrote it (R8-T), after the rotation above.
+        crate::labeltext::read(n, d, i, scale, &palette);
         if let Some(m) = n.attribute("BondpaperMap").and_then(|v| v.trim().parse::<u16>().ok()) {
             d.atoms[i].map = m;
             mapped_by_file = true
@@ -1155,6 +1176,14 @@ pub fn counts(d: &Doc) -> Vec<(usize, &'static str)> {
             usize::from(d.display.terminal_c || d.display.nonterminal_c || d.display.hide_h),
             "label display settings",
         ),
+        // R8-T: wrap widths and label texts kept from ChemDraw.
+        (d.notes.iter().filter(|c| c.2.wrap.is_some()).count(), "caption wrap widths"),
+        ((0..d.atoms.len()).filter(|&i| crate::labeltext::current(d, i).is_some()).count(), "label texts"),
+        // R8-4.
+        (d.display.inner_labels.len(), "residue label alignments"),
+        (d.arrows.iter().filter(|a| a.5.spacing.is_some()).count(), "arrow shaft spacings"),
+        (crate::highlight_xml::count(d), "atom and bond highlight colours"),
+        (usize::from(d.display.rxn_conditions), "numbered reaction conditions"),
     ]
 }
 

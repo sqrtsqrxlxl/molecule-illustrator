@@ -587,7 +587,7 @@ impl Default for Settings {
             unit: Unit::Cm,
             print_background: false,
             image_dpi: 300,
-            png_transparent: true,
+            png_transparent: false,
         }
     }
 }

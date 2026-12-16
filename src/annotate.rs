@@ -1141,7 +1141,7 @@ pub fn cdxml_patch(
                     );
                     *next += 1;
                     if let Some(c) = data_caption(d, di) {
-                        tags += &c.xml(&pos(c.0), *next, d.style, colors);
+                        tags += &c.xml(&pos(c.baseline_anchor(d.style.caption)), *next, d.style, colors);
                         *next += 1;
                     }
                     tags += "</objecttag>";

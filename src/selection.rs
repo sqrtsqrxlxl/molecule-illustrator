@@ -376,6 +376,11 @@ impl Editor {
                 }
             }
         }
+        // Wrap handle of a lone caption (R8-T): drawn on top, so it wins
+        // over a plate, gel or data caption underneath.
+        if let Some(r) = crate::capwrap::drag(self, p, q) {
+            return r;
+        }
         if let Some(r) = crate::tlc::plate_drag(self, p, q) {
             return r;
         }
