@@ -302,6 +302,11 @@ pub fn gesture(ed: &Editor, p: V, q: V) -> (Doc, Selection) {
             rotate(&mut d, &ids, c, &trackball(q - p, ed.frame.mods.shift))
         }
     }
+    // A turn of a very wide selection would carry atoms out of the
+    // coordinate range documents keep (|x|, |y|, |z| < 1e6): no turn.
+    if d.atoms.iter().any(|a| !(a.p.is_finite() && a.p.abs().max_elem() < 1e6 && a.z.is_finite() && a.z.abs() < 1e6)) {
+        return (ed.doc.clone(), ed.selection.clone());
+    }
     (d, ed.selection.clone())
 }
 

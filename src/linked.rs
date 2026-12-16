@@ -26,6 +26,9 @@ pub enum Prop {
     /// Compound number from Autonumber Reaction (`crate::autonumber`); its
     /// text is never recomputed.
     Compound,
+    /// A ChemDraw linked property Bondpaper cannot compute (residue and
+    /// fragment labels, R7-1): it follows its molecule and keeps its text.
+    Kept,
 }
 impl Prop {
     pub const ALL: [Self; 7] = [
@@ -47,6 +50,7 @@ impl Prop {
             Self::Elemental => "Elemental Analysis",
             Self::All => "All",
             Self::Compound => "Compound Number",
+            Self::Kept => "Linked Label",
         }
     }
 }
@@ -134,7 +138,7 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
                     .join("; ")
             }
             Prop::Elemental => "n/a".into(),
-            Prop::All | Prop::Compound => unreachable!(),
+            Prop::All | Prop::Compound | Prop::Kept => unreachable!(),
         };
         // Document Settings ▸ Property Labels (R4-3).
         format!("{}: {value}", crate::docsettings::property_label(d, p))
@@ -146,7 +150,7 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         // A compound number has no derived text; it keeps its own.
-        Prop::Compound => String::new(),
+        Prop::Compound | Prop::Kept => String::new(),
         p => line(p),
     }
 }
@@ -256,12 +260,13 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
         l.anchor = now;
         l.at = note.0;
         let ids = new.component(now);
-        if l.auto && l.prop != Prop::Compound {
+        if l.auto && !matches!(l.prop, Prop::Compound | Prop::Kept) {
             let t = text(l.prop, new, &ids, l.decimals);
             if t != new.notes[k].1 {
                 let mut c = caption_in(new, new.notes[k].0, t, new.notes[k].2.align);
                 c.2.font = new.notes[k].2.font.clone();
                 c.2.spacing = new.notes[k].2.spacing;
+                c.2.angle = new.notes[k].2.angle;
                 new.notes[k] = c
             }
         }

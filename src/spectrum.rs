@@ -164,6 +164,19 @@ pub struct Spectrum {
     /// Decimals of automatic peak labels.
     pub decimals: u8,
     pub peaks: Vec<Peak>,
+    /// Integrated regions (R7-6, `crate::spectrum_ext`).
+    #[serde(default)]
+    pub integrals: Vec<crate::spectrum_ext::Integral>,
+    /// Displayed value per unit of area; `None` makes the smallest
+    /// integral 1.
+    #[serde(default)]
+    pub integral_scale: Option<f64>,
+    /// Other traces drawn on the same axes (R7-6).
+    #[serde(default)]
+    pub overlays: Vec<crate::spectrum_ext::Overlay>,
+    /// The last Mass Spec Analysis (R7-6, `crate::ms_analysis`).
+    #[serde(default)]
+    pub ms: crate::ms_analysis::MsResult,
 }
 impl Default for Spectrum {
     fn default() -> Self {
@@ -188,6 +201,10 @@ impl Default for Spectrum {
             threshold: 0.05,
             decimals: 2,
             peaks: vec![],
+            integrals: vec![],
+            integral_scale: None,
+            overlays: vec![],
+            ms: Default::default(),
         }
     }
 }
@@ -284,9 +301,17 @@ impl Spectrum {
                 s.sticks = true
             }
         }
-        s.inverted = matches!(s.y_type.as_str(), "Transmittance" | "PercentTransmittance");
+        s.finish(j.nucleus.contains("13"));
+        s
+    }
+    /// Reading direction, label decimals, axes, view and peaks of freshly
+    /// imported data (JCAMP-DX, SPC).
+    pub fn finish(&mut self, carbon13: bool) {
+        let s = self;
+        let class = s.class;
+        s.inverted = s.inverted || matches!(s.y_type.as_str(), "Transmittance" | "PercentTransmittance");
         s.decimals = match class {
-            Class::Nmr if j.nucleus.contains("13") => 1,
+            Class::Nmr if carbon13 => 1,
             Class::Nmr => 2,
             Class::Infrared | Class::Raman | Class::UVVis => 0,
             Class::MassSpectrum => {
@@ -301,7 +326,6 @@ impl Spectrum {
         s.show_y_axis = matches!(class, Class::MassSpectrum | Class::UVVis | Class::Chromatogram);
         s.full_view();
         s.find_peaks();
-        s
     }
     pub fn count(&self) -> usize {
         if self.points.is_empty() {
@@ -358,6 +382,7 @@ impl Spectrum {
             && [&self.title, &self.x_label, &self.y_label, &self.x_type, &self.y_type]
                 .iter()
                 .all(|t| t.chars().count() <= 200)
+            && crate::spectrum_ext::valid(self)
     }
     /// Data value nearest to `x`.
     pub fn value_at(&self, x: f64) -> f64 {
@@ -526,10 +551,10 @@ pub struct Layout {
     pub right: f32,
     pub top: f32,
     pub bottom: f32,
-    x0: f64,
-    x1: f64,
-    y0: f64,
-    y1: f64,
+    pub(crate) x0: f64,
+    pub(crate) x1: f64,
+    pub(crate) y0: f64,
+    pub(crate) y1: f64,
     /// Peak tips and label centres (local), for visible peaks: (index, tip, label).
     pub peaks: Vec<(usize, V, V, f32)>,
     label_row: f32,
@@ -549,6 +574,10 @@ impl Layout {
     pub fn v(&self, y: f64) -> f32 {
         let t = ((y - self.y0) / (self.y1 - self.y0)) as f32;
         (self.bottom - t * (self.bottom - self.top)).clamp(self.top, self.bottom)
+    }
+    /// Data x at local `u` (the inverse of [`Layout::u`]).
+    pub fn x_at(&self, u: f32) -> f64 {
+        self.x0 + f64::from((u - self.left) / (self.right - self.left).max(1e-3)) * (self.x1 - self.x0)
     }
 }
 fn text_width(s: &str, size: f32) -> f32 {
@@ -591,6 +620,7 @@ pub fn layout(f: &Figure, s: &Spectrum) -> Layout {
         None => {
             let (mut a, b) = s
                 .xy()
+                .chain(crate::spectrum_ext::fit_points(s))
                 .filter(|p| p.0 >= lo && p.0 <= hi && p.1.is_finite())
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.1), b.max(p.1)));
             if s.sticks {
@@ -659,11 +689,15 @@ pub fn layout(f: &Figure, s: &Spectrum) -> Layout {
 /// Points of the trace within view, thinned to about two per drawing unit
 /// (the extremes of each column are kept, so no peak is lost).
 fn trace(s: &Spectrum, l: &Layout) -> Vec<Vec<V>> {
+    trace_points(s.xy(), s.sticks, s.inverted, l)
+}
+/// [`trace`] of any (x, y) data drawn on the layout `l`.
+pub(crate) fn trace_points(xy: impl Iterator<Item = (f64, f64)>, sticks: bool, inverted: bool, l: &Layout) -> Vec<Vec<V>> {
     let (lo, hi) = (l.x0.min(l.x1), l.x0.max(l.x1));
-    let pts: Vec<(f64, f64)> = s.xy().filter(|p| p.0 >= lo && p.0 <= hi).collect();
+    let pts: Vec<(f64, f64)> = xy.filter(|p| p.0 >= lo && p.0 <= hi).collect();
     let mut runs = vec![];
-    if s.sticks {
-        let base = l.v(if s.inverted { l.y1.min(0f64.max(l.y0)) } else { 0f64.clamp(l.y0, l.y1) });
+    if sticks {
+        let base = l.v(if inverted { l.y1.min(0f64.max(l.y0)) } else { 0f64.clamp(l.y0, l.y1) });
         for (x, y) in pts {
             if y.is_finite() {
                 let u = l.u(x);
@@ -741,6 +775,8 @@ pub fn marks(f: &Figure, s: &Spectrum) -> Vec<Mark> {
     for run in trace(s, &l) {
         out.push(Mark::Path(run.into_iter().map(|p| l.world(p)).collect(), trace_pen))
     }
+    // Overlaid traces, integrals and the legend (R7-6).
+    crate::spectrum_ext::marks(f, s, &l, &mut out);
     if s.show_title && !s.title.is_empty() {
         out.push(Mark::Text(w(l.w * 0.5, 6. + TITLE * 0.5), s.title.clone(), TITLE, ink))
     }
@@ -998,6 +1034,7 @@ pub fn to_cdxml(s: &Spectrum, id: usize, lo: V, hi: V, color: usize, width: f32)
             .collect();
         x += &format!(r#" BondpaperPeaks="{}""#, escape(&serde_json::to_string(&ids).unwrap_or_default()))
     }
+    x += &crate::spectrum_ext::cdxml_attrs(s);
     let data: Vec<String> = ys.iter().map(|&y| if y.is_finite() { num(y) } else { "0".into() }).collect();
     x + ">" + &data.join(" ") + "</spectrum>"
 }
@@ -1087,6 +1124,7 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Option<
         None => {}
     }
     s.peaks.truncate(MAX_PEAKS);
+    crate::spectrum_ext::read_attrs(n, &mut s);
     let mut pen = Pen { width: 1.2, rgb: INK, ..Default::default() };
     if let Some(w) = f("LineWidth") {
         pen.width = ((w as f32) * scale).clamp(0.25, 16.)
@@ -1404,6 +1442,8 @@ pub fn options_ui(e: &mut Editor, ui: &mut Ui) {
                 });
             });
     }
+    // Integrals, overlays and Mass Spec Analysis (R7-6).
+    let request = crate::spectrum_ext::bar(ui, s);
     let snapshot = s.clone();
     if d != e.doc && d.figures[i].valid() {
         e.cmds.action = Some("Spectrum".into());
@@ -1412,6 +1452,7 @@ pub fn options_ui(e: &mut Editor, ui: &mut Ui) {
     if export {
         export_dialog(e, &snapshot)
     }
+    crate::spectrum_ext::run_request(e, i, request);
 }
 /// A unit frame for layouts that only need the y range.
 fn d_fig_stub() -> Figure {

@@ -2,8 +2,8 @@ use crate::{editor::Editor, model::Doc};
 use eframe::egui::*;
 use std::path::PathBuf;
 pub struct Workspace {
-    tabs: Vec<Editor>,
-    current: usize,
+    pub(crate) tabs: Vec<Editor>,
+    pub(crate) current: usize,
     clip: Doc,
 }
 impl Workspace {
@@ -14,7 +14,7 @@ impl Workspace {
             clip: Doc::default(),
         }
     }
-    fn blank(&self) -> bool {
+    pub(crate) fn blank(&self) -> bool {
         let e = &self.tabs[self.current];
         e.source.is_none()
             && e.path.is_none()
@@ -28,7 +28,7 @@ impl Workspace {
             && e.redo.is_empty()
             && e.error.is_none()
     }
-    fn activate(&mut self, id: usize) {
+    pub(crate) fn activate(&mut self, id: usize) {
         self.tabs[self.current].start = None;
         self.tabs[self.current].hotspot = None;
         self.current = id;
@@ -36,7 +36,7 @@ impl Workspace {
             self.tabs[id].library.reload();
         }
     }
-    fn insert(&mut self, doc: Editor) {
+    pub(crate) fn insert(&mut self, doc: Editor) {
         self.tabs.push(doc);
         self.activate(self.tabs.len() - 1)
     }
@@ -88,7 +88,9 @@ impl Workspace {
             }
         }
     }
-    fn close_tab(&mut self) {
+    pub(crate) fn close_tab(&mut self) {
+        // R7-5: closing an embedded drawing returns it to its container.
+        self.ole_tab_closing();
         crate::prefs::forget(&mut self.tabs[self.current]);
         self.tabs.remove(self.current);
         if self.tabs.is_empty() {
@@ -150,6 +152,7 @@ impl Editor {
 }
 impl eframe::App for Workspace {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.ole_frame(ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && (self.tabs[self.current].caption.is_some() || self.next_dirty(0))
         {
@@ -226,6 +229,7 @@ impl eframe::App for Workspace {
             editor.request("Close", ctx)
         }
         editor.draw_ui(ctx);
+        crate::ole_ui::title(editor, ctx);
         self.clip = std::mem::take(&mut editor.clip);
         // Expand Generic Structure opens its result in a new document (R4-5).
         let spawn = editor.query_search.expand_spawn.take();
@@ -247,6 +251,7 @@ impl eframe::App for Workspace {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.ole_exit();
         // A normal exit leaves no recovery files behind.
         for t in &mut self.tabs {
             crate::prefs::forget(t)

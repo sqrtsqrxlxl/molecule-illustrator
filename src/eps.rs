@@ -97,13 +97,28 @@ pub fn write(d: &Doc, colored: bool) -> Vec<u8> {
             Prim::Dot { c, r, rgb: col } => {
                 let _ = writeln!(s, "newpath {:.3} {:.3} {:.3} 0 360 arc closepath {} fill", c.x, y(c.y), r, rgb(*col));
             }
-            Prim::Text { p, text, size, rgb: col, bold, italic, font, left, .. } => {
+            Prim::Text { p, text, size, rgb: col, bold, italic, font, left, width, angle } => {
                 if text.is_empty() {
                     continue;
                 }
                 let name = ps_font(font.as_deref(), *bold, *italic);
                 let lit = ps_string(text);
                 let base = y(p.y + size * 0.35);
+                if *angle != 0. {
+                    // A rotated caption (R7-1): turn about the text centre.
+                    let cx = if *left { p.x + width * 0.5 } else { p.x };
+                    let _ = writeln!(
+                        s,
+                        "gsave {:.3} {:.3} translate {:.3} rotate {:.3} /{name} bpfont {} {lit} stringwidth pop 2 div neg {:.3} moveto {lit} show grestore",
+                        cx,
+                        y(p.y),
+                        -angle.to_degrees(),
+                        size,
+                        rgb(*col),
+                        -size * 0.35
+                    );
+                    continue;
+                }
                 let shift = if *left { String::new() } else { format!("{lit} stringwidth pop 2 div neg 0 rmoveto ") };
                 let _ = writeln!(
                     s,

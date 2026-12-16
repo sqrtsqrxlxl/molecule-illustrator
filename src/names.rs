@@ -1,89 +1,171 @@
 //! Name-to-structure lookup for common compounds, and simple topological properties.
 use crate::model::*;
-const NAMES: &[(&str, &str)] = &[
-    ("methane", "C"), ("ethane", "CC"), ("propane", "CCC"), ("butane", "CCCC"),
-    ("pentane", "CCCCC"), ("hexane", "CCCCCC"), ("heptane", "CCCCCCC"), ("octane", "CCCCCCCC"),
-    ("isobutane", "CC(C)C"), ("isopentane", "CCC(C)C"), ("neopentane", "CC(C)(C)C"),
-    ("ethene", "C=C"), ("ethylene", "C=C"), ("propene", "CC=C"), ("propylene", "CC=C"),
-    ("1,3-butadiene", "C=CC=C"), ("ethyne", "C#C"), ("acetylene", "C#C"), ("propyne", "CC#C"),
-    ("cyclopropane", "C1CC1"), ("cyclobutane", "C1CCC1"), ("cyclopentane", "C1CCCC1"),
-    ("cyclohexane", "C1CCCCC1"), ("cycloheptane", "C1CCCCCC1"), ("cyclohexene", "C1=CCCCC1"),
-    ("benzene", "c1ccccc1"), ("toluene", "Cc1ccccc1"), ("phenol", "Oc1ccccc1"),
-    ("aniline", "Nc1ccccc1"), ("styrene", "C=Cc1ccccc1"), ("xylene", "Cc1ccccc1C"),
-    ("o-xylene", "Cc1ccccc1C"), ("m-xylene", "Cc1cccc(C)c1"), ("p-xylene", "Cc1ccc(C)cc1"),
-    ("naphthalene", "c1ccc2ccccc2c1"), ("anthracene", "c1ccc2cc3ccccc3cc2c1"),
-    ("phenanthrene", "c1ccc2c(c1)ccc1ccccc12"), ("biphenyl", "c1ccc(cc1)-c1ccccc1"),
-    ("benzaldehyde", "O=Cc1ccccc1"), ("benzoic acid", "OC(=O)c1ccccc1"),
-    ("acetophenone", "CC(=O)c1ccccc1"), ("benzonitrile", "N#Cc1ccccc1"),
-    ("nitrobenzene", "[O-][N+](=O)c1ccccc1"), ("chlorobenzene", "Clc1ccccc1"),
-    ("bromobenzene", "Brc1ccccc1"), ("fluorobenzene", "Fc1ccccc1"), ("anisole", "COc1ccccc1"),
-    ("benzyl alcohol", "OCc1ccccc1"), ("catechol", "Oc1ccccc1O"), ("hydroquinone", "Oc1ccc(O)cc1"),
-    ("resorcinol", "Oc1cccc(O)c1"), ("salicylic acid", "OC(=O)c1ccccc1O"),
-    ("methanol", "CO"), ("ethanol", "CCO"), ("propanol", "CCCO"), ("1-propanol", "CCCO"),
-    ("isopropanol", "CC(C)O"), ("2-propanol", "CC(C)O"), ("butanol", "CCCCO"),
-    ("1-butanol", "CCCCO"), ("tert-butanol", "CC(C)(C)O"), ("ethylene glycol", "OCCO"),
-    ("glycerol", "OCC(O)CO"), ("diethyl ether", "CCOCC"), ("dimethyl ether", "COC"),
-    ("tetrahydrofuran", "C1CCOC1"), ("thf", "C1CCOC1"), ("1,4-dioxane", "C1COCCO1"),
-    ("dioxane", "C1COCCO1"), ("furan", "c1ccoc1"), ("thiophene", "c1ccsc1"),
-    ("pyrrole", "c1cc[nH]c1"), ("pyridine", "c1ccncc1"), ("pyrimidine", "c1cncnc1"),
-    ("imidazole", "c1c[nH]cn1"), ("indole", "c1ccc2[nH]ccc2c1"), ("quinoline", "c1ccc2ncccc2c1"),
-    ("piperidine", "C1CCNCC1"), ("pyrrolidine", "C1CCNC1"), ("morpholine", "C1COCCN1"),
-    ("piperazine", "C1CNCCN1"), ("formaldehyde", "C=O"), ("acetaldehyde", "CC=O"),
-    ("acetone", "CC(C)=O"), ("butanone", "CCC(C)=O"), ("cyclohexanone", "O=C1CCCCC1"),
-    ("formic acid", "OC=O"), ("acetic acid", "CC(O)=O"), ("propionic acid", "CCC(O)=O"),
-    ("butyric acid", "CCCC(O)=O"), ("oxalic acid", "OC(=O)C(O)=O"), ("malonic acid", "OC(=O)CC(O)=O"),
-    ("succinic acid", "OC(=O)CCC(O)=O"), ("citric acid", "OC(=O)CC(O)(CC(O)=O)C(O)=O"),
-    ("lactic acid", "CC(O)C(O)=O"), ("pyruvic acid", "CC(=O)C(O)=O"),
-    ("acrylic acid", "C=CC(O)=O"), ("methyl acetate", "COC(C)=O"), ("ethyl acetate", "CCOC(C)=O"),
-    ("acetic anhydride", "CC(=O)OC(C)=O"), ("acetyl chloride", "CC(Cl)=O"),
-    ("acetamide", "CC(N)=O"), ("formamide", "NC=O"), ("dmf", "CN(C)C=O"),
-    ("dimethylformamide", "CN(C)C=O"), ("urea", "NC(N)=O"), ("acetonitrile", "CC#N"),
-    ("dmso", "CS(C)=O"), ("dimethyl sulfoxide", "CS(C)=O"), ("methylamine", "CN"),
-    ("dimethylamine", "CNC"), ("trimethylamine", "CN(C)C"), ("ethylamine", "CCN"),
-    ("triethylamine", "CCN(CC)CC"), ("ammonia", "N"), ("water", "O"), ("hydrazine", "NN"),
-    ("chloromethane", "CCl"), ("dichloromethane", "ClCCl"), ("chloroform", "ClC(Cl)Cl"),
-    ("carbon tetrachloride", "ClC(Cl)(Cl)Cl"), ("bromoethane", "CCBr"), ("iodomethane", "CI"),
-    ("methyl iodide", "CI"), ("trifluoroacetic acid", "OC(=O)C(F)(F)F"), ("tfa", "OC(=O)C(F)(F)F"),
-    ("glycine", "NCC(O)=O"), ("alanine", "CC(N)C(O)=O"), ("valine", "CC(C)C(N)C(O)=O"), ("leucine", "CC(C)CC(N)C(O)=O"), ("serine", "NC(CO)C(O)=O"),
-    ("cysteine", "NC(CS)C(O)=O"), ("phenylalanine", "NC(Cc1ccccc1)C(O)=O"),
-    ("tyrosine", "NC(Cc1ccc(O)cc1)C(O)=O"), ("tryptophan", "NC(Cc1c[nH]c2ccccc12)C(O)=O"),
-    ("glucose", "OCC1OC(O)C(O)C(O)C1O"), ("fructose", "OCC1(O)OCC(O)C(O)C1O"), ("sucrose", "OCC1OC(OC2(CO)OC(CO)C(O)C2O)C(O)C(O)C1O"),
-    ("aspirin", "CC(=O)Oc1ccccc1C(O)=O"), ("acetylsalicylic acid", "CC(=O)Oc1ccccc1C(O)=O"),
-    ("paracetamol", "CC(=O)Nc1ccc(O)cc1"), ("acetaminophen", "CC(=O)Nc1ccc(O)cc1"),
-    ("ibuprofen", "CC(C)Cc1ccc(cc1)C(C)C(O)=O"), ("naproxen", "COc1ccc2cc(ccc2c1)C(C)C(O)=O"),
-    ("caffeine", "CN1C=NC2=C1C(=O)N(C)C(=O)N2C"), ("nicotine", "CN1CCCC1c1cccnc1"),
-    ("theobromine", "CN1C=NC2=C1C(=O)NC(=O)N2C"), ("adenine", "Nc1ncnc2[nH]cnc12"),
-    ("guanine", "NC1=NC2=C(N=CN2)C(=O)N1"), ("cytosine", "NC1=NC(=O)NC=C1"),
-    ("thymine", "CC1=CNC(=O)NC1=O"), ("uracil", "O=C1C=CNC(=O)N1"),
-    ("penicillin g", "CC1(C)SC2C(NC(=O)Cc3ccccc3)C(=O)N2C1C(O)=O"),
-    ("morphine", "CN1CCC23C4C1CC5=C2C(=C(C=C5)O)OC3C(C=C4)O"),
-    ("cholesterol", "CC(C)CCCC(C)C1CCC2C1(CCC3C2CC=C4C3(CCC(C4)O)C)C"),
-    ("dopamine", "NCCc1ccc(O)c(O)c1"), ("serotonin", "NCCc1c[nH]c2ccc(O)cc12"),
-    ("adrenaline", "CNCC(O)c1ccc(O)c(O)c1"), ("epinephrine", "CNCC(O)c1ccc(O)c(O)c1"),
-    ("menthol", "CC(C)C1CCC(C)CC1O"), ("camphor", "CC1(C)C2CCC1(C)C(=O)C2"),
-    ("vanillin", "COc1cc(C=O)ccc1O"), ("limonene", "CC1=CCC(CC1)C(C)=C"),
-    ("ethyl benzoate", "CCOC(=O)c1ccccc1"), ("benzophenone", "O=C(c1ccccc1)c1ccccc1"),
-    ("hexamethyldisilazane", "C[Si](C)(C)N[Si](C)(C)C"), ("tms", "C[Si](C)(C)C"),
-    ("sodium chloride", "[Na+].[Cl-]"), ("hydrochloric acid", "Cl"), ("sulfuric acid", "OS(O)(=O)=O"),
-    ("nitric acid", "O[N+]([O-])=O"), ("hydrogen peroxide", "OO"), ("carbon dioxide", "O=C=O"),
-    ("sodium hydroxide", "[Na+].[OH-]"), ("potassium hydroxide", "[K+].[OH-]"),
-];
+/// The built-in Name to Structure dictionary (R7-2): one row per
+/// structure with its names, SMILES (with stereochemistry), CAS Registry
+/// Number and category. Written from chemical knowledge; see the file
+/// header for the format.
+const DICT_TSV: &str = include_str!("names_dict.tsv");
+
+/// One structure of the built-in dictionary.
+pub struct Entry {
+    /// Names and abbreviations, the preferred name first.
+    pub names: Vec<&'static str>,
+    pub smiles: &'static str,
+    /// CAS Registry Number, when known.
+    pub cas: Option<&'static str>,
+    pub category: &'static str,
+}
+
+struct Dict {
+    entries: Vec<Entry>,
+    /// Normalized name → entry.
+    by_name: std::collections::HashMap<String, usize>,
+    /// Normalized name without apostrophes or primes → entry, for names
+    /// typed without them ("Hunigs base"); only keys that stay unique.
+    loose: std::collections::HashMap<String, Option<usize>>,
+    by_cas: std::collections::HashMap<&'static str, usize>,
+}
+
+fn dict() -> &'static Dict {
+    static D: std::sync::OnceLock<Dict> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
+        let mut d = Dict {
+            entries: vec![],
+            by_name: Default::default(),
+            loose: Default::default(),
+            by_cas: Default::default(),
+        };
+        let mut category = "";
+        for line in DICT_TSV.lines() {
+            if let Some(c) = line.strip_prefix("## ") {
+                category = c.trim();
+                continue;
+            }
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let (Some(names), Some(smiles)) = (cols.next(), cols.next()) else { continue };
+            let cas = cols.next().map(str::trim).filter(|c| !c.is_empty());
+            let k = d.entries.len();
+            let names: Vec<&str> = names.split('|').map(str::trim).filter(|n| !n.is_empty()).collect();
+            for n in &names {
+                d.by_name.entry(normalize(n)).or_insert(k);
+                d.loose
+                    .entry(loosen(&normalize(n)))
+                    .and_modify(|v| {
+                        if *v != Some(k) {
+                            *v = None
+                        }
+                    })
+                    .or_insert(Some(k));
+            }
+            if let Some(c) = cas {
+                d.by_cas.entry(c).or_insert(k);
+            }
+            d.entries.push(Entry { names, smiles: smiles.trim(), cas, category });
+        }
+        d
+    })
+}
+
+/// The key names are matched by: lower case, Greek letters spelled out
+/// (α → alpha), accents dropped, subscript digits as digits, the centred
+/// dot as ".", and spaces, hyphens and dashes removed.
+pub fn normalize(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.trim().chars() {
+        let greek = match ch {
+            'α' | 'Α' => "alpha",
+            'β' | 'Β' | 'ß' => "beta",
+            'γ' | 'Γ' => "gamma",
+            'δ' | 'Δ' => "delta",
+            'ε' | 'Ε' => "epsilon",
+            'ζ' => "zeta",
+            'η' => "eta",
+            'θ' => "theta",
+            'κ' => "kappa",
+            'λ' => "lambda",
+            'μ' | 'µ' => "mu",
+            'π' => "pi",
+            'σ' => "sigma",
+            'τ' => "tau",
+            'φ' => "phi",
+            'χ' => "chi",
+            'ψ' => "psi",
+            'ω' | 'Ω' => "omega",
+            _ => "",
+        };
+        if !greek.is_empty() {
+            out.push_str(greek);
+            continue;
+        }
+        let c = match ch {
+            ' ' | '\t' | '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' | '_' | '\u{a0}' => continue,
+            '·' | '•' | '∙' | '⋅' => '.',
+            '’' | '‘' | '′' | '`' | '´' => '\'',
+            '″' => {
+                out.push_str("''");
+                continue;
+            }
+            'á' | 'à' | 'â' | 'ä' | 'å' | 'Ä' | 'Å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'Ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            '₀'..='₉' => char::from(b'0' + (ch as u32 - '₀' as u32) as u8),
+            '⁺' => '+',
+            '⁻' => '-',
+            _ => ch,
+        };
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+fn loosen(key: &str) -> String {
+    key.replace('\'', "")
+}
+
+/// The dictionary entry for a name, an abbreviation or a CAS RN.
+pub fn entry(text: &str) -> Option<&'static Entry> {
+    let d = dict();
+    let t = text.trim();
+    if crate::cas::looks_like(t) {
+        return d.by_cas.get(t).map(|&k| &d.entries[k]);
+    }
+    let key = normalize(t);
+    if key.is_empty() {
+        return None;
+    }
+    d.by_name
+        .get(&key)
+        .or_else(|| d.loose.get(&loosen(&key)).and_then(Option::as_ref))
+        .map(|&k| &d.entries[k])
+}
+
+/// Every dictionary entry, in file order.
+pub fn entries() -> &'static [Entry] {
+    &dict().entries
+}
+
+/// Every (name, SMILES) pair of the dictionary.
 #[cfg(test)]
 pub fn all() -> &'static [(&'static str, &'static str)] {
-    NAMES
+    static ALL: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| entries().iter().flat_map(|e| e.names.iter().map(move |n| (*n, e.smiles))).collect())
 }
-/// Returns a SMILES string for a known common name, ignoring case and spacing.
+/// Returns a SMILES string for a known name, abbreviation or CAS RN
+/// (ignoring case, spacing, hyphens and Greek-letter spelling), else for a
+/// supported systematic name.
 pub fn lookup(name: &str) -> Option<&'static str> {
     if let Some(s) = user_lookup(name) {
         return Some(intern(s));
     }
     let key = name.trim().to_lowercase();
-    let norm = |s: &str| s.replace(['-', ' '], "");
-    NAMES
-        .iter()
-        .find(|(n, _)| *n == key)
-        .or_else(|| NAMES.iter().find(|(n, _)| norm(n) == norm(&key)))
-        .map(|(_, s)| *s)
+    entry(name)
+        .map(|e| e.smiles)
         .or_else(|| crate::iupac::parse(name).map(intern))
         .or_else(|| salt_of_common(&key).map(intern))
 }
@@ -101,7 +183,7 @@ fn salt_of_common(key: &str) -> Option<String> {
         "trihydrate" => "O.O.O",
         _ => return None,
     };
-    let base = user_lookup(head).or_else(|| NAMES.iter().find(|(n, _)| *n == head).map(|(_, s)| s.to_string()))?;
+    let base = user_lookup(head).or_else(|| entry(head).map(|e| e.smiles.to_string()))?;
     Some(format!("{base}.{extra}"))
 }
 /// Keeps SMILES generated from systematic names alive for the `&'static str` API.
@@ -120,17 +202,46 @@ fn intern(s: String) -> &'static str {
     pool.insert(p);
     p
 }
-/// Closest names starting with or containing the query.
+/// Dictionary completions for a partly typed name or CAS RN: names that
+/// start with the text first, then names containing it, shorter first.
 pub fn suggestions(q: &str) -> Vec<&'static str> {
-    let q = q.trim().to_lowercase();
-    if q.is_empty() {
+    let key = normalize(q);
+    if key.is_empty() {
         return vec![];
     }
-    let mut v: Vec<_> = NAMES.iter().map(|n| n.0).filter(|n| n.contains(&q)).collect();
-    v.sort_by_key(|n| (!n.starts_with(&q), n.len()));
-    v.dedup();
-    v.truncate(8);
-    v
+    let d = dict();
+    let digits = q.trim().bytes().all(|c| c.is_ascii_digit() || c == b'-');
+    let mut v: Vec<(u8, usize, &'static str)> = vec![];
+    for e in &d.entries {
+        if digits {
+            if let Some(c) = e.cas.filter(|c| c.starts_with(q.trim())) {
+                v.push((0, c.len(), c));
+            }
+            continue;
+        }
+        for n in &e.names {
+            let k = normalize(n);
+            let rank = if k.starts_with(&key) {
+                0
+            } else if k.contains(&key) {
+                1
+            } else {
+                continue;
+            };
+            v.push((rank, n.chars().count(), n));
+        }
+    }
+    v.sort();
+    let mut out: Vec<&'static str> = vec![];
+    for (_, _, n) in v {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            out.push(n)
+        }
+        if out.len() == 8 {
+            break;
+        }
+    }
+    out
 }
 pub struct Props {
     pub heavy: usize,
@@ -300,32 +411,33 @@ fn isomorphic(a: &Graph, b: &Graph) -> bool {
     let mut budget = 200_000;
     go(0, &order, a, b, &mut map, &mut used, &mut budget)
 }
-fn library() -> &'static Vec<(&'static str, Graph)> {
-    static LIB: std::sync::OnceLock<Vec<(&'static str, Graph)>> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
-        let mut seen: Vec<&str> = vec![];
-        NAMES
+/// Structure graphs of the dictionary entries in the "common" category
+/// (`common` = true) or of all the others, with each entry's preferred name.
+fn library(common: bool) -> &'static Vec<(&'static str, Graph)> {
+    type Lib = std::sync::OnceLock<Vec<(&'static str, Graph)>>;
+    static COMMON: Lib = Lib::new();
+    static REST: Lib = Lib::new();
+    (if common { &COMMON } else { &REST }).get_or_init(|| {
+        entries()
             .iter()
-            .filter(|(_, s)| {
-                // Keep the first (preferred) name for each structure string.
-                let fresh = !seen.contains(s);
-                seen.push(s);
-                fresh
-            })
-            .filter_map(|(n, s)| Doc::from_smiles(s).ok().map(|d| (*n, graph(&d))))
+            .filter(|e| (e.category == "common") == common)
+            .filter_map(|e| Doc::from_smiles(e.smiles).ok().map(|d| (e.names[0], graph(&d))))
             .collect()
     })
 }
-/// Common name of a drawn structure from the built-in dictionary, otherwise its
-/// systematic IUPAC name for acyclic and monocyclic compounds.
+/// Name of a drawn structure: the user dictionary, the common names of the
+/// built-in dictionary, the systematic IUPAC name, then any other
+/// dictionary name (reagents, natural products, drugs).
 pub fn name_of(d: &Doc) -> Option<String> {
-    if d.atoms.is_empty() || d.atoms.len() > 60 || crate::query::has_query(d) {
+    if d.atoms.is_empty() || d.atoms.len() > 400 || crate::query::has_query(d) {
         return None;
     }
     let g = graph(d);
+    let find = |common: bool| library(common).iter().find(|(_, h)| isomorphic(&g, h)).map(|(n, _)| n.to_string());
     user_name(&g)
-        .or_else(|| library().iter().find(|(_, h)| isomorphic(&g, h)).map(|(n, _)| n.to_string()))
-        .or_else(|| crate::iupac::name(d))
+        .or_else(|| (d.atoms.len() <= 60).then(|| find(true)).flatten())
+        .or_else(|| (d.atoms.len() <= 60).then(|| crate::iupac::name(d)).flatten())
+        .or_else(|| find(false))
 }
 
 // ---------------------------------------------------------------- user dictionary (R4-1)
@@ -436,21 +548,19 @@ pub fn add_to_dictionary(name: &str, d: &Doc) -> Result<(), String> {
         Ok(())
     })
 }
-/// Structure for a typed name: user dictionary, built-in names, systematic
-/// names (with stereodescriptors), then SMILES.
+/// Structure for a typed name: user dictionary, built-in names and CAS
+/// numbers, systematic names (with stereodescriptors), then SMILES.
 pub fn resolve(text: &str) -> Result<Doc, String> {
     let t = text.trim();
     if let Some(s) = user_lookup(t) {
         return Doc::from_smiles(&s);
     }
     let key = t.to_lowercase();
-    let norm = |s: &str| s.replace(['-', ' '], "");
-    if let Some((_, s)) = NAMES
-        .iter()
-        .find(|(n, _)| *n == key)
-        .or_else(|| NAMES.iter().find(|(n, _)| norm(n) == norm(&key)))
-    {
-        return Doc::from_smiles(s);
+    if let Some(e) = entry(t) {
+        return Doc::from_smiles(e.smiles);
+    }
+    if crate::cas::looks_like(t) {
+        return Err(crate::cas::not_found_message(t));
     }
     if let Some(d) = crate::iupac::parse_doc(t) {
         return Ok(d);

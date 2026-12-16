@@ -59,6 +59,10 @@ pub struct Format {
     /// Linked analysis caption (crate::linked).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::linked::Link>,
+    /// Rotation in degrees, clockwise on screen, about the caption's anchor
+    /// (R7-1: ChemDraw `RotationAngle`; rotation handle and Rotate/Flip).
+    #[serde(default, skip_serializing_if = "crate::cdxml_attrs::upright")]
+    pub angle: f32,
 }
 pub fn is_auto(s: &LineSpacing) -> bool {
     *s == LineSpacing::Auto
@@ -303,6 +307,8 @@ impl Caption {
                 LineSpacing::Fixed(v) => (1.0..=500.).contains(&v),
                 _ => true,
             }
+            && self.2.angle.is_finite()
+            && (0.0..360.).contains(&self.2.angle)
             && self
                 .1
                 .chars()
@@ -462,7 +468,7 @@ impl Caption {
             ));
             out.extend(spans)
         }
-        (bounds, out)
+        crate::cdxml_attrs::turn_caption(self.0, self.2.angle, bounds, out)
     }
     pub fn xml(
         &self,
@@ -486,8 +492,9 @@ impl Caption {
         } else {
             ""
         };
+        let turn = crate::cdxml_attrs::rotation_attr(self.2.angle);
         let mut xml = format!(
-            r#"<t id="{id}" p="{at}" Justification="{justification}"{spacing}{interpret}>"#
+            r#"<t id="{id}" p="{at}" Justification="{justification}"{spacing}{interpret}{turn}>"#
         );
         for (face, text) in self.chunks() {
             let rgb = face.color.unwrap_or(style.ink);
@@ -522,6 +529,7 @@ impl Caption {
             None => LineSpacing::Auto,
         };
         label.2.interpret = n.attribute("InterpretChemically") == Some("yes");
+        label.2.angle = crate::cdxml_attrs::rotation_of(n);
         let fonts = crate::fonts::read_table(n.document());
         label.2.font = n
             .children()

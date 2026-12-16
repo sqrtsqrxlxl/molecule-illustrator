@@ -126,6 +126,10 @@ pub struct BondMeta {
     /// it (R4-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rxn_shown: Option<bool>,
+    /// ChemDraw BeginAttach / EndAttach: the label character each end of
+    /// the bond attaches to (R7-1, `crate::cdxml_attrs`).
+    #[serde(default, skip_serializing_if = "crate::cdxml_attrs::no_attach")]
+    pub attach: [Option<u8>; 2],
 }
 pub const MAX_BOND_KIND: u8 = 18;
 /// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
@@ -212,6 +216,9 @@ pub struct Doc {
     /// Reaction steps read from a ChemDraw scheme (R6-1, `crate::cdxml_compat`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schemes: Vec<crate::cdxml_compat::SchemeStep>,
+    /// ChemDraw document display attributes (R7-1, `crate::cdxml_attrs`).
+    #[serde(default, skip_serializing_if = "crate::cdxml_attrs::DocDisplay::is_default")]
+    pub display: crate::cdxml_attrs::DocDisplay,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -292,6 +299,7 @@ impl Doc {
             crate::aromatic::forget_atom(self, i);
             crate::colors::forget_atom(self, i);
             crate::cdxml_compat::atom_removed(self, i);
+            crate::cdxml_attrs::atom_removed(self, i);
             crate::spectrum::atom_removed(self, i);
             crate::symbols::atom_removed(self, i);
             crate::attach::atom_removed(self, i);

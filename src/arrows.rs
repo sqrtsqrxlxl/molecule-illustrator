@@ -145,13 +145,23 @@ pub struct Style {
     /// Arrow colour; `None` draws in the foreground colour (WP-C).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    /// Exact ChemDraw arrowhead geometry (R7-1): `HeadSize`,
+    /// `ArrowheadCenterSize` and `ArrowheadWidth`; `None` uses `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<crate::cdxml_attrs::HeadGeom>,
+    /// Line width of this arrow in drawing units (ChemDraw `LineWidth` on
+    /// the arrow, R7-1); `None` uses the document line width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f32>,
 }
 impl Style {
     pub fn k(&self) -> f32 {
         self.size.factor() * if self.scale > 0. { self.scale } else { 1. }
     }
     fn valid(&self) -> bool {
-        self.scale.is_finite()
+        self.exact.is_none_or(|g| g.valid())
+            && self.line_width.is_none_or(|w| w.is_finite() && (0.05..=40.).contains(&w))
+            && self.scale.is_finite()
             && (0.0..=4.).contains(&self.scale)
             && (0.0..=0.9).contains(&self.cut_a)
             && (0.0..=0.9).contains(&self.cut_b)
@@ -433,6 +443,10 @@ impl Shaft {
     }
     /// Head length and half width.
     pub fn head_size(&self) -> (f32, f32) {
+        if let Some(g) = self.5.exact {
+            let k = if self.5.scale > 0. { self.5.scale } else { 1. };
+            return (g.length() * k, g.half_width() * k);
+        }
         let len = (self.1 - self.0).length();
         let h = (len * 0.28).min(13.) * self.5.k();
         (h, h * 0.4)
@@ -527,9 +541,12 @@ impl Shaft {
                 let d_start = dir(a - pts[1]);
                 let shape = self.shape();
                 let straight = pts.len() == 2;
-                let cut = |s: Head| match s {
-                    Head::Solid => h * 0.5,
-                    Head::Hollow => h,
+                // Exact ChemDraw heads end the shaft at their centre notch.
+                let notch = st.exact.map(|g| g.center() * if st.scale > 0. { st.scale } else { 1. });
+                let cut = |s: Head| match (s, notch) {
+                    (Head::Solid | Head::Hollow, Some(c)) => c.min(h),
+                    (Head::Solid, None) => h * 0.5,
+                    (Head::Hollow, None) => h,
                     _ => 0.,
                 };
                 let two = st.both || kind == Resonance;
@@ -556,9 +573,19 @@ impl Shaft {
                     }
                 }
                 let half = self.half();
-                head(&mut out, b, d_end, h, w, shape, half);
-                if two {
-                    head(&mut out, a, d_start, h, w, shape, half);
+                match notch {
+                    Some(c) if matches!(shape, Head::Solid | Head::Hollow) => {
+                        crate::cdxml_attrs::notched_head(&mut out, b, d_end, h, w, c, shape == Head::Hollow, half);
+                        if two {
+                            crate::cdxml_attrs::notched_head(&mut out, a, d_start, h, w, c, shape == Head::Hollow, half);
+                        }
+                    }
+                    _ => {
+                        head(&mut out, b, d_end, h, w, shape, half);
+                        if two {
+                            head(&mut out, a, d_start, h, w, shape, half);
+                        }
+                    }
                 }
                 // Midpoint and its tangent for the no-go marks.
                 let total = polyline_len(&pts);
@@ -657,7 +684,11 @@ impl Shaft {
         } else {
             return Err("Unsupported arrowhead combination".into());
         };
-        let mut style = Style::default();
+        let mut style = Style {
+            exact: crate::cdxml_attrs::head_geom(node),
+            line_width: crate::cdxml_attrs::own_line_width(node),
+            ..Style::default()
+        };
         if let Ok(size) = attr("HeadSize").parse::<f32>() {
             style.size = if size >= 875. {
                 Size::Large
@@ -733,7 +764,9 @@ impl Shaft {
                 s
             }
         };
-        if st.size != Size::Large {
+        if let Some(g) = st.exact {
+            attrs += &g.attributes(st.scale)
+        } else if st.size != Size::Large {
             attrs += &format!(r#" HeadSize="{}""#, (st.size.factor() * 1000.) as i32)
         }
         if self.2.arcs() && self.3.abs() >= 0.1 {

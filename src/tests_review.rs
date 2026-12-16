@@ -99,7 +99,14 @@ pub fn assert_consistent(e: &Editor, what: &str) {
         if let Some(l) = &c.2.link {
             assert!(l.anchor < n, "{what}: linked caption {k} anchor {} of {n}", l.anchor);
         }
+        // Caption angles (R7-1) stay in [0, 360).
+        assert!(c.2.angle.is_finite() && (0.0..360.).contains(&c.2.angle), "{what}: caption {k} angle {}", c.2.angle);
     }
+    // Kept ChemDraw residue tags (R7-1) stay on existing atoms.
+    for t in &d.display.tags {
+        assert!(t.atom < n, "{what}: residue tag on atom {} of {n}", t.atom);
+    }
+    assert!(d.atoms.iter().all(|a| a.label_angle.is_finite()), "{what}: atom label angle");
     for a in &d.arrows {
         for t in [a.6.from, a.6.to].into_iter().flatten() {
             assert!(t.target.pos(d).is_some(), "{what}: arrow link {t:?}");
@@ -224,6 +231,9 @@ const TOOLS: &[Tool] = &[
     Tool::Bio(crate::bioshapes::BioKind::Cloud),
     // Round 6 (R6-6): peak assignment (links are made on release).
     Tool::PeakAssign,
+    // Round 7 (R7-6): plasmid maps and spectrum integrals.
+    Tool::Plasmid,
+    Tool::Integrate,
 ];
 const CMDS: &[Cmd] = &[
     // R4-1 commands (the dictionary command only opens its dialog).
@@ -292,6 +302,8 @@ const CMDS: &[Cmd] = &[
     Cmd::Welcome,
     // R6-6: the second view.
     Cmd::Splitter,
+    // R7-1: Stacked Below.
+    Cmd::StackedBelow,
 ];
 const KEYS: &str = "chnwoqspfClbBidrxLSmeAPFNOEMZHQy!10237a456789zvuKkjJ>+-.'gDWHylrcf";
 
@@ -429,7 +441,174 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
     random_selection(r, e);
     let sel = format!("{:?}", e.selection);
     let n = e.doc.atoms.len();
-    let what = match r.below(35) {
+    let what = match r.below(38) {
+        // Round-7 review, R7-2/R7-4: dictionary names, CAS numbers and
+        // whole-molecule nicknames insert structures that stay consistent.
+        37 => {
+            let all = crate::names::all();
+            let text = match r.below(3) {
+                0 => all[r.below(all.len())].0.to_string(),
+                1 => ["50-78-2", "58-22-0", "DMAP", "m-CPBA", "Pd(PPh3)4", "Grubbs II", "ATP", "50-78-3"][r.below(8)].to_string(),
+                _ => {
+                    // A misspelt name must fail cleanly.
+                    let mut s: Vec<char> = all[r.below(all.len())].0.chars().collect();
+                    if !s.is_empty() {
+                        let k = r.below(s.len());
+                        s[k] = ['(', '9', 'x', ' ', '\u{3b1}', '-'][r.below(6)];
+                    }
+                    s.into_iter().collect()
+                }
+            };
+            if let Ok(d) = crate::names::resolve(&text) {
+                assert!(d.clone().validate().is_ok(), "{text} validates");
+                if e.doc.atoms.len() < 200 {
+                    e.insert_doc(d)
+                }
+            }
+            if n > 0 && r.below(2) == 0 {
+                let i = r.below(n);
+                if e.doc.bonds.iter().all(|b| b.0 != i && b.1 != i) {
+                    e.apply_label(&[i], ["S8", "Pht", "DMB", "Moz", "Dmt", "Asx", "Glx", "Xaa"][r.below(8)]);
+                }
+            }
+            "R7-2/R7-4 names, CAS numbers and nicknames"
+        }
+        // Round-7 review, R7-1: ChemDraw display attributes (rotated
+        // captions and labels, stacked labels, shown stereo, exact
+        // arrowheads, residue tags, linked captions, page tiling) under
+        // editing, then through CDXML and CDX with nothing lost.
+        36 => {
+            let d = Doc::parse(crate::tests_r7_1::FIXTURE, "cdxml").unwrap();
+            match r.below(4) {
+                0 if e.doc.atoms.len() < 40 => {
+                    e.selection = Default::default();
+                    e.change(d)
+                }
+                1 => e.insert_doc(d),
+                _ => {}
+            }
+            let n = e.doc.atoms.len();
+            random_selection(r, e);
+            let mut d = e.doc.clone();
+            match r.below(6) {
+                0 => {
+                    let c = vec2(r.f(-100., 300.), r.f(-100., 300.));
+                    crate::transform::rotate_doc(&mut d, &e.selection, c, r.f(-7., 7.));
+                }
+                1 => {
+                    let x = r.f(-100., 300.);
+                    e.selection.map(&mut d, |p| vec2(2. * x - p.x, p.y));
+                }
+                2 if !d.notes.is_empty() => {
+                    let k = r.below(d.notes.len());
+                    d.notes[k].2.angle = [0., 30., 90., 180., 359.99, 270.5][r.below(6)];
+                }
+                3 if n > 0 => {
+                    let i = r.below(n);
+                    d.atoms[i].label_fmt.align = crate::textfmt::LabelAlign::Below;
+                    d.atoms[i].label_angle = [0., 15., 200.][r.below(3)];
+                    d.atoms[i].stereo_shown = [None, Some(true), Some(false)][r.below(3)];
+                }
+                4 if !d.arrows.is_empty() => {
+                    let k = r.below(d.arrows.len());
+                    d.arrows[k].5.exact = None;
+                    d.arrows[k].5.line_width = [None, Some(3.)][r.below(2)];
+                }
+                _ => {}
+            }
+            if d.clone().validate().is_ok() {
+                e.change(d);
+            }
+            // Drawings that reach across most of the coordinate range can
+            // leave it when read back (the reader scales by L / BondLength);
+            // the attribute check covers the ones that read back whole.
+            let whole = |b: &Doc| b.atoms.len() == e.doc.atoms.len() && b.notes.len() == e.doc.notes.len() && b.arrows.len() == e.doc.arrows.len();
+            if Doc::parse(&e.doc.cdxml(), "cdxml").is_ok_and(|b| whole(&b)) {
+                let want = crate::cdxml_attrs::counts(&e.doc);
+                let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+                assert_eq!(crate::cdxml_attrs::counts(&back), want, "R7-1 attributes through CDXML");
+                if let Some(back) = e.doc.to_cdx().ok().and_then(|b| Doc::from_cdx(&b).ok()).filter(|b| whole(b)) {
+                    assert_eq!(crate::cdxml_attrs::counts(&back), want, "R7-1 attributes through CDX");
+                }
+            }
+            "R7-1 display attributes"
+        }
+        // R7-6: plasmid maps are drawn and edited with the tool and the
+        // context actions; spectra get integrals, overlays and a Mass Spec
+        // Analysis; everything goes through CDXML.
+        35 => {
+            use crate::plasmid_edit as pe;
+            let k = e.doc.style.scale;
+            if !e.doc.figures.iter().any(|f| pe::map_of(f).is_some()) || r.below(4) == 0 {
+                let p = vec2(r.f(-200., 400.), r.f(-200., 400.));
+                let (d, ids) = e.gesture(Tool::Plasmid, p, p + vec2(r.f(0., 60.), 0.), false);
+                e.selection = ids;
+                e.change(d);
+            }
+            let maps: Vec<usize> = (0..e.doc.figures.len()).filter(|&i| pe::map_of(&e.doc.figures[i]).is_some()).collect();
+            if let Some(&i) = maps.get(r.below(maps.len().max(1))) {
+                let f = &e.doc.figures[i];
+                let (c, rad) = (f.center, f.x.length());
+                let pt = |deg: f32, off: f32| {
+                    let a = deg.to_radians();
+                    c + vec2(a.sin(), -a.cos()) * (rad + off)
+                };
+                let (a, b) = (r.f(0., 360.), r.f(0., 360.));
+                let (p, q) = match r.below(3) {
+                    0 => (pt(a, 0.), pt(b, 0.)),
+                    1 => (pt(a, 0.), pt(a, 0.)),
+                    _ => (pt(a, r.f(0., 30.)), pt(b, r.f(0., 30.))),
+                };
+                let (d, ids) = e.gesture(Tool::Plasmid, p, q, false);
+                e.selection = ids;
+                e.change(d);
+                let mut d = e.doc.clone();
+                let f = &mut d.figures[i];
+                let nr = pe::map_of(f).map_or(0, |m| m.regions.len());
+                let nm = pe::map_of(f).map_or(0, |m| m.markers.len());
+                match r.below(6) {
+                    0 if nr > 0 => pe::set_line(f, r.below(nr), pe::LineStyle::ALL[r.below(3)]),
+                    1 if nr > 0 => pe::toggle_arrow(f, r.below(nr), r.below(2) == 0, k),
+                    2 if nr > 0 => pe::delete_region(f, r.below(nr)),
+                    3 if nm > 0 => pe::set_marker_text(f, r.below(nm), ["", "EcoRI", "ori"][r.below(3)]),
+                    4 => pe::set_base_pairs(f, [500, 2000, 9000][r.below(3)], k),
+                    _ => pe::show_base_pairs(f, r.below(2) == 0),
+                }
+                if d.figures[i].valid() {
+                    e.change(d);
+                }
+            }
+            if !e.doc.figures.iter().any(|f| f.spectrum.is_some()) || r.below(4) == 0 {
+                let d = crate::spectrum::doc_from_jcamp(include_str!("../tests/fixtures/spectra/acetophenone_ms.jdx")).unwrap();
+                e.insert_doc(d);
+            }
+            let spectra: Vec<usize> = (0..e.doc.figures.len()).filter(|&i| e.doc.figures[i].spectrum.is_some()).collect();
+            if let Some(&fi) = spectra.get(r.below(spectra.len().max(1))) {
+                let f = &e.doc.figures[fi];
+                let l = crate::spectrum::layout(f, f.spectrum.as_deref().unwrap());
+                let y = r.f(l.top, l.bottom);
+                let (p, q) = (l.world(vec2(r.f(l.left, l.right), y)), l.world(vec2(r.f(l.left, l.right), y)));
+                let (d, ids) = e.gesture(Tool::Integrate, p, q, false);
+                e.selection = ids;
+                e.change(d);
+                match r.below(3) {
+                    0 if e.doc.atoms.len() < 60 => crate::ms_analysis::run(e, fi, crate::ms_analysis::Mode::ALL[r.below(3)]),
+                    1 if spectra.len() >= 2 => {
+                        e.selection = crate::selection::Selection { figures: spectra.clone(), ..Default::default() };
+                        e.act(crate::menus::Act::Spectrum(crate::spectrum_ext::SAct::Overlay), &eframe::egui::Context::default());
+                    }
+                    _ => {
+                        let mut d = e.doc.clone();
+                        crate::spectrum_ext::separate(&mut d, fi);
+                        e.change(d);
+                    }
+                }
+            }
+            let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+            assert_eq!(back.figures.len(), e.doc.figures.len(), "R7-6 figures through CDXML");
+            assert_eq!(crate::savefmt::unread_cdxml(&e.doc.cdxml()), None, "own CDXML reads completely");
+            "R7-6 plasmid editing, integrals, overlays, MS analysis"
+        }
         // Round-6 review: ChemDraw-read content in the session. A reaction
         // scheme with stored roles, legacy arrows, a picture, ring fills,
         // BioDraw shapes and a plasmid map are opened or inserted; ChemDraw
@@ -1066,6 +1245,37 @@ fn step(r: &mut Rng, e: &mut Editor, ctx: &Context) -> String {
     }
 }
 
+/// R7-5: Update hands the drawing to the server bridge and leaves the tab
+/// up to date; the object content built from it (CDX for the container's
+/// storage, an EMF picture carrying the same CDX) reads back.
+fn ole_update_check(e: &mut Editor) {
+    let keep = e.saved.clone();
+    e.embed = Some(crate::ole_ui::Embed {
+        app: "Microsoft Word".into(),
+        ..Default::default()
+    });
+    e.act(crate::menus::Act::Ole(crate::ole_ui::OAct::Update), &Context::default());
+    assert_eq!(crate::ole::take_edits().as_ref(), Some(&e.doc), "Update sends the drawing");
+    assert_eq!(crate::ole::take_requests(), vec![crate::ole::ToCom::Update]);
+    assert_eq!(e.saved, e.doc);
+    if e.doc.atoms.len() < 60 {
+        let c = crate::ole::Content::new(e.doc.clone());
+        // Far-off drawings can leave the coordinate range when ChemDraw
+        // files are read back (CDXML too); embedding must not do worse.
+        if Doc::parse(&e.doc.cdxml(), "cdxml").is_ok() {
+            assert!(Doc::from_cdx(&c.cdx).is_ok(), "embedded CDX reads back");
+        }
+        assert!(matches!(
+            crate::emf::embed::extract(&c.emf),
+            Some(crate::emf::embed::Embedded::Cdx(x)) if x == c.cdx
+        ));
+        let (w, h) = c.extent();
+        assert!(w > 0 && h > 0);
+    }
+    e.embed = None;
+    e.saved = keep;
+}
+
 #[test]
 fn random_sessions_stay_consistent() {
     let ctx = Context::default();
@@ -1081,7 +1291,12 @@ fn random_sessions_stay_consistent() {
         e.library.active = t;
         let mut log = vec![];
         let mut max = 0;
-        for _ in 0..80 {
+        for step_no in 0..80 {
+            // R7-5, without random draws so every seed's session is
+            // unchanged: File ▸ Update of a drawing embedded in Office.
+            if step_no % 16 == 15 {
+                ole_update_check(&mut e)
+            }
             if std::env::var("FUZZLOG").is_ok_and(|v| v == seed.to_string()) {
                 eprintln!("before: sel {:?}, notes {}", e.selection, e.doc.notes.len());
             }
@@ -1542,6 +1757,10 @@ fn name_to_structure_copes_with_odd_names() {
         "a compound with b and c (1:1:1)", "methane compound with methane (99:1)", " anhydride", "anhydride anhydride",
         "methane oxime oxime", "furan-2(3H", "furan-2()-one", "furan-(3H)-one", "naphthalen-1(99H)-one", "magnesium",
         "(²H₉₉)methane", "(¹³C₉)methane", "methyl(2H)", "oxyl", "lithiumlithium", "bis(chloride) sodium",
+        // R7-2: dictionary names, abbreviations and CAS-shaped text.
+        "DMAP", "dmap", "  m-CPBA ", "mCPBA", "Pd(PPh3)4", "Grubbs II", "grubbs iii", "EDC·HCl",
+        "50-78-2", "50-78-3", "0-00-0", "1234567-89-5", "12345678-90-1", "-", "--", "1--1", "7732-18-5",
+        "α-pinene", "alpha", "γ-", "·", "ATP ATP", "ATP hydrochloride", "DMAP dihydrate",
     ] {
         let _ = crate::iupac::parse_doc(t);
         let _ = crate::iupac::parse(t);

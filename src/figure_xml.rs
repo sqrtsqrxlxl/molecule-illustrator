@@ -80,7 +80,10 @@ pub fn to_xml(
         style += r#" LineType="Dashed""#
     } else if pen.doubled {
         style += r#" LineType="Double""#
+    } else if crate::cdxml_attrs::still_bold(f) {
+        style += r#" LineType="Bold""#
     }
+    style += &crate::cdxml_attrs::figure_attrs(f, k);
     if pen.filled && f.is_closed() {
         let fill = match pen.shade {
             crate::figures::Shade::Flat => "Solid",
@@ -258,7 +261,8 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             }
             let mut pen = pen;
             pen.closed = n.attribute("Closed") == Some("yes");
-            let f = crate::curves::new_curve(ctrl, pen);
+            let mut f = crate::curves::new_curve(ctrl, pen);
+            crate::cdxml_attrs::read_figure(n, &mut f, scale);
             return if f.valid() {
                 Ok(Some(f))
             } else {
@@ -292,6 +296,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             embedded: None,
             bio: None,
             spectrum: None,
+            attrs: Default::default(),
         };
         if f.valid() {
             return Ok(Some(f));
@@ -358,6 +363,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             embedded: None,
             bio: None,
             spectrum: None,
+            attrs: Default::default(),
         }
     } else if let (Some(c), Some(x), Some(y)) = (
         point("Center3D"),
@@ -377,11 +383,13 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             embedded: None,
             bio: None,
             spectrum: None,
+            attrs: Default::default(),
         }
     } else {
         Figure::new(kind, a, b, pen)
     };
     f.pen.width = f.pen.width.clamp(0.25, 16.);
+    crate::cdxml_attrs::read_figure(n, &mut f, scale);
     if !f.valid() {
         crate::cdxml_compat::regularize(&mut f)
     }

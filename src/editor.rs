@@ -59,6 +59,12 @@ pub enum Tool {
     /// Peak Assignment (R6-6, `crate::spectrum`): click a spectrum peak,
     /// then an atom, to link them.
     PeakAssign,
+    /// Plasmid Map (R7-6, `crate::plasmid_edit`): new maps, regions and
+    /// markers by clicking and dragging.
+    Plasmid,
+    /// Integrate (R7-6, `crate::spectrum_ext`): drag across a spectrum to
+    /// integrate that range.
+    Integrate,
 }
 use Tool::*;
 impl Tool {
@@ -120,6 +126,8 @@ impl Tool {
             Perspective => "Structure Perspective",
             Bio(k) => k.name(),
             PeakAssign => "Peak assignment",
+            Plasmid => "Plasmid map",
+            Integrate => "Integrate",
         }
     }
 }
@@ -157,6 +165,8 @@ pub(crate) fn hit_zoom(d: &Doc, p: V, zoom: f32) -> Hit {
     }
 }
 pub struct Editor {
+    /// Set while the tab edits a drawing embedded in Office (R7-5).
+    pub embed: Option<crate::ole_ui::Embed>,
     pub periodic: crate::periodic::Picker,
     pub nmr: crate::nmr::NmrPanel,
     pub library: crate::templates::Library,
@@ -237,6 +247,7 @@ impl Default for Editor {
     fn default() -> Self {
         let prefs = crate::docstyle::prefs();
         Self {
+            embed: None,
             periodic: Default::default(),
             nmr: Default::default(),
             library: Default::default(),
@@ -587,6 +598,8 @@ impl Editor {
             Perspective => return crate::perspective::gesture(self, p, q),
             // Links are made on release (`crate::spectrum::release`).
             PeakAssign => {}
+            Plasmid => crate::plasmid_edit::gesture(&mut d, &mut ids, p, q, self.pen, self.zoom),
+            Integrate => crate::spectrum_ext::gesture(&mut d, &mut ids, p, q, self.zoom),
         }
         (d, ids)
     }
@@ -855,6 +868,7 @@ impl Editor {
         crate::tlc::highlight(self, d, &painter, o, z);
         crate::annotate::paint(self, d, &painter, o, z);
         crate::spectrum::paint(self, d, &painter, o, z, q, response.hovered());
+        crate::spectrum_ext::paint(self, &painter, o, z, q);
         if self.start.is_none() {
             if response.hovered() {
                 crate::arrows::paint_hover(d, q, &painter, o, z);

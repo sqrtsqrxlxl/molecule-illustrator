@@ -136,6 +136,15 @@ pub enum Act {
     /// Template strips, ChemDraw items and Document Properties (R5-5,
     /// `crate::migrate`).
     Migrate(crate::migrate::MAct),
+    /// Plasmid map regions, markers and base pairs (R7-6,
+    /// `crate::plasmid_edit`).
+    Plasmid(crate::plasmid_edit::PAct),
+    /// Mass Spec Analysis, overlays and integrals (R7-6,
+    /// `crate::spectrum_ext`).
+    Spectrum(crate::spectrum_ext::SAct),
+    /// File ▸ Update / Close and Return of an embedded drawing (R7-5,
+    /// `crate::ole_ui`).
+    Ole(crate::ole_ui::OAct),
 }
 /// The object a context menu's Object Settings acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +243,7 @@ pub const COLORS_MENU: [Cmd; 12] = [
 ];
 #[cfg(test)]
 /// Commands drawn by the Text menu body (`Editor::text_menu`).
-pub const TEXT_MENU: [Cmd; 18] = [
+pub const TEXT_MENU: [Cmd; 19] = [
     Cmd::Font,
     Cmd::SizeOther,
     Cmd::Plain,
@@ -249,6 +258,7 @@ pub const TEXT_MENU: [Cmd; 18] = [
     Cmd::FlushRight,
     Cmd::Justified,
     Cmd::StackedAbove,
+    Cmd::StackedBelow,
     Cmd::Automatic,
     Cmd::LineSpacing,
     Cmd::InterpretChemically,
@@ -336,6 +346,7 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
     crate::perspective::menu_extras(menu, &mut v);
     crate::migrate::menu_extras(e, menu, &mut v);
     crate::splitter::menu_extras(menu, &mut v);
+    crate::ole_ui::menu_extras(e, menu, &mut v);
     v
 }
 fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
@@ -539,6 +550,8 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
     }
     let mut v = context_items(e, t, p);
     crate::annotate::context_extras(e, t, p, &mut v);
+    crate::plasmid_edit::context_extras(e, t, p, &mut v);
+    crate::spectrum_ext::context_extras(e, t, &mut v);
     v
 }
 fn context_items(e: &Editor, t: Target, p: V) -> Vec<Item> {
@@ -979,6 +992,9 @@ impl Editor {
             }
             Act::Annot(x) => return self.annot_act(x),
             Act::Migrate(x) => return self.migrate_act(x),
+            Act::Plasmid(x) => return self.plasmid_act(x, ctx),
+            Act::Spectrum(x) => return self.spectrum_act(x),
+            Act::Ole(x) => return self.ole_act(x),
             Act::RLogic => {
                 self.query_search.dialogs.rlogic = true;
                 return;

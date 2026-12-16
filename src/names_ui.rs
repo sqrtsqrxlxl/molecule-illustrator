@@ -51,12 +51,20 @@ impl Editor {
             ui.heading("Insert structure from SMILES or name");
             let text = self.smiles_input.as_mut().unwrap();
             ui.add(TextEdit::singleline(text).desired_width(380.));
-            ui.label("SMILES, a common name, a dictionary entry or an IUPAC name   e.g. CC(=O)Oc1ccccc1C(=O)O, caffeine, (R)-butan-2-ol");
+            ui.label("SMILES, a name, a reagent abbreviation, a CAS Registry Number, a dictionary entry or an IUPAC name   e.g. CC(=O)Oc1ccccc1C(=O)O, DMAP, m-CPBA, 50-78-2, (R)-butan-2-ol");
+            // What the typed text resolves to, with its CAS number.
+            if let Some(e) = crate::names::entry(text) {
+                ui.label(match e.cas {
+                    Some(cas) => format!("{}   CAS {cas}", e.names[0]),
+                    None => e.names[0].to_string(),
+                });
+            }
             let mut sugg: Vec<String> = crate::names::user_names()
                 .into_iter()
                 .filter(|n| !text.trim().is_empty() && n.to_lowercase().contains(&text.trim().to_lowercase()))
                 .collect();
             sugg.extend(crate::names::suggestions(text).into_iter().map(str::to_string));
+            sugg.dedup();
             sugg.truncate(8);
             if let Some(pick) = sugg.iter().find(|n| ui.small_button(n.as_str()).clicked()) {
                 *text = pick.clone()

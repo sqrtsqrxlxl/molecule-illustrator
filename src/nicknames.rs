@@ -159,6 +159,9 @@ const ALKYL: &[(&str, &str)] = &[
     ("c-C8H15", "*C1CCCCCCC1"),
     ("Cp", "*C1C=CC=C1"),
     ("Ad", "*C12CC3CC(CC(C3)C1)C2"),
+    // R7-4
+    ("Cpe", "*C1CCCC1"),
+    ("Chp", "*C1CCCCCC1"),
 ];
 
 const ARYL: &[(&str, &str)] = &[
@@ -203,6 +206,14 @@ const ARYL: &[(&str, &str)] = &[
     ("Mal", "*C(=O)C=CC(=O)O"),
     ("THF", "*C1CCCO1"),
     ("2Pip", "*C1CCCCN1"),
+    // R7-4
+    ("Qu", "*c1ccc2ccccc2n1"),
+    ("QC", "*c1ccnc2cc(Cl)ccc12"),
+    ("Bza", "*c1nc2ccccc2[nH]1"),
+    ("Pbp", "*c1c(Br)c(Br)c(Br)c(Br)c1Br"),
+    ("Nm", "*c1cccc(c1)[N+](=O)[O-]"),
+    ("Mtp", "*c1ccc(SC)cc1"),
+    ("Msp", "*c1ccc(cc1)S(C)(=O)=O"),
 ];
 
 const FUNCTIONAL: &[(&str, &str)] = &[
@@ -253,6 +264,18 @@ const FUNCTIONAL: &[(&str, &str)] = &[
     ("Npe", "*CCc1ccc(cc1)[N+](=O)[O-]"),
     ("Cbm", "*C(N)=O"),
     ("PPi", "*P(=O)(O)OP(=O)(O)O"),
+    // R7-4
+    ("Tosa", "*NS(=O)(=O)c1ccc(C)cc1"),
+    ("Za", "*NC(=O)OCc1ccccc1"),
+    ("Zae", "*CCNC(=O)OCc1ccccc1"),
+    ("Ngu", "*NC(=N)N[N+](=O)[O-]"),
+    ("De", "*CCN(CC)CC"),
+    ("MeOe", "*CC(=O)OC"),
+    ("Msi", "*S(=O)C"),
+    ("Trs", "*SC(c1ccccc1)(c1ccccc1)c1ccccc1"),
+    ("Adc", "*OC12CC3CC(CC(C3)C1)C2"),
+    // Cyclooctasulfur: a whole molecule, no attachment point.
+    ("S8", "S1SSSSSSS1"),
 ];
 
 const PROTECTING: &[(&str, &str)] = &[
@@ -279,6 +302,27 @@ const PROTECTING: &[(&str, &str)] = &[
     ("Mpa", "*C(=O)CCS"),
     ("Ptc", "*C(=S)Nc1ccccc1"),
     ("Qxc", "*C(=O)c1cnc2ccccc2n1"),
+    // R7-4 acyl groups
+    ("Aac", "*C(=O)CN"),
+    ("Bac", "*C(=O)CBr"),
+    ("Bua", "*C(=O)CCC"),
+    ("Cac", "*C(=O)CC(=O)O"),
+    ("Cdf", "*C(=O)C(F)(F)Cl"),
+    ("Chc", "*C(=O)C1CCCCC1"),
+    ("Chxa", "*C(=O)CC1CCCCC1"),
+    ("Cpc", "*C(=O)C1CCCC1"),
+    ("Glc", "*C(=O)CO"),
+    ("Ipa", "*C(=O)CCCCCC(C)C"),
+    ("Kpc", "*C(=O)C1CCCC(=O)N1"),
+    ("Maa", "*C(=O)CS"),
+    ("Mba", "*C(=O)CCCS"),
+    ("Pht", "*C(=O)c1ccccc1C(=O)O"),
+    ("Sbz", "*C(=O)c1ccc(cc1)S(=O)(=O)O"),
+    ("TBZ", "*C(=S)c1ccccc1"),
+    ("Tfp", "*C(=O)C(F)(F)C(F)F"),
+    ("BTC", "*C(=O)SCc1ccccc1"),
+    ("Eac", "*C(=O)NCC"),
+    ("Tac", "*C(=O)NS(=O)(=O)c1ccc(C)cc1"),
     // Carbamates (alkoxycarbonyl)
     ("Boc", "*C(=O)OC(C)(C)C"),
     ("t-BOC", "*C(=O)OC(C)(C)C"),
@@ -306,6 +350,18 @@ const PROTECTING: &[(&str, &str)] = &[
     ("2-6DCZ", "*C(=O)OCc1c(Cl)cccc1Cl"),
     ("Bic", "*C(=O)OCc1ccc2oncc2c1"),
     ("Msc", "*C(=O)OCCS(C)(=O)=O"),
+    // R7-4 carbamates
+    ("Beoc", "*C(=O)OCCBr"),
+    ("Ceoc", "*C(=O)OCCCl"),
+    ("Dbpoc", "*C(=O)OCC(Br)CBr"),
+    ("Dip", "*C(=O)OC(C(C)C)C(C)C"),
+    ("Dmoc", "*C(=O)ON(C)C"),
+    ("Ioc", "*C(=O)OCC(C)C"),
+    ("Mhoc", "*C(=O)OC1(C)CCCCC1"),
+    ("Mz", "*C(=O)OCc1ccc(cc1)N=Nc1ccc(OC)cc1"),
+    ("Pipoc", "*C(=O)ON1CCCCC1"),
+    ("Poc", "*C(=O)OC1CCCC1"),
+    ("Tec", "*C(=O)OCCS(=O)(=O)c1ccc(C)cc1"),
     // Sulfonyl and sulfenyl
     ("Ts", "*S(=O)(=O)c1ccc(C)cc1"),
     ("Tos", "*S(=O)(=O)c1ccc(C)cc1"),
@@ -324,9 +380,17 @@ const PROTECTING: &[(&str, &str)] = &[
     ("Nps", "*Sc1ccccc1[N+](=O)[O-]"),
     ("DNPS", "*Sc1ccc(cc1[N+](=O)[O-])[N+](=O)[O-]"),
     ("Scm", "*SC(=O)OC"),
+    // R7-4
+    ("Bnps", "*Sc1ccc(Br)cc1[N+](=O)[O-]"),
+    ("Cbs", "*S(=O)(=O)c1ccc(Cl)cc1"),
+    ("Ips", "*S(=O)(=O)c1ccc(I)cc1"),
+    ("Nis", "*S(=O)(=O)c1ccc(cc1)[N+](=O)[O-]"),
+    ("Mtos", "*S(=O)(=O)c1c(OC)cc(OC)cc1OC"),
+    ("Nabs", "*S(=O)(=O)c1ccc(cc1)N=Nc1ccc(O)c2ccccc12"),
     // Phosphinyl
     ("Dpp", "*P(=O)(Oc1ccccc1)Oc1ccccc1"),
     ("Ppt", "*P(=S)(c1ccccc1)c1ccccc1"),
+    ("Mpt", "*P(=S)(C)C"),
     // Alkyl, benzyl and trityl ethers and amides
     ("PMB", "*Cc1ccc(OC)cc1"),
     ("MOB", "*Cc1ccc(OC)cc1"),
@@ -334,9 +398,11 @@ const PROTECTING: &[(&str, &str)] = &[
     ("DMPM", "*Cc1ccc(OC)c(OC)c1"),
     ("Tmb", "*Cc1c(C)cc(C)cc1C"),
     ("Tmob", "*Cc1c(OC)cc(OC)cc1OC"),
+    ("DMB", "*Cc1ccc(C)cc1C"),
     ("PNB", "*C(=O)c1ccc(cc1)[N+](=O)[O-]"),
     ("2-6Clb", "*Cc1c(Cl)cccc1Cl"),
     ("Mbh", "*C(c1ccc(OC)cc1)c1ccc(OC)cc1"),
+    ("Dmt", "*C(c1ccc(OC)cc1)c1ccc(OC)cc1"),
     ("Xan", "*C1c2ccccc2Oc2ccccc12"),
     ("Trt", "*C(c1ccccc1)(c1ccccc1)c1ccccc1"),
     ("Trit", "*C(c1ccccc1)(c1ccccc1)c1ccccc1"),
@@ -451,6 +517,22 @@ const AMINO: &[(&str, &str)] = &[
     ("pThr", "*NC(C(C)OP(=O)(O)O)C(=O)*"),
     ("pTyr", "*NC(Cc1ccc(OP(=O)(O)O)cc1)C(=O)*"),
     ("Abz", "*C(=O)c1ccccc1N"),
+    // R7-4
+    ("AAla", "*NC(=C)C(=O)*"),
+    ("Aca", "*NCCCCCCCCCC(=O)*"),
+    ("Ape", "*NCCCCC(=O)*"),
+    ("App", "*NC(Cc1ccccc1)C(O)CC(=O)*"),
+    ("Dsu", "*NC(CCCCC(N)C(=O)O)C(=O)*"),
+    ("Edc", "*NC(CSSCC)C(=O)*"),
+    ("Ggu", "*NC(C(=O)O)CCC(=O)*"),
+    ("Mhp", "*N1CC(C)C(O)C1C(=O)*"),
+    ("xAhx", "*NCCCCCC(=O)*"),
+    ("Mur", "*NC1C(O)OC(CO)C(O)C1OC(C)C(=O)*"),
+    ("Neu", "*NC1C(O)CC(O)(C(=O)*)OC1C(O)C(O)CO"),
+    // Ambiguous residues: Asx (Asp or Asn), Glx (Glu or Gln), Xaa (any).
+    ("Asx", "*NC(CC(=O)[N,O])C(=O)*"),
+    ("Glx", "*NC(CCC(=O)[N,O])C(=O)*"),
+    ("Xaa", "*NC([R])C(=O)*"),
     ("2Abz", "*C(=O)c1ccccc1N"),
     ("4Abz", "*C(=O)c1ccc(N)cc1"),
     // beta-Amino acids (beta-homo residues)
@@ -460,6 +542,7 @@ const AMINO: &[(&str, &str)] = &[
     ("bArg", "*NC(CCNC(=N)N)CC(=O)*"),
     ("bAsn", "*NC(C(N)=O)CC(=O)*"),
     ("bAsp", "*NC(C(=O)O)CC(=O)*"),
+    ("Bas", "*NC(C(=O)O)CC(=O)*"),
     ("bCys", "*NCC(S)C(=O)*"),
     ("bGln", "*NC(CC(N)=O)CC(=O)*"),
     ("bGlu", "*NC(CC(=O)O)CC(=O)*"),
@@ -467,6 +550,7 @@ const AMINO: &[(&str, &str)] = &[
     ("bIle", "*NC(C)(CC)CC(=O)*"),
     ("bLeu", "*NC(C(C)C)CC(=O)*"),
     ("bLys", "*NC(CCCN)CC(=O)*"),
+    ("Bly", "*NC(CCCN)CC(=O)*"),
     ("bMet", "*NC(CSC)CC(=O)*"),
     ("bPhe", "*NC(c1ccccc1)CC(=O)*"),
     ("bPro", "*N1CCC(C1)C(=O)*"),
@@ -481,6 +565,10 @@ const AMINO: &[(&str, &str)] = &[
 /// (`DNAA`: 5'-phosphate `*`, 3'-O `*`) and the phosphate links between
 /// nucleosides (`pO`, `pS`). Bases are written in Kekulé form.
 const NUCLEOTIDE: &[(&str, &str)] = &[
+    // Chain ends: 5'-OH and 3'-H caps (R7-4).
+    ("5'", "*O"),
+    ("3'", "*[H]"),
+    ("5Urd", "*P(=O)(O)OCC1OC(N7C=CC(=O)NC7=O)C(O)C1O"),
     ("pO", "*P(=O)(O)*"),
     ("pS", "*P(=S)(O)*"),
     // 2'-Deoxynucleosides
@@ -591,6 +679,46 @@ static BY_NAME: LazyLock<HashMap<&'static str, (&'static str, Group)>> = LazyLoc
 /// The built-in SMILES of `name`, ignoring user definitions.
 pub fn builtin(name: &str) -> Option<&'static str> {
     BY_NAME.get(name).map(|x| x.0)
+}
+
+/// Generic atoms a nickname may hold, as written in its SMILES, the
+/// element name Bondpaper gives them, and the placeholder atom map of `*`
+/// that carries them through the SMILES reader and writer (R7-4).
+const GENERIC_ATOMS: [(&str, &str, u16); 2] = [("[R]", "R", 901), ("[N,O]", "[N,O]", 902)];
+
+/// The structure of a nickname's SMILES. Besides plain SMILES it reads the
+/// generic atoms `[R]` (any group) and `[N,O]` (N or O), which the
+/// ambiguous residues Xaa, Asx and Glx use.
+pub fn parse(smiles: &str) -> Result<crate::model::Doc, String> {
+    let mut s = smiles.to_string();
+    for (text, _, tag) in GENERIC_ATOMS {
+        s = s.replace(text, &format!("[*:{tag}]"));
+    }
+    let mut d = crate::model::Doc::from_smiles(&s)?;
+    for a in &mut d.atoms {
+        if let Some(g) = GENERIC_ATOMS.iter().find(|g| a.e == "*" && a.map == g.2) {
+            a.e = g.1.into();
+            a.map = 0;
+        }
+    }
+    Ok(d)
+}
+
+/// SMILES of a nickname structure, writing its generic atoms as `[R]` and
+/// `[N,O]` (the inverse of [`parse`]).
+pub fn write(d: &crate::model::Doc) -> Result<String, String> {
+    let mut d = d.clone();
+    for a in &mut d.atoms {
+        if let Some(g) = GENERIC_ATOMS.iter().find(|g| a.e == g.1) {
+            a.e = "*".into();
+            a.map = g.2;
+        }
+    }
+    let mut s = d.smiles()?;
+    for (text, _, tag) in GENERIC_ATOMS {
+        s = s.replace(&format!("[*:{tag}]"), text);
+    }
+    Ok(s)
 }
 
 /// Section of `name`: its built-in section, else [`Group::User`].
@@ -719,7 +847,13 @@ fn sorted() -> Sorted {
     v.sort_by_key(|s| (s.to_lowercase(), s.clone()));
     // Divalent names spelled like formulas (C2H4, C10H20) are not split out
     // of longer formula labels: "C2H4Cl" stays a formula.
-    let mut lex: Vec<String> = v.iter().filter(|n| !divalent_formula(n)).cloned().collect();
+    // Whole molecules (S8) only stand alone: "S8" inside a longer label
+    // stays a formula.
+    let mut lex: Vec<String> = v
+        .iter()
+        .filter(|n| !divalent_formula(n) && nickname(n).is_some_and(|s| s.contains('*')))
+        .cloned()
+        .collect();
     lex.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let out = (Arc::new(v), Arc::new(lex));
     *sorted_cache().write().unwrap() = Some((generation, out.clone()));

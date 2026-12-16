@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 pub const RECENT_MAX: usize = 10;
 /// Extensions Bondpaper opens.
 /// RDfile, RGfile and metafile pictures with an embedded structure (R4-8).
-pub const OPENABLE: [&str; 16] = [
+pub const OPENABLE: [&str; 17] = [
     "bond", "cdx", "cdxml", "cml", "mol", "rxn", "sdf", "smi", "rdf", "rgf", "emf", "wmf",
     // R6-6: JCAMP-DX spectra and CIF crystal structures.
     "jdx", "dx", "jcamp", "cif",
+    // R7-6: Galactic SPC spectra.
+    "spc",
 ];
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -81,6 +83,8 @@ pub fn read_doc(path: &Path) -> Result<Doc> {
         .to_lowercase();
     if ext == "cdx" {
         Doc::from_cdx(&std::fs::read(path).map_err(|e| e.to_string())?)
+    } else if ext == "spc" {
+        crate::spc::doc_from_spc(&std::fs::read(path).map_err(|e| e.to_string())?)
     } else if matches!(ext.as_str(), "jdx" | "dx" | "jcamp" | "cif") {
         // Spectra and CIF files are often Latin-1 (R6-6).
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;

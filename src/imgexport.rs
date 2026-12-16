@@ -356,7 +356,20 @@ pub enum Prim {
         font: Option<String>,
         left: bool,
         width: f32,
+        /// Clockwise turn (radians) about the text's centre (R7-1).
+        angle: f32,
     },
+}
+
+/// Left end of the baseline of a text primitive turned by `angle` about
+/// the text's centre (R7-1 rotated captions).
+pub fn baseline_start(p: V, left: bool, width: f32, size: f32, angle: f32) -> V {
+    let c = if left { V::new(p.x + width * 0.5, p.y) } else { p };
+    c + emath::Rot2::from_angle(angle) * V::new(-width * 0.5, size * 0.35)
+}
+/// GDI font escapement (tenths of a degree counter-clockwise on screen).
+pub fn escapement(angle: f32) -> i32 {
+    ((-angle.to_degrees() * 10.).round() as i32).rem_euclid(3600)
 }
 
 /// The drawing as primitives in points, with the page size in points. The
@@ -378,6 +391,7 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
                 italic: s.flags & 2 != 0,
                 font: s.font.clone().or_else(|| label.caption_font.clone()),
                 left: true,
+                angle: s.angle,
             }),
             Mark::Path(pts, pen) => out.push(Prim::Poly {
                 pts,
@@ -415,6 +429,7 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
                     font: label.label_font.clone(),
                     left: false,
                     width,
+                    angle: 0.,
                 })
             }
         }
@@ -434,9 +449,18 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
                 }
             }
             Prim::Dot { c, r, .. } => add(*c - V::splat(*r), *c + V::splat(*r)),
-            Prim::Text { p, size, left, width, .. } => {
+            Prim::Text { p, size, left, width, angle, .. } => {
                 let x0 = if *left { p.x } else { p.x - width * 0.5 };
-                add(V::new(x0, p.y - size * 0.5), V::new(x0 + width, p.y + size * 0.5))
+                if *angle == 0. {
+                    add(V::new(x0, p.y - size * 0.5), V::new(x0 + width, p.y + size * 0.5))
+                } else {
+                    let c = V::new(x0 + width * 0.5, p.y);
+                    let r = emath::Rot2::from_angle(*angle);
+                    for corner in [V::new(-1., -1.), V::new(1., -1.), V::new(1., 1.), V::new(-1., 1.)] {
+                        let q = c + r * V::new(corner.x * width * 0.5, corner.y * size * 0.5);
+                        add(q, q)
+                    }
+                }
             }
         }
     }
@@ -463,7 +487,7 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
             fill,
         },
         Prim::Dot { c, r, rgb } => Prim::Dot { c: to(c), r: r * k, rgb },
-        Prim::Text { p, text, size, rgb, bold, italic, font, left, width } => Prim::Text {
+        Prim::Text { p, text, size, rgb, bold, italic, font, left, width, angle } => Prim::Text {
             p: to(p),
             text,
             size: size * k,
@@ -473,6 +497,7 @@ pub fn prims(d: &Doc, colored: bool) -> (Vec<Prim>, V) {
             font,
             left,
             width: width * k,
+            angle,
         },
     }));
     (prims, size)

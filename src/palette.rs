@@ -164,9 +164,14 @@ pub fn groups() -> Vec<Group> {
         }),
         // Peak assignment for spectra (R6-6) beside the other analytical
         // objects.
-        g("tlc", "Chromatography", tools(&[Tlc, Gel, PeakAssign])),
+        g("tlc", "Chromatography", tools(&[Tlc, Gel, PeakAssign, Integrate])),
         // BioDraw shapes (R6-5).
-        g("bio", "Bio shapes", tools(&crate::bioshapes::BioKind::PALETTE.map(Bio))),
+        g("bio", "Bio shapes", {
+            let mut v = tools(&crate::bioshapes::BioKind::PALETTE.map(Bio));
+            // Plasmid maps (R7-6).
+            v.push(Choice::Tool(Plasmid));
+            v
+        }),
         // The Table tool has its own button (R5-1).
         g("table", "Table", tools(&[Table])),
     ]
@@ -454,6 +459,33 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Plasmid => {
+            // A ring with one arc region and a marker tick.
+            p.circle_stroke(o, 9., Stroke::new(1.1, color));
+            let arc: Vec<Pos2> = (0..=12).map(|i| {
+                let a = (-80. + i as f32 * 9.).to_radians();
+                o + vec2(a.cos(), a.sin()) * 9.
+            }).collect();
+            p.add(Shape::line(arc, Stroke::new(3.2, color)));
+            p.line_segment([o + vec2(-9., 0.), o + vec2(-13., 0.)], Stroke::new(1.1, color));
+        }
+        Integrate => {
+            // A peak with its running integral.
+            let peak: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -13. + i as f32 * 1.6;
+                    o + vec2(x, 9. - 12. * (-(x * x) / 8.).exp())
+                })
+                .collect();
+            p.add(Shape::line(peak, Stroke::new(1.1, color)));
+            let s: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -8. + i as f32;
+                    o + vec2(x, -2. - 8. / (1. + (-(x) * 0.9).exp()))
+                })
+                .collect();
+            p.add(Shape::line(s, Stroke::new(1.4, color)));
         }
         PeakAssign => {
             // A small spectrum with one peak tied to an atom.

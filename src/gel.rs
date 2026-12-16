@@ -697,7 +697,10 @@ impl Gel {
         };
         let on = |k: &str, d: bool| n.attribute(k).map_or(d, |v| v == "yes");
         let mut g = Gel::new(a.min(c), 1);
-        g.size = (a - c).abs();
+        // At least the smallest gel (as for TLC plates): a minimum-size gel
+        // from a drawing whose bonds are longer than L shrinks below it
+        // when read back and would otherwise be dropped.
+        g.size = (a - c).abs().max(vec2(20., 40.));
         g.well = f(n, "BondpaperWell").map_or(18., |v| v * scale);
         g.bottom = f(n, "BondpaperBottom").map_or(12., |v| v * scale);
         let room = (g.size.y - 10.).max(0.);

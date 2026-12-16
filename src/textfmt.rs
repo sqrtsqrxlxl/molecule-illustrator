@@ -29,6 +29,9 @@ pub enum LabelAlign {
     Right,
     /// Stacked Above: the other tokens sit above the attachment token.
     Above,
+    /// Stacked Below: the other tokens sit below the attachment token
+    /// (R7-1; ChemDraw `LabelAlignment="Below"`).
+    Below,
 }
 
 /// Per-atom label formatting. Stored on `Atom::label_fmt`.
@@ -236,17 +239,6 @@ pub fn style_marks(a: &Atom, label_size: f32, marks: &mut [Mark]) {
     }
 }
 
-/// Side (+1 right, -1 left) for the hydrogens of an element label, from the
-/// atom's alignment and the automatic choice `auto`.
-pub fn h_side(a: &Atom, auto: f32) -> f32 {
-    match a.label_fmt.align {
-        LabelAlign::Left | LabelAlign::Center | LabelAlign::Above => 1.,
-        LabelAlign::Right => -1.,
-        LabelAlign::Auto if crate::prefs::label_options().0 => auto,
-        LabelAlign::Auto => 1.,
-    }
-}
-
 /// Show Atom ID marks (the atom's index, as in the Info window).
 pub fn id_marks(d: &Doc) -> Vec<Mark> {
     d.atoms
@@ -384,7 +376,7 @@ impl Editor {
             TextOp::Align(j, l) => {
                 // Stacked Above and Automatic are label alignments; captions
                 // keep theirs. Justified is a caption alignment.
-                if !matches!(l, LabelAlign::Above | LabelAlign::Auto) || *j != Justify::Left {
+                if !matches!(l, LabelAlign::Above | LabelAlign::Below | LabelAlign::Auto) || *j != Justify::Left {
                     for &i in &notes {
                         d.notes[i].2.align = *j
                     }
@@ -485,6 +477,7 @@ impl Editor {
             FlushRight => TextOp::Align(Justify::Right, LabelAlign::Right),
             Justified => TextOp::Align(Justify::Justified, LabelAlign::Auto),
             StackedAbove => TextOp::Align(Justify::Left, LabelAlign::Above),
+            StackedBelow => TextOp::Align(Justify::Left, LabelAlign::Below),
             Automatic => TextOp::Align(Justify::Left, LabelAlign::Auto),
             InterpretChemically => TextOp::Interpret,
             Font => {
@@ -552,7 +545,7 @@ impl Editor {
             self.item(ui, ctx, c)
         }
         ui.separator();
-        for c in [FlushLeft, Centered, FlushRight, Justified, StackedAbove, Automatic] {
+        for c in [FlushLeft, Centered, FlushRight, Justified, StackedAbove, StackedBelow, Automatic] {
             self.item(ui, ctx, c)
         }
         ui.separator();
@@ -615,6 +608,7 @@ impl Editor {
                 Cmd::Centered,
                 Cmd::FlushRight,
                 Cmd::StackedAbove,
+                Cmd::StackedBelow,
                 Cmd::Automatic,
             ] {
                 self.item(ui, &ctx, c)

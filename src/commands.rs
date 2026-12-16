@@ -268,6 +268,8 @@ pub enum Cmd {
     Welcome,
     // Second view (R6-6, `crate::splitter`).
     Splitter,
+    // R7-1: Text ▸ Stacked Below.
+    StackedBelow,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -550,6 +552,7 @@ pub const TABLE: &[Row] = {
         (GettingStarted, M::Help, "Getting Started", None),
         (Welcome, M::Help, "Welcome Panel", None),
         (Splitter, M::View, "Add Splitter", k(C, C, C, K::S)),
+        (StackedBelow, M::Text, "Stacked Below", None),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -728,6 +731,8 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::AtomMap => "Reaction Map",
         Tool::Table => "Table",
         Tool::PeakAssign => "Assign Peak",
+        Tool::Plasmid => "Plasmid Map",
+        Tool::Integrate => "Integrate",
         Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
         Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
         Tool::Query(_) => "Stereo Flag",
@@ -989,7 +994,7 @@ impl Editor {
     pub fn copy_as_text(&self, cmd: Cmd) -> crate::files::Result<String> {
         let d = self.export_doc();
         match cmd {
-            Cmd::CopyCdxml => d.check_unmapped().map(|_| d.cdxml()),
+            Cmd::CopyCdxml => Ok(d.cdxml()),
             Cmd::CopySmiles => d.smiles(),
             Cmd::CopyMolV3000 => mol_v3000(&d),
             Cmd::CopyHelm => crate::biopolymer::helm_text(&d),
@@ -1124,7 +1129,7 @@ impl Editor {
             AddMultiCenterAttachment | AddVariableAttachment => self.can_attach(),
             Formula | Justified | LineSpacing => !s.notes.is_empty(),
             Plain | Bold | Italic | Underline | Subscript | Superscript | FlushLeft | Centered
-            | FlushRight | StackedAbove | Automatic | Font | SizeOther | InterpretChemically => {
+            | FlushRight | StackedAbove | StackedBelow | Automatic | Font | SizeOther | InterpretChemically => {
                 self.text_targets()
             }
             ShowAtomId => !self.doc.atoms.is_empty(),
@@ -1417,7 +1422,7 @@ impl Editor {
                 });
                 repeatable = true
             }
-            FlushLeft | Centered | FlushRight | Justified | StackedAbove | Automatic
+            FlushLeft | Centered | FlushRight | Justified | StackedAbove | StackedBelow | Automatic
             | InterpretChemically => {
                 self.exec_text(cmd);
                 repeatable = true

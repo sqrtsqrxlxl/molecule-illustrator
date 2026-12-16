@@ -108,8 +108,9 @@ impl Doc {
         items.extend(self.figures.iter().flat_map(|f| f.marks()));
         let vals = self.valences();
         let style = self.style;
+        let degrees = crate::cdxml_attrs::carbon_degrees(self);
         let visible = |i: usize| {
-            !crate::attach::hidden(self, i) && (self.atoms[i].show_c.unwrap_or(style.show_c)
+            !crate::attach::hidden(self, i) && (self.atoms[i].show_c.unwrap_or_else(|| style.show_c || crate::cdxml_attrs::carbon_shown(self, i, &degrees))
                 || self.atoms[i].isotope != 0
                 || !self.atoms[i].radical.absent() && !crate::symbols::radical_shown(self, i)
                 || self.atoms[i].lone_pairs > 0
@@ -175,7 +176,7 @@ impl Doc {
                     c,
                 ))
             }
-            let h = if crate::query::relabeled(a) {
+            let h = if crate::query::relabeled(a) || crate::cdxml_attrs::hides_h(self, i) {
                 0
             } else {
                 self.hydrogens(i, vals[i])
@@ -197,10 +198,18 @@ impl Doc {
             } else {
                 1.
             };
-            // Text alignment and the Automatic Label Alignment preference.
-            let sign = crate::textfmt::h_side(a, auto);
+            // Text alignment and the Automatic Label Alignment preference;
+            // Stacked Above/Below put the hydrogens over or under (R7-1).
+            let place = crate::cdxml_attrs::h_place(self, a, auto);
+            let sign = place.unwrap_or(1.);
             let spacing = if a.e.len() > 1 { 17. } else { 13. };
-            if h > 0 {
+            if let (Err(dy), true) = (place, h > 0) {
+                let w = if h > 1 { 5. } else { 0. };
+                items.push(Text(a.p + vec2(-w, dy * 20.), "H".into(), 18., c));
+                if h > 1 {
+                    items.push(Text(a.p + vec2(10. - w, dy * 20. + 5.), h.to_string(), 12., c))
+                }
+            } else if h > 0 {
                 let extra = if h > 1 && sign < 0. { 7. } else { 0. };
                 items.push(Text(
                     a.p + vec2(sign * (spacing + extra), 0.),
@@ -290,15 +299,18 @@ impl Doc {
             crate::gestures::turn_label(a, &mut items[first..]);
         }
         items.extend(crate::query::marks(self));
+        // Kept ChemDraw object tags such as residue IDs (R7-1).
+        items.extend(crate::cdxml_attrs::marks(self));
         for arrow in &self.arrows {
-            match arrow.5.color {
-                Some(rgb) => items.extend(
+            // Colour and per-arrow line width (R7-1).
+            match (arrow.5.color, arrow.5.line_width) {
+                (None, None) => items.extend(arrow.marks()),
+                (rgb, w) => items.extend(
                     arrow
                         .marks()
                         .into_iter()
-                        .map(|m| crate::colors::tint(m, rgb, style.stroke)),
+                        .map(|m| crate::colors::tint(m, rgb.unwrap_or(style.ink), w.unwrap_or(style.stroke))),
                 ),
-                None => items.extend(arrow.marks()),
             }
         }
         items.extend(crate::colors::symbol_marks(self));

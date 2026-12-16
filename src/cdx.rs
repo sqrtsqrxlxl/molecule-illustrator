@@ -203,6 +203,16 @@ const JUSTIFY: Names = &[
     ("Below", 4),
     ("Auto", 5),
 ];
+/// Label alignment of a node's text (R7-1; values from ChemDraw's CDX).
+const LABEL_ALIGN: Names = &[
+    ("Auto", 0),
+    ("Left", 1),
+    ("Center", 2),
+    ("Right", 3),
+    ("Above", 4),
+    ("Below", 5),
+    ("Best", 6),
+];
 const GRAPHIC: Names = &[
     ("Undefined", 0),
     ("Line", 1),
@@ -275,6 +285,29 @@ const BRACKET: Names = &[
     ("Curly", 4),
     ("Round", 5),
 ];
+const BRACKET_USAGE: Names = &[
+    ("Unspecified", 0),
+    ("Unused1", 1),
+    ("Unused2", 2),
+    ("SRU", 3),
+    ("Monomer", 4),
+    ("Mer", 5),
+    ("Copolymer", 6),
+    ("CopolymerAlternating", 7),
+    ("CopolymerRandom", 8),
+    ("CopolymerBlock", 9),
+    ("Crosslink", 10),
+    ("Graft", 11),
+    ("Modification", 12),
+    ("Component", 13),
+    ("MixtureUnordered", 14),
+    ("MixtureOrdered", 15),
+    ("MultipleGroup", 16),
+    ("Generic", 17),
+    ("Anypolymer", 18),
+];
+const REPEAT_PATTERN: Names = &[("HeadToTail", 0), ("HeadToHead", 1), ("EitherUnknown", 2)];
+const FLIP_TYPE: Names = &[("Unspecified", 0), ("NoFlip", 1), ("Flip", 2)];
 const SYMBOL: Names = &[
     ("LonePair", 0),
     ("Electron", 1),
@@ -388,6 +421,18 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("HeadSize", 0x0a20, I16),
     ("AngularSize", 0x0a21, Tenths),
     ("CurvePoints", 0x0a23, Points),
+    // Bracketed groups (R7-3: written as private properties before, so
+    // ChemDraw saw brackets without their usage, repeat count or label).
+    ("BracketUsage", 0x0a24, Enum8(BRACKET_USAGE)),
+    ("PolymerRepeatPattern", 0x0a25, Enum8(REPEAT_PATTERN)),
+    ("PolymerFlipType", 0x0a26, Enum8(FLIP_TYPE)),
+    ("BracketedObjectIDs", 0x0a27, IdList),
+    ("RepeatCount", 0x0a28, F64),
+    ("ComponentOrder", 0x0a29, I16),
+    ("SRULabel", 0x0a2a, Str),
+    ("GraphicID", 0x0a2b, Id),
+    ("BondID", 0x0a2c, Id),
+    ("InnerAtomID", 0x0a2d, Id),
     // Arrowheads as ChemDraw numbers them (round-6 review: every arrow in
     // the installed .ctp files has 0x0a2f = type and 0x0a30/0x0a31 = centre
     // size and width; Bondpaper before had head, tail and type elsewhere,
@@ -426,6 +471,27 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("ReactionStepArrows", 0x0c04, IdList),
     ("ReactionStepObjectsAboveArrow", 0x0c05, IdList),
     ("ReactionStepObjectsBelowArrow", 0x0c06, IdList),
+    ("ReactionStepAtomMap", 0x0c07, IdList),
+    ("ReactionStepAtomMapManual", 0x0c08, IdList),
+    ("ReactionStepAtomMapAuto", 0x0c09, IdList),
+    // Display attributes (R7-1). Numbers checked against the CDX in the
+    // installed ChemDraw templates: 0x0205 on texts holds degrees × 65536,
+    // 0x0705 on node labels 1–5 (Left, Center, Right, Above, Below), the
+    // document carries 0x043b/0x060d/0x0442–0x0444 as one byte each, pages
+    // 0x080f/0x0810, bonds 0x0608/0x0609 and rounded rectangles 0x0a3c.
+    ("RotationAngle", 0x0205, Id),
+    ("LabelAlignment", 0x0705, Enum8(LABEL_ALIGN)),
+    ("ShowAtomStereo", 0x043b, Bool),
+    ("ShowTerminalCarbonLabels", 0x0442, Bool),
+    ("ShowNonTerminalCarbonLabels", 0x0443, Bool),
+    ("HideImplicitHydrogens", 0x0444, Bool),
+    ("BeginAttach", 0x0608, I8),
+    ("EndAttach", 0x0609, I8),
+    ("ShowBondStereo", 0x060d, Bool),
+    ("PrintMargins", 0x0802, Rect),
+    ("WidthPages", 0x080f, I16),
+    ("HeightPages", 0x0810, I16),
+    ("CornerRadius", 0x0a3c, I16),
     // Spectra (R6-6); the data points are the element's text (`SPECTRUM_DATA`).
     ("XSpacing", 0x1000, F64),
     ("XLow", 0x1001, F64),
@@ -1285,7 +1351,7 @@ impl Doc {
     }
     /// The whole drawing as CDX (the CDXML object tree in binary form).
     pub fn to_cdx(&self) -> Result<Vec<u8>> {
-        self.check_unmapped()?;
+        // Atom maps travel as reaction-step maps (R7-1).
         from_cdxml(&self.cdxml())
     }
 }

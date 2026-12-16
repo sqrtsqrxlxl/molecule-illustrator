@@ -1,0 +1,35 @@
+# What each ChemDraw-authored fixture should read as in Bondpaper.
+#
+# Files in this folder are drawn and saved in ChemDraw by a person, following
+# tools/chemdraw_check.md (part 1). Nothing here is copied from the ChemDraw
+# installation. src/tests_r7_3.rs checks every .cdx and .cdxml present; rows
+# for files that are not here yet are skipped.
+#
+# Format: name key=value key=value ...   (a name without extension covers both
+# name.cdx and name.cdxml). Keys: atoms bonds captions arrows figures brackets
+# spectra plates gels lanes grids tables symbols attachments ring_fills
+# highlights maps isotopes charges radicals queries stereo_groups stereo_flags
+# shown_stereo rotated_captions data annotations schemes pages_across
+# pages_down, and formula (Hill order, isotopes folded into their element).
+# If a drawing had to differ from the protocol, fix its row here.
+
+01_tlc_plate            plates=1 lanes=3 formula=C7H6O2
+02_gel                  gels=1 lanes=4
+03_stoichiometry        grids=1 arrows=1 formula=C8H20O6
+04_spectrum             spectra=1
+05_rgroup_table         # generic checks only (the R-group members add to the formula)
+06_query                queries=1
+07_enhanced_stereo      stereo_groups=1 formula=C3H7NO2
+08_mapped_reaction      maps=6 arrows=1 formula=C4H10O2
+09_highlight_fill       ring_fills=1 formula=C7H6O2
+10_polymer_sru          brackets=1 formula=C4H10
+11_multiple_group       brackets=1 formula=C4H12O2
+12_multicenter          attachments=1 formula=C6H6Cr
+13_variable_attachment  attachments=1 formula=C7H7Cl
+14_isotope_radical_ion  isotopes=1 radicals=1 charges=2 formula=C2H11ClN
+15_rotated_caption      captions=1 rotated_captions=1
+16_stacked_labels       formula=C3H9NO
+17_shown_stereo         shown_stereo=1 formula=C3H7NO2
+18_data_annotation      data=1 formula=C2H4O2
+19_two_pages            pages_across=2 formula=C20H42
+20_arrows_orbitals      arrows=6

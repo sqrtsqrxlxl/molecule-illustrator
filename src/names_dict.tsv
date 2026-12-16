@@ -1,0 +1,1605 @@
+# Bondpaper Name to Structure dictionary (R7-2).
+# Written from chemical knowledge for this project.
+# Columns, tab-separated: names (preferred first, "|" between names), SMILES
+# with stereochemistry, CAS Registry Number (may be empty).
+# "## <category>" starts a section. Lines starting with "#" are comments.
+## common
+methane	C	74-82-8
+ethane	CC	74-84-0
+propane	CCC	74-98-6
+butane|n-butane	CCCC	106-97-8
+pentane|n-pentane	CCCCC	109-66-0
+hexane|n-hexane|hexanes	CCCCCC	110-54-3
+heptane|n-heptane	CCCCCCC	142-82-5
+octane|n-octane	CCCCCCCC	111-65-9
+isobutane	CC(C)C	75-28-5
+isopentane	CCC(C)C	78-78-4
+neopentane	CC(C)(C)C	463-82-1
+ethene|ethylene	C=C	74-85-1
+propene|propylene	CC=C	115-07-1
+1,3-butadiene|butadiene	C=CC=C	106-99-0
+ethyne|acetylene	C#C	74-86-2
+propyne	CC#C	74-99-7
+cyclopropane	C1CC1	75-19-4
+cyclobutane	C1CCC1	287-23-0
+cyclopentane	C1CCCC1	287-92-3
+cyclohexane	C1CCCCC1	110-82-7
+cycloheptane	C1CCCCCC1	291-64-5
+cyclohexene	C1=CCCCC1	110-83-8
+benzene	c1ccccc1	71-43-2
+toluene	Cc1ccccc1	108-88-3
+phenol	Oc1ccccc1	108-95-2
+aniline	Nc1ccccc1	62-53-3
+styrene	C=Cc1ccccc1	100-42-5
+xylene|o-xylene	Cc1ccccc1C	95-47-6
+m-xylene	Cc1cccc(C)c1	108-38-3
+p-xylene	Cc1ccc(C)cc1	106-42-3
+naphthalene	c1ccc2ccccc2c1	91-20-3
+anthracene	c1ccc2cc3ccccc3cc2c1	120-12-7
+phenanthrene	c1ccc2c(c1)ccc1ccccc12	85-01-8
+biphenyl	c1ccc(cc1)-c1ccccc1	92-52-4
+benzaldehyde	O=Cc1ccccc1	100-52-7
+benzoic acid	OC(=O)c1ccccc1	65-85-0
+acetophenone	CC(=O)c1ccccc1	98-86-2
+benzonitrile	N#Cc1ccccc1	100-47-0
+nitrobenzene	[O-][N+](=O)c1ccccc1	98-95-3
+chlorobenzene	Clc1ccccc1	108-90-7
+bromobenzene	Brc1ccccc1	108-86-1
+fluorobenzene	Fc1ccccc1	462-06-6
+anisole	COc1ccccc1	100-66-3
+benzyl alcohol	OCc1ccccc1	100-51-6
+catechol|pyrocatechol	Oc1ccccc1O	120-80-9
+hydroquinone	Oc1ccc(O)cc1	123-31-9
+resorcinol	Oc1cccc(O)c1	108-46-3
+salicylic acid	OC(=O)c1ccccc1O	69-72-7
+methanol|MeOH|methyl alcohol	CO	67-56-1
+ethanol|EtOH|ethyl alcohol	CCO	64-17-5
+propanol|1-propanol|n-propanol	CCCO	71-23-8
+isopropanol|2-propanol|IPA|iPrOH|isopropyl alcohol	CC(C)O	67-63-0
+butanol|1-butanol|n-butanol|n-BuOH	CCCCO	71-36-3
+tert-butanol|t-BuOH|tert-butyl alcohol	CC(C)(C)O	75-65-0
+ethylene glycol	OCCO	107-21-1
+glycerol|glycerin	OCC(O)CO	56-81-5
+diethyl ether|ether|Et2O	CCOCC	60-29-7
+dimethyl ether	COC	115-10-6
+tetrahydrofuran|thf	C1CCOC1	109-99-9
+1,4-dioxane|dioxane	C1COCCO1	123-91-1
+furan	c1ccoc1	110-00-9
+thiophene	c1ccsc1	110-02-1
+pyrrole	c1cc[nH]c1	109-97-7
+pyridine|py	c1ccncc1	110-86-1
+pyrimidine	c1cncnc1	289-95-2
+imidazole	c1c[nH]cn1	288-32-4
+indole	c1ccc2[nH]ccc2c1	120-72-9
+quinoline	c1ccc2ncccc2c1	91-22-5
+piperidine	C1CCNCC1	110-89-4
+pyrrolidine	C1CCNC1	123-75-1
+morpholine	C1COCCN1	110-91-8
+piperazine	C1CNCCN1	110-85-0
+formaldehyde	C=O	50-00-0
+acetaldehyde	CC=O	75-07-0
+acetone	CC(C)=O	67-64-1
+butanone|2-butanone|MEK|methyl ethyl ketone	CCC(C)=O	78-93-3
+cyclohexanone	O=C1CCCCC1	108-94-1
+formic acid	OC=O	64-18-6
+acetic acid|AcOH|HOAc|glacial acetic acid	CC(O)=O	64-19-7
+propionic acid|propanoic acid	CCC(O)=O	79-09-4
+butyric acid	CCCC(O)=O	107-92-6
+oxalic acid	OC(=O)C(O)=O	144-62-7
+malonic acid	OC(=O)CC(O)=O	141-82-2
+succinic acid	OC(=O)CCC(O)=O	110-15-6
+citric acid	OC(=O)CC(O)(CC(O)=O)C(O)=O	77-92-9
+lactic acid	CC(O)C(O)=O	50-21-5
+pyruvic acid	CC(=O)C(O)=O	127-17-3
+acrylic acid	C=CC(O)=O	79-10-7
+methyl acetate	COC(C)=O	79-20-9
+ethyl acetate|EtOAc|AcOEt	CCOC(C)=O	141-78-6
+acetic anhydride|Ac2O	CC(=O)OC(C)=O	108-24-7
+acetyl chloride|AcCl	CC(Cl)=O	75-36-5
+acetamide	CC(N)=O	60-35-5
+formamide	NC=O	75-12-7
+dmf|dimethylformamide|N,N-dimethylformamide	CN(C)C=O	68-12-2
+urea	NC(N)=O	57-13-6
+acetonitrile|MeCN|ACN	CC#N	75-05-8
+dmso|dimethyl sulfoxide	CS(C)=O	67-68-5
+methylamine	CN	74-89-5
+dimethylamine	CNC	124-40-3
+trimethylamine	CN(C)C	75-50-3
+ethylamine	CCN	75-04-7
+triethylamine|TEA|Et3N|NEt3	CCN(CC)CC	121-44-8
+ammonia	N	7664-41-7
+water	O	7732-18-5
+hydrazine	NN	302-01-2
+chloromethane|methyl chloride	CCl	74-87-3
+dichloromethane|DCM|methylene chloride|CH2Cl2	ClCCl	75-09-2
+chloroform|CHCl3|trichloromethane	ClC(Cl)Cl	67-66-3
+carbon tetrachloride|CCl4|tetrachloromethane	ClC(Cl)(Cl)Cl	56-23-5
+bromoethane|ethyl bromide	CCBr	74-96-4
+iodomethane|methyl iodide|MeI	CI	74-88-4
+trifluoroacetic acid|tfa	OC(=O)C(F)(F)F	76-05-1
+glycine|Gly	NCC(O)=O	56-40-6
+alanine|L-alanine|Ala	C[C@H](N)C(O)=O	56-41-7
+valine|L-valine|Val	CC(C)[C@H](N)C(O)=O	72-18-4
+leucine|L-leucine|Leu	CC(C)C[C@H](N)C(O)=O	61-90-5
+serine|L-serine|Ser	N[C@@H](CO)C(O)=O	56-45-1
+cysteine|L-cysteine|Cys	N[C@@H](CS)C(O)=O	52-90-4
+phenylalanine|L-phenylalanine|Phe	N[C@@H](Cc1ccccc1)C(O)=O	63-91-2
+tyrosine|L-tyrosine|Tyr	N[C@@H](Cc1ccc(O)cc1)C(O)=O	60-18-4
+tryptophan|L-tryptophan|Trp	N[C@@H](Cc1c[nH]c2ccccc12)C(O)=O	73-22-3
+glucose|D-glucose|dextrose	OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O	50-99-7
+fructose|D-fructose	OC[C@@]1(O)OC[C@@H](O)[C@@H](O)[C@@H]1O	57-48-7
+sucrose|saccharose|table sugar	OC[C@H]1O[C@H](O[C@]2(CO)O[C@H](CO)[C@@H](O)[C@@H]2O)[C@H](O)[C@@H](O)[C@@H]1O	57-50-1
+aspirin|acetylsalicylic acid	CC(=O)Oc1ccccc1C(O)=O	50-78-2
+paracetamol|acetaminophen	CC(=O)Nc1ccc(O)cc1	103-90-2
+ibuprofen	CC(C)Cc1ccc(cc1)C(C)C(O)=O	15687-27-1
+naproxen	COc1ccc2cc(ccc2c1)[C@H](C)C(O)=O	22204-53-1
+caffeine	CN1C=NC2=C1C(=O)N(C)C(=O)N2C	58-08-2
+nicotine	CN1CCC[C@H]1c1cccnc1	54-11-5
+theobromine	CN1C=NC2=C1C(=O)NC(=O)N2C	83-67-0
+adenine	Nc1ncnc2[nH]cnc12	73-24-5
+guanine	NC1=NC2=C(N=CN2)C(=O)N1	73-40-5
+cytosine	NC1=NC(=O)NC=C1	71-30-7
+thymine	CC1=CNC(=O)NC1=O	65-71-4
+uracil	O=C1C=CNC(=O)N1	66-22-8
+penicillin g|benzylpenicillin	CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(O)=O	61-33-6
+morphine	CN1CC[C@]23[C@@H]4[C@H]1CC5=C2C(=C(C=C5)O)O[C@H]3[C@H](C=C4)O	57-27-2
+cholesterol	CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	57-88-5
+dopamine	NCCc1ccc(O)c(O)c1	51-61-6
+serotonin|5-hydroxytryptamine|5-HT	NCCc1c[nH]c2ccc(O)cc12	50-67-9
+adrenaline|epinephrine	CNC[C@H](O)c1ccc(O)c(O)c1	51-43-4
+menthol|(-)-menthol|L-menthol	CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O	2216-51-5
+camphor|(+)-camphor	CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2	464-49-3
+vanillin	COc1cc(C=O)ccc1O	121-33-5
+limonene|(R)-limonene|D-limonene	CC1=CC[C@@H](CC1)C(C)=C	5989-27-5
+ethyl benzoate	CCOC(=O)c1ccccc1	93-89-0
+benzophenone	O=C(c1ccccc1)c1ccccc1	119-61-9
+hexamethyldisilazane|HMDS	C[Si](C)(C)N[Si](C)(C)C	999-97-3
+tms|tetramethylsilane	C[Si](C)(C)C	75-76-3
+sodium chloride|NaCl	[Na+].[Cl-]	7647-14-5
+hydrochloric acid|hydrogen chloride|HCl	Cl	7647-01-0
+sulfuric acid|H2SO4	OS(O)(=O)=O	7664-93-9
+nitric acid|HNO3	O[N+]([O-])=O	7697-37-2
+hydrogen peroxide|H2O2	OO	7722-84-1
+carbon dioxide|CO2	O=C=O	124-38-9
+sodium hydroxide|NaOH	[Na+].[OH-]	1310-73-2
+potassium hydroxide|KOH	[K+].[OH-]	1310-58-3
+## solvent
+N,N-dimethylacetamide|DMA|DMAc|dimethylacetamide	CN(C)C(C)=O	127-19-5
+N-methyl-2-pyrrolidone|NMP|N-methylpyrrolidone|N-methylpyrrolidinone	CN1CCCC1=O	872-50-4
+hexamethylphosphoramide|HMPA|HMPT	CN(C)P(=O)(N(C)C)N(C)C	680-31-9
+1,2-dichloroethane|DCE|ethylene dichloride	ClCCCl	107-06-2
+2,2,2-trifluoroethanol|TFE|trifluoroethanol	OCC(F)(F)F	75-89-8
+1,1,1,3,3,3-hexafluoro-2-propanol|HFIP|hexafluoroisopropanol|hexafluoro-2-propanol	OC(C(F)(F)F)C(F)(F)F	920-66-1
+1,2-dimethoxyethane|DME|glyme|monoglyme	COCCOC	110-71-4
+diglyme|bis(2-methoxyethyl) ether	COCCOCCOC	111-96-6
+2-methyltetrahydrofuran|2-MeTHF|MeTHF	CC1CCCO1	96-47-9
+methyl tert-butyl ether|MTBE|tert-butyl methyl ether|TBME	COC(C)(C)C	1634-04-4
+cyclopentyl methyl ether|CPME	COC1CCCC1	5614-37-9
+diisopropyl ether|DIPE|isopropyl ether	CC(C)OC(C)C	108-20-3
+1,3-dimethyl-2-imidazolidinone|DMI|DMEU	CN1CCN(C)C1=O	80-73-9
+DMPU|N,N'-dimethylpropyleneurea|1,3-dimethyl-3,4,5,6-tetrahydro-2(1H)-pyrimidinone	CN1CCCN(C)C1=O	7226-23-5
+sulfolane|tetramethylene sulfone	O=S1(=O)CCCC1	126-33-0
+propylene carbonate	CC1COC(=O)O1	108-32-7
+ethylene carbonate	O=C1OCCO1	96-49-1
+dimethyl carbonate|DMC	COC(=O)OC	616-38-6
+diethyl carbonate	CCOC(=O)OCC	105-58-8
+nitromethane|MeNO2	C[N+]([O-])=O	75-52-5
+nitroethane	CC[N+]([O-])=O	79-24-3
+propionitrile|propanenitrile	CCC#N	107-12-0
+butyronitrile	CCCC#N	109-74-0
+benzotrifluoride|trifluorotoluene|PhCF3|α,α,α-trifluorotoluene	FC(F)(F)c1ccccc1	98-08-8
+1,2-dichlorobenzene|o-dichlorobenzene|ODCB|DCB	Clc1ccccc1Cl	95-50-1
+1,3-dichlorobenzene|m-dichlorobenzene	Clc1cccc(Cl)c1	541-73-1
+1,4-dichlorobenzene|p-dichlorobenzene	Clc1ccc(Cl)cc1	106-46-7
+1,2,4-trichlorobenzene	Clc1ccc(Cl)c(Cl)c1	120-82-1
+mesitylene|1,3,5-trimethylbenzene	Cc1cc(C)cc(C)c1	108-67-8
+ethylbenzene	CCc1ccccc1	100-41-4
+cumene|isopropylbenzene	CC(C)c1ccccc1	98-82-8
+tert-butylbenzene	CC(C)(C)c1ccccc1	98-06-6
+tetralin|1,2,3,4-tetrahydronaphthalene	C1CCc2ccccc2C1	119-64-2
+decalin|decahydronaphthalene	C1CCC2CCCCC2C1	91-17-8
+methylcyclohexane	CC1CCCCC1	108-87-2
+cyclooctane	C1CCCCCCC1	292-64-8
+isooctane|2,2,4-trimethylpentane	CC(C)CC(C)(C)C	540-84-1
+nonane|n-nonane	CCCCCCCCC	111-84-2
+decane|n-decane	CCCCCCCCCC	124-18-5
+undecane	CCCCCCCCCCC	1120-21-4
+dodecane|n-dodecane	CCCCCCCCCCCC	112-40-3
+hexadecane|cetane	CCCCCCCCCCCCCCCC	544-76-3
+2-methylpentane|isohexane	CCCC(C)C	107-83-5
+3-methylpentane	CCC(C)CC	96-14-0
+2,3-dimethylbutane	CC(C)C(C)C	79-29-8
+2-butanol|sec-butanol|sec-butyl alcohol|s-BuOH	CCC(C)O	78-92-2
+isobutanol|2-methyl-1-propanol|isobutyl alcohol	CC(C)CO	78-83-1
+1-pentanol|n-pentanol|amyl alcohol|pentan-1-ol	CCCCCO	71-41-0
+isoamyl alcohol|3-methyl-1-butanol|isopentyl alcohol	CC(C)CCO	123-51-3
+tert-amyl alcohol|2-methyl-2-butanol|t-amyl alcohol	CCC(C)(C)O	75-85-4
+1-hexanol|n-hexanol	CCCCCCO	111-27-3
+1-octanol|n-octanol|octanol	CCCCCCCCO	111-87-5
+2-ethylhexanol|2-ethyl-1-hexanol	CCCCC(CC)CO	104-76-7
+cyclohexanol	OC1CCCCC1	108-93-0
+cyclopentanol	OC1CCCC1	96-41-3
+propylene glycol|1,2-propanediol	CC(O)CO	57-55-6
+1,3-propanediol	OCCCO	504-63-2
+1,4-butanediol	OCCCCO	110-63-4
+diethylene glycol	OCCOCCO	111-46-6
+triethylene glycol	OCCOCCOCCO	112-27-6
+2-methoxyethanol|methyl cellosolve	COCCO	109-86-4
+2-ethoxyethanol|cellosolve	CCOCCO	110-80-5
+2-butoxyethanol|butyl cellosolve	CCCCOCCO	111-76-2
+ethanolamine|2-aminoethanol|monoethanolamine|MEA	NCCO	141-43-5
+diethanolamine|DEA	OCCNCCO	111-42-2
+triethanolamine|TEOA	OCCN(CCO)CCO	102-71-6
+ethylenediamine|en|1,2-diaminoethane	NCCN	107-15-3
+TMEDA|N,N,N',N'-tetramethylethylenediamine|tetramethylethylenediamine	CN(C)CCN(C)C	110-18-9
+PMDTA|PMDETA|N,N,N',N'',N''-pentamethyldiethylenetriamine	CN(C)CCN(C)CCN(C)C	3030-47-5
+diethylenetriamine|DETA	NCCNCCN	111-40-0
+diethylamine|Et2NH	CCNCC	109-89-7
+diisopropylamine|DIPA|iPr2NH	CC(C)NC(C)C	108-18-9
+dicyclohexylamine	C1CCC(CC1)NC1CCCCC1	101-83-7
+cyclohexylamine	NC1CCCCC1	108-91-8
+propylamine|n-propylamine	CCCN	107-10-8
+isopropylamine	CC(C)N	75-31-0
+butylamine|n-butylamine	CCCCN	109-73-9
+tert-butylamine	CC(C)(C)N	75-64-9
+benzylamine	NCc1ccccc1	100-46-9
+N-methylmorpholine|NMM	CN1CCOCC1	109-02-4
+N-methylpiperidine	CN1CCCCC1	626-67-5
+N-methylpyrrolidine	CN1CCCC1	120-94-5
+tributylamine|TBA|Bu3N	CCCCN(CCCC)CCCC	102-82-9
+tripropylamine	CCCN(CCC)CCC	102-69-2
+2,6-lutidine|2,6-dimethylpyridine	Cc1cccc(C)n1	108-48-5
+2,4,6-collidine|collidine|2,4,6-trimethylpyridine	Cc1cc(C)nc(C)c1	108-75-8
+2-picoline|2-methylpyridine|α-picoline	Cc1ccccn1	109-06-8
+3-picoline|3-methylpyridine|β-picoline	Cc1cccnc1	108-99-6
+4-picoline|4-methylpyridine|γ-picoline	Cc1ccncc1	108-89-4
+2,6-di-tert-butylpyridine	CC(C)(C)c1cccc(n1)C(C)(C)C	585-48-8
+2,6-di-tert-butyl-4-methylpyridine|DTBMP	Cc1cc(nc(c1)C(C)(C)C)C(C)(C)C	38222-83-2
+quinuclidine	C1CN2CCC1CC2	100-76-5
+deuterochloroform|chloroform-d|CDCl3	[2H]C(Cl)(Cl)Cl	865-49-6
+deuterium oxide|heavy water|D2O	[2H]O[2H]	7789-20-0
+DMSO-d6|dimethyl sulfoxide-d6	[2H]C([2H])([2H])S(=O)C([2H])([2H])[2H]	2206-27-1
+methanol-d4|CD3OD	[2H]OC([2H])([2H])[2H]	811-98-3
+acetone-d6	[2H]C([2H])([2H])C(=O)C([2H])([2H])[2H]	666-52-4
+benzene-d6|C6D6	[2H]c1c([2H])c([2H])c([2H])c([2H])c1[2H]	1076-43-3
+acetonitrile-d3|CD3CN	[2H]C([2H])([2H])C#N	2206-26-0
+carbon disulfide|CS2	S=C=S	75-15-0
+1,1,2,2-tetrachloroethane	ClC(Cl)C(Cl)Cl	79-34-5
+1,1,1-trichloroethane|methyl chloroform	CC(Cl)(Cl)Cl	71-55-6
+trichloroethylene|TCE	ClC=C(Cl)Cl	79-01-6
+tetrachloroethylene|perchloroethylene|PCE	ClC(Cl)=C(Cl)Cl	127-18-4
+dibromomethane|methylene bromide	BrCBr	74-95-3
+bromoform|tribromomethane	BrC(Br)Br	75-25-2
+diiodomethane|methylene iodide	ICI	75-11-6
+1,2-dibromoethane|ethylene dibromide	BrCCBr	106-93-4
+pentafluoropyridine	Fc1nc(F)c(F)c(F)c1F	700-16-3
+hexafluorobenzene	Fc1c(F)c(F)c(F)c(F)c1F	392-56-3
+ethyl formate	CCOC=O	109-94-4
+methyl formate	COC=O	107-31-3
+propyl acetate|n-propyl acetate	CCCOC(C)=O	109-60-4
+isopropyl acetate|iPrOAc	CC(C)OC(C)=O	108-21-4
+butyl acetate|n-butyl acetate	CCCCOC(C)=O	123-86-4
+isobutyl acetate	CC(C)COC(C)=O	110-19-0
+tert-butyl acetate	CC(=O)OC(C)(C)C	540-88-5
+isoamyl acetate|isopentyl acetate	CC(C)CCOC(C)=O	123-92-2
+vinyl acetate	CC(=O)OC=C	108-05-4
+methyl propionate	CCC(=O)OC	554-12-1
+ethyl propionate	CCOC(=O)CC	105-37-3
+ethyl lactate	CCOC(=O)C(C)O	97-64-3
+gamma-butyrolactone|GBL	O=C1CCCO1	96-48-0
+gamma-valerolactone|GVL	CC1CCC(=O)O1	108-29-2
+epsilon-caprolactone|2-oxepanone	O=C1CCCCCO1	502-44-3
+delta-valerolactone	O=C1CCCCO1	542-28-9
+methyl isobutyl ketone|MIBK|4-methyl-2-pentanone	CC(C)CC(C)=O	108-10-1
+3-pentanone|diethyl ketone	CCC(=O)CC	96-22-0
+2-pentanone|methyl propyl ketone	CCCC(C)=O	107-87-9
+pinacolone|3,3-dimethyl-2-butanone	CC(=O)C(C)(C)C	75-97-8
+cyclopentanone	O=C1CCCC1	120-92-3
+cyclobutanone	O=C1CCC1	1191-95-3
+cycloheptanone	O=C1CCCCCC1	502-42-1
+mesityl oxide	CC(C)=CC(C)=O	141-79-7
+diacetone alcohol	CC(=O)CC(C)(C)O	123-42-2
+acetylacetone|acac|2,4-pentanedione|pentane-2,4-dione	CC(=O)CC(C)=O	123-54-6
+propionaldehyde|propanal	CCC=O	123-38-6
+butyraldehyde|butanal	CCCC=O	123-72-8
+isobutyraldehyde|2-methylpropanal	CC(C)C=O	78-84-2
+pivalaldehyde|trimethylacetaldehyde	CC(C)(C)C=O	630-19-3
+trioxane|1,3,5-trioxane	C1OCOCO1	110-88-3
+paraldehyde	CC1OC(C)OC(C)O1	123-63-7
+acrolein|propenal	C=CC=O	107-02-8
+crotonaldehyde|(E)-crotonaldehyde|(E)-but-2-enal	C/C=C/C=O	123-73-9
+methacrolein	CC(=C)C=O	78-85-3
+furfural	O=Cc1ccco1	98-01-1
+furfuryl alcohol	OCc1ccco1	98-00-0
+5-hydroxymethylfurfural|HMF	OCc1ccc(C=O)o1	67-47-0
+2,5-dimethylfuran	Cc1ccc(C)o1	625-86-5
+2-methylfuran	Cc1ccco1	534-22-5
+tetrahydropyran|THP|oxane	C1CCOCC1	142-68-7
+3,4-dihydro-2H-pyran|DHP|dihydropyran	C1COC=CC1	110-87-2
+2,3-dihydrofuran	C1COC=C1	1191-99-7
+oxetane	C1COC1	503-30-0
+ethylene oxide|oxirane	C1CO1	75-21-8
+propylene oxide|methyloxirane	CC1CO1	75-56-9
+epichlorohydrin	ClCC1CO1	106-89-8
+styrene oxide	C1OC1c1ccccc1	96-09-3
+cyclohexene oxide	C1CCC2OC2C1	286-20-4
+1,3-dioxolane	C1COCO1	646-06-0
+tetrahydrothiophene|thiolane|THT	C1CCSC1	110-01-0
+dimethyl sulfide|DMS|Me2S	CSC	75-18-3
+diethyl sulfide	CCSCC	352-93-2
+dimethyl disulfide	CSSC	624-92-0
+dimethyl sulfone	CS(C)(=O)=O	67-71-0
+ethanethiol|ethyl mercaptan	CCS	75-08-1
+methanethiol|methyl mercaptan	CS	74-93-1
+thiophenol|benzenethiol|PhSH	Sc1ccccc1	108-98-5
+benzyl mercaptan|phenylmethanethiol	SCc1ccccc1	100-53-8
+2-mercaptoethanol|β-mercaptoethanol|BME	OCCS	60-24-2
+dithiothreitol|DTT	OC(CS)C(O)CS	3483-12-3
+1,2-ethanedithiol|EDT	SCCS	540-63-6
+1,3-propanedithiol	SCCCS	109-80-8
+thioanisole	CSc1ccccc1	100-68-5
+pyridine N-oxide	[O-][n+]1ccccc1	694-59-7
+N-methylformamide|NMF	CNC=O	123-39-7
+N-methylacetamide	CNC(C)=O	79-16-3
+N,N-diethylformamide	CCN(CC)C=O	617-84-5
+tetramethylurea|TMU	CN(C)C(=O)N(C)C	632-22-4
+N,N-diethylacetamide	CCN(CC)C(C)=O	685-91-6
+2-pyrrolidone|pyrrolidin-2-one	O=C1CCCN1	616-45-5
+caprolactam|ε-caprolactam	O=C1CCCCCN1	105-60-2
+anisaldehyde|p-anisaldehyde|4-methoxybenzaldehyde	COc1ccc(C=O)cc1	123-11-5
+veratrole|1,2-dimethoxybenzene	COc1ccccc1OC	91-16-7
+diphenyl ether|phenyl ether	O(c1ccccc1)c1ccccc1	101-84-8
+dibenzyl ether	C(OCc1ccccc1)c1ccccc1	103-50-4
+benzyl chloride	ClCc1ccccc1	100-44-7
+benzyl bromide|BnBr	BrCc1ccccc1	100-39-0
+benzal chloride|benzylidene chloride	ClC(Cl)c1ccccc1	98-87-3
+iodobenzene|PhI	Ic1ccccc1	591-50-4
+nitrotoluene|4-nitrotoluene|p-nitrotoluene	Cc1ccc(cc1)[N+]([O-])=O	99-99-0
+pyridine hydrochloride|pyridinium chloride	c1cc[nH+]cc1.[Cl-]	628-13-7
+ammonium hydroxide|aqueous ammonia	[NH4+].[OH-]	1336-21-6
+## reagent
+4-dimethylaminopyridine|DMAP|N,N-dimethylpyridin-4-amine|4-(dimethylamino)pyridine	CN(C)c1ccncc1	1122-58-3
+4-pyrrolidinopyridine|PPY	C1CCN(C1)c1ccncc1	2456-81-7
+DBU|1,8-diazabicyclo[5.4.0]undec-7-ene	C1CCC2=NCCCN2CC1	6674-22-2
+DBN|1,5-diazabicyclo[4.3.0]non-5-ene	C1CC2=NCCCN2C1	3001-72-7
+DABCO|1,4-diazabicyclo[2.2.2]octane|triethylenediamine|TEDA	C1CN2CCN1CC2	280-57-9
+DIPEA|Hünig's base|N,N-diisopropylethylamine|diisopropylethylamine|DIEA|iPr2NEt	CCN(C(C)C)C(C)C	7087-68-5
+TBD|1,5,7-triazabicyclo[4.4.0]dec-5-ene	C1CN=C2NCCCN2C1	5807-14-7
+MTBD|7-methyl-1,5,7-triazabicyclo[4.4.0]dec-5-ene	CN1CCCN2CCCN=C12	84030-20-6
+TMG|1,1,3,3-tetramethylguanidine|tetramethylguanidine	CN(C)C(=N)N(C)C	80-70-6
+proton sponge|1,8-bis(dimethylamino)naphthalene	CN(C)c1cccc2cccc(N(C)C)c12	20734-58-1
+HATU	CN(C)C(=[N+]1N=[N+]([O-])c2ncccc21)N(C)C.F[P-](F)(F)(F)(F)F	148893-10-1
+HBTU	CN(C)C(=[N+]1N=[N+]([O-])c2ccccc21)N(C)C.F[P-](F)(F)(F)(F)F	94790-37-1
+TBTU	CN(C)C(=[N+]1N=[N+]([O-])c2ccccc21)N(C)C.F[B-](F)(F)F	125700-67-6
+PyBOP	C1CCN(C1)[P+](On1nnc2ccccc21)(N1CCCC1)N1CCCC1.F[P-](F)(F)(F)(F)F	128625-52-5
+BOP|BOP reagent|Castro's reagent	CN(C)[P+](On1nnc2ccccc21)(N(C)C)N(C)C.F[P-](F)(F)(F)(F)F	56602-33-6
+PyBrOP	Br[P+](N1CCCC1)(N1CCCC1)N1CCCC1.F[P-](F)(F)(F)(F)F	132705-51-2
+EDC|EDCI|EDAC|1-ethyl-3-(3-dimethylaminopropyl)carbodiimide	CCN=C=NCCCN(C)C	1892-57-5
+EDC·HCl|EDC hydrochloride|EDCI·HCl|EDCI hydrochloride	CCN=C=NCCCN(C)C.Cl	25952-53-8
+DCC|N,N'-dicyclohexylcarbodiimide|dicyclohexylcarbodiimide	C1CCC(CC1)N=C=NC1CCCCC1	538-75-0
+DIC|N,N'-diisopropylcarbodiimide|diisopropylcarbodiimide	CC(C)N=C=NC(C)C	693-13-0
+dicyclohexylurea|DCU	O=C(NC1CCCCC1)NC1CCCCC1	2387-23-7
+HOBt|1-hydroxybenzotriazole	On1nnc2ccccc21	2592-95-2
+HOAt|1-hydroxy-7-azabenzotriazole	On1nnc2cccnc21	39968-33-7
+NHS|HOSu|N-hydroxysuccinimide	ON1C(=O)CCC1=O	6066-82-6
+N-hydroxyphthalimide|NHPI	ON1C(=O)c2ccccc2C1=O	524-38-9
+Oxyma|ethyl cyanohydroxyiminoacetate|ethyl (hydroxyimino)cyanoacetate	CCOC(=O)/C(C#N)=N/O	3849-21-6
+CDI|1,1'-carbonyldiimidazole|carbonyldiimidazole	O=C(n1ccnc1)n1ccnc1	530-62-1
+T3P|propylphosphonic anhydride	CCCP1(=O)OP(=O)(CCC)OP(=O)(CCC)O1	68957-94-8
+DPPA|diphenylphosphoryl azide|diphenyl phosphorazidate	O=P(N=[N+]=[N-])(Oc1ccccc1)Oc1ccccc1	26386-88-9
+DMTMM|4-(4,6-dimethoxy-1,3,5-triazin-2-yl)-4-methylmorpholinium chloride	COc1nc(OC)nc(n1)[N+]1(C)CCOCC1.[Cl-]	3945-69-5
+CDMT|2-chloro-4,6-dimethoxy-1,3,5-triazine	COc1nc(Cl)nc(OC)n1	3140-73-6
+Mukaiyama reagent|2-chloro-1-methylpyridinium iodide	C[n+]1ccccc1Cl.[I-]	14338-32-0
+Yamaguchi reagent|2,4,6-trichlorobenzoyl chloride	ClC(=O)c1c(Cl)cc(Cl)cc1Cl	4136-95-2
+triphosgene|bis(trichloromethyl) carbonate	ClC(Cl)(Cl)OC(=O)OC(Cl)(Cl)Cl	32315-10-9
+phosgene|carbonyl dichloride	ClC(Cl)=O	75-44-5
+oxalyl chloride|(COCl)2	ClC(=O)C(Cl)=O	79-37-8
+thionyl chloride|SOCl2	ClS(Cl)=O	7719-09-7
+sulfuryl chloride|SO2Cl2	ClS(Cl)(=O)=O	7791-25-5
+phosphorus oxychloride|phosphoryl chloride|POCl3	ClP(Cl)(Cl)=O	10025-87-3
+phosphorus pentachloride|PCl5	ClP(Cl)(Cl)(Cl)Cl	10026-13-8
+phosphorus trichloride|PCl3	ClP(Cl)Cl	7719-12-2
+phosphorus tribromide|PBr3	BrP(Br)Br	7789-60-8
+phosphorus pentoxide|P2O5|phosphorus(V) oxide	O=P12OP3(=O)OP(=O)(O1)OP(=O)(O2)O3	1314-56-3
+DAST|diethylaminosulfur trifluoride	CCN(CC)S(F)(F)F	38078-09-0
+Deoxo-Fluor|bis(2-methoxyethyl)aminosulfur trifluoride	COCCN(CCOC)S(F)(F)F	202289-38-1
+Selectfluor	ClC[N+]12CC[N+](F)(CC1)CC2.F[B-](F)(F)F.F[B-](F)(F)F	140681-55-6
+NFSI|N-fluorobenzenesulfonimide	O=S(=O)(N(F)S(=O)(=O)c1ccccc1)c1ccccc1	133745-75-2
+NBS|N-bromosuccinimide	BrN1C(=O)CCC1=O	128-08-5
+NCS|N-chlorosuccinimide	ClN1C(=O)CCC1=O	128-09-6
+NIS|N-iodosuccinimide	IN1C(=O)CCC1=O	516-12-1
+DBDMH|1,3-dibromo-5,5-dimethylhydantoin	CC1(C)N(Br)C(=O)N(Br)C1=O	77-48-5
+TCCA|trichloroisocyanuric acid	ClN1C(=O)N(Cl)C(=O)N(Cl)C1=O	87-90-1
+NBA|N-bromoacetamide	CC(=O)NBr	79-15-2
+pyridinium tribromide|pyridinium perbromide	c1cc[nH+]cc1.[Br-].BrBr	39416-48-3
+iodine|I2	II	7553-56-2
+bromine|Br2	BrBr	7726-95-6
+chlorine|Cl2	ClCl	7782-50-5
+iodine monochloride|ICl	ClI	7790-99-0
+DDQ|2,3-dichloro-5,6-dicyano-1,4-benzoquinone	N#CC1=C(C#N)C(=O)C(Cl)=C(Cl)C1=O	84-58-2
+chloranil|p-chloranil|tetrachloro-1,4-benzoquinone	ClC1=C(Cl)C(=O)C(Cl)=C(Cl)C1=O	118-75-2
+1,4-benzoquinone|p-benzoquinone|quinone|BQ	O=C1C=CC(=O)C=C1	106-51-4
+mCPBA|meta-chloroperoxybenzoic acid|3-chloroperoxybenzoic acid|3-chloroperbenzoic acid	OOC(=O)c1cccc(Cl)c1	937-14-4
+peracetic acid|peroxyacetic acid	CC(=O)OO	79-21-0
+MMPP|magnesium monoperoxyphthalate	[Mg+2].OOC(=O)c1ccccc1C([O-])=O.OOC(=O)c1ccccc1C([O-])=O	78948-87-5
+Oxone|potassium peroxymonosulfate	[K+].[K+].[K+].[K+].[K+].OOS(=O)(=O)[O-].OOS(=O)(=O)[O-].OS(=O)(=O)[O-].[O-]S(=O)(=O)[O-]	70693-62-8
+TBHP|tert-butyl hydroperoxide	CC(C)(C)OO	75-91-2
+cumene hydroperoxide|CHP	CC(C)(OO)c1ccccc1	80-15-9
+di-tert-butyl peroxide|DTBP	CC(C)(C)OOC(C)(C)C	110-05-4
+benzoyl peroxide|BPO|dibenzoyl peroxide	O=C(OOC(=O)c1ccccc1)c1ccccc1	94-36-0
+lauroyl peroxide|dilauroyl peroxide	CCCCCCCCCCCC(=O)OOC(=O)CCCCCCCCCCC	105-74-8
+AIBN|azobisisobutyronitrile|2,2'-azobis(2-methylpropionitrile)	CC(C)(C#N)/N=N/C(C)(C)C#N	78-67-1
+V-40|ACHN|1,1'-azobis(cyclohexanecarbonitrile)	N#CC1(CCCCC1)/N=N/C1(C#N)CCCCC1	2094-98-6
+TEMPO|2,2,6,6-tetramethylpiperidine 1-oxyl|2,2,6,6-tetramethylpiperidinyloxyl	CC1(C)CCCC(C)(C)N1[O]	2564-83-2
+DMP|Dess-Martin periodinane|Dess-Martin reagent	CC(=O)OI1(OC(C)=O)(OC(C)=O)OC(=O)c2ccccc21	87413-09-0
+IBX|2-iodoxybenzoic acid	OI1(=O)OC(=O)c2ccccc21	61717-82-6
+PIDA|(diacetoxyiodo)benzene|iodobenzene diacetate|PhI(OAc)2|DIB	CC(=O)OI(OC(C)=O)c1ccccc1	3240-34-4
+PIFA|[bis(trifluoroacetoxy)iodo]benzene|PhI(OCOCF3)2	O=C(OI(OC(=O)C(F)(F)F)c1ccccc1)C(F)(F)F	2712-78-9
+Koser's reagent|[hydroxy(tosyloxy)iodo]benzene|HTIB	Cc1ccc(cc1)S(=O)(=O)OI(O)c1ccccc1	27126-76-7
+PCC|pyridinium chlorochromate|Corey-Suggs reagent	c1cc[nH+]cc1.[O-][Cr](Cl)(=O)=O	26299-14-9
+PDC|pyridinium dichromate|Cornforth reagent	c1cc[nH+]cc1.c1cc[nH+]cc1.[O-][Cr](=O)(=O)O[Cr]([O-])(=O)=O	20039-37-6
+chromium trioxide|CrO3|chromic anhydride	O=[Cr](=O)=O	1333-82-0
+potassium dichromate|K2Cr2O7	[K+].[K+].[O-][Cr](=O)(=O)O[Cr]([O-])(=O)=O	7778-50-9
+sodium dichromate	[Na+].[Na+].[O-][Cr](=O)(=O)O[Cr]([O-])(=O)=O	10588-01-9
+potassium permanganate|KMnO4	[K+].[O-][Mn](=O)(=O)=O	7722-64-7
+manganese dioxide|MnO2|manganese(IV) oxide	O=[Mn]=O	1313-13-9
+osmium tetroxide|OsO4	O=[Os](=O)(=O)=O	20816-12-0
+NMO|N-methylmorpholine N-oxide|4-methylmorpholine N-oxide	C[N+]1([O-])CCOCC1	7529-22-8
+TPAP|tetrapropylammonium perruthenate	CCC[N+](CCC)(CCC)CCC.[O-][Ru](=O)(=O)=O	114615-82-6
+ruthenium trichloride|ruthenium(III) chloride|RuCl3	Cl[Ru](Cl)Cl	10049-08-8
+ruthenium tetroxide|RuO4	O=[Ru](=O)(=O)=O	20427-56-9
+sodium periodate|NaIO4	[Na+].[O-]I(=O)(=O)=O	7790-28-5
+periodic acid|orthoperiodic acid|H5IO6	OI(O)(O)(O)(O)=O	10450-60-9
+sodium hypochlorite|NaOCl|bleach	[Na+].[O-]Cl	7681-52-9
+sodium chlorite|NaClO2	[Na+].[O-]Cl=O	7758-19-2
+calcium hypochlorite	[Ca+2].[O-]Cl.[O-]Cl	7778-54-3
+selenium dioxide|SeO2	O=[Se]=O	7446-08-4
+lead tetraacetate|Pb(OAc)4	CC(=O)O[Pb](OC(C)=O)(OC(C)=O)OC(C)=O	546-67-8
+ceric ammonium nitrate|CAN|ammonium cerium(IV) nitrate	[NH4+].[NH4+].[Ce+4].[O-][N+]([O-])=O.[O-][N+]([O-])=O.[O-][N+]([O-])=O.[O-][N+]([O-])=O.[O-][N+]([O-])=O.[O-][N+]([O-])=O	16774-21-3
+ozone|O3	[O-][O+]=O	10028-15-6
+oxygen|O2|dioxygen	O=O	7782-44-7
+hydrogen|H2|dihydrogen	[H][H]	1333-74-0
+nitrogen|N2|dinitrogen	N#N	7727-37-9
+carbon monoxide	[C-]#[O+]	630-08-0
+sulfur dioxide|SO2	O=S=O	7446-09-5
+nitrous oxide|N2O	[N-]=[N+]=O	10024-97-2
+nitric oxide	[N]=O	10102-43-9
+nitrogen dioxide|NO2	[O-][N+]=O	10102-44-0
+hydrogen sulfide|H2S	S	7783-06-4
+hydrogen cyanide|HCN|hydrocyanic acid	C#N	74-90-8
+sodium borohydride|NaBH4	[Na+].[BH4-]	16940-66-2
+lithium borohydride|LiBH4	[Li+].[BH4-]	16949-15-8
+sodium cyanoborohydride|NaBH3CN|NaCNBH3	[Na+].[BH3-]C#N	25895-60-7
+sodium triacetoxyborohydride|STAB|NaBH(OAc)3	[Na+].CC(=O)O[BH-](OC(C)=O)OC(C)=O	56553-60-7
+lithium aluminum hydride|lithium aluminium hydride|LAH|LiAlH4	[Li+].[AlH4-]	16853-85-3
+DIBAL-H|DIBAL|diisobutylaluminum hydride|diisobutylaluminium hydride	CC(C)C[AlH]CC(C)C	1191-15-7
+Red-Al|sodium bis(2-methoxyethoxy)aluminum hydride|Vitride	[Na+].COCCO[AlH2-]OCCOC	22722-98-1
+lithium tri-tert-butoxyaluminum hydride|LiAlH(OtBu)3	[Li+].CC(C)(C)O[AlH-](OC(C)(C)C)OC(C)(C)C	17476-04-9
+L-Selectride|lithium tri-sec-butylborohydride	[Li+].CCC(C)[BH-](C(C)CC)C(C)CC	38721-52-7
+K-Selectride|potassium tri-sec-butylborohydride	[K+].CCC(C)[BH-](C(C)CC)C(C)CC	54575-50-7
+N-Selectride|sodium tri-sec-butylborohydride	[Na+].CCC(C)[BH-](C(C)CC)C(C)CC	
+Super-Hydride|lithium triethylborohydride|LiEt3BH	[Li+].CC[BH-](CC)CC	22560-16-3
+borane|BH3	B	13283-31-3
+borane tetrahydrofuran complex|BH3·THF|BH3-THF|borane-THF	B.C1CCOC1	14044-65-6
+borane dimethyl sulfide complex|BH3·SMe2|BMS|borane-dimethyl sulfide	B.CSC	13292-87-0
+9-BBN|9-borabicyclo[3.3.1]nonane	B1C2CCCC1CCC2	280-64-8
+catecholborane|1,3,2-benzodioxaborole	B1Oc2ccccc2O1	274-07-7
+pinacolborane|HBpin|4,4,5,5-tetramethyl-1,3,2-dioxaborolane	CC1(C)OBOC1(C)C	25015-63-8
+bis(pinacolato)diboron|B2pin2	CC1(C)OB(B2OC(C)(C)C(C)(C)O2)OC1(C)C	73183-34-3
+pinacol|2,3-dimethyl-2,3-butanediol	CC(C)(O)C(C)(C)O	76-09-5
+boron trifluoride diethyl etherate|BF3·OEt2|BF3 etherate|boron trifluoride etherate	FB(F)F.CCOCC	109-63-7
+boron trifluoride|BF3	FB(F)F	7637-07-2
+boron tribromide|BBr3	BrB(Br)Br	10294-33-4
+boron trichloride|BCl3	ClB(Cl)Cl	10294-34-5
+boric acid	OB(O)O	10043-35-3
+trimethyl borate|B(OMe)3	COB(OC)OC	121-43-7
+triisopropyl borate|B(OiPr)3	CC(C)OB(OC(C)C)OC(C)C	5419-55-6
+phenylboronic acid|PhB(OH)2	OB(O)c1ccccc1	98-80-6
+triethylsilane|Et3SiH	CC[SiH](CC)CC	617-86-7
+phenylsilane|PhSiH3	[SiH3]c1ccccc1	694-53-1
+tributyltin hydride|Bu3SnH|tri-n-butyltin hydride	CCCC[SnH](CCCC)CCCC	688-73-3
+tris(trimethylsilyl)silane|TTMSS|(TMS)3SiH	C[Si](C)(C)[SiH]([Si](C)(C)C)[Si](C)(C)C	1873-77-4
+Hantzsch ester|diethyl 1,4-dihydro-2,6-dimethyl-3,5-pyridinedicarboxylate	CCOC(=O)C1=C(C)NC(C)=C(C1)C(=O)OCC	1149-23-1
+(S)-CBS catalyst|(S)-Me-CBS|(S)-2-methyl-CBS-oxazaborolidine	CB1OC(c2ccccc2)(c2ccccc2)[C@@H]2CCCN12	112022-81-8
+(R)-CBS catalyst|(R)-Me-CBS|(R)-2-methyl-CBS-oxazaborolidine	CB1OC(c2ccccc2)(c2ccccc2)[C@H]2CCCN12	112022-83-0
+sodium hydride|NaH	[NaH]	7646-69-7
+potassium hydride|KH	[KH]	7693-26-7
+lithium hydride|LiH	[LiH]	7580-67-8
+calcium hydride|CaH2	[CaH2]	7789-78-8
+n-butyllithium|n-BuLi|butyllithium|BuLi	CCCC[Li]	109-72-8
+sec-butyllithium|s-BuLi	CCC(C)[Li]	598-30-1
+tert-butyllithium|t-BuLi	CC(C)(C)[Li]	594-19-4
+methyllithium|MeLi	C[Li]	917-54-4
+phenyllithium|PhLi	[Li]c1ccccc1	591-51-5
+LDA|lithium diisopropylamide	CC(C)N([Li])C(C)C	4111-54-0
+LiTMP|LTMP|lithium tetramethylpiperidide|lithium 2,2,6,6-tetramethylpiperidide	CC1(C)CCCC(C)(C)N1[Li]	38227-87-1
+LiHMDS|LHMDS|lithium bis(trimethylsilyl)amide|lithium hexamethyldisilazide	C[Si](C)(C)N([Li])[Si](C)(C)C	4039-32-1
+NaHMDS|sodium bis(trimethylsilyl)amide|sodium hexamethyldisilazide	C[Si](C)(C)N([Na])[Si](C)(C)C	1070-89-9
+KHMDS|potassium bis(trimethylsilyl)amide|potassium hexamethyldisilazide	C[Si](C)(C)N([K])[Si](C)(C)C	40949-94-8
+lithium amide|LiNH2	[Li]N	7782-89-0
+sodium amide|NaNH2|sodamide	[Na]N	7782-92-5
+methylmagnesium bromide|MeMgBr	C[Mg]Br	75-16-1
+methylmagnesium chloride|MeMgCl	C[Mg]Cl	676-58-4
+methylmagnesium iodide|MeMgI	C[Mg]I	917-64-6
+ethylmagnesium bromide|EtMgBr	CC[Mg]Br	925-90-6
+phenylmagnesium bromide|PhMgBr	Br[Mg]c1ccccc1	100-58-3
+isopropylmagnesium chloride|iPrMgCl	CC(C)[Mg]Cl	1068-55-9
+vinylmagnesium bromide	C=C[Mg]Br	1826-67-1
+allylmagnesium bromide	C=CC[Mg]Br	1730-25-2
+diethylzinc|Et2Zn	CC[Zn]CC	557-20-0
+dimethylzinc|Me2Zn	C[Zn]C	544-97-8
+trimethylaluminum|trimethylaluminium|AlMe3|TMA	C[Al](C)C	75-24-1
+triethylaluminum|triethylaluminium|AlEt3	CC[Al](CC)CC	97-93-8
+triethylborane|Et3B	CCB(CC)CC	97-94-9
+lithium dimethylcuprate|Gilman reagent|Me2CuLi	[Li+].C[Cu-]C	
+sodium methoxide|NaOMe	[Na+].C[O-]	124-41-4
+sodium ethoxide|NaOEt	[Na+].CC[O-]	141-52-6
+potassium tert-butoxide|KOtBu|t-BuOK|potassium t-butoxide	[K+].CC(C)(C)[O-]	865-47-4
+sodium tert-butoxide|NaOtBu|t-BuONa	[Na+].CC(C)(C)[O-]	865-48-5
+lithium tert-butoxide|LiOtBu	[Li+].CC(C)(C)[O-]	1907-33-1
+potassium methoxide|KOMe	[K+].C[O-]	865-33-8
+lithium hydroxide|LiOH	[Li+].[OH-]	1310-65-2
+cesium hydroxide|CsOH	[Cs+].[OH-]	21351-79-1
+barium hydroxide|Ba(OH)2	[Ba+2].[OH-].[OH-]	17194-00-2
+calcium hydroxide|Ca(OH)2|slaked lime	[Ca+2].[OH-].[OH-]	1305-62-0
+magnesium hydroxide	[Mg+2].[OH-].[OH-]	1309-42-8
+potassium carbonate|K2CO3	[K+].[K+].[O-]C([O-])=O	584-08-7
+sodium carbonate|Na2CO3|soda ash	[Na+].[Na+].[O-]C([O-])=O	497-19-8
+cesium carbonate|caesium carbonate|Cs2CO3	[Cs+].[Cs+].[O-]C([O-])=O	534-17-8
+lithium carbonate|Li2CO3	[Li+].[Li+].[O-]C([O-])=O	554-13-2
+calcium carbonate|CaCO3	[Ca+2].[O-]C([O-])=O	471-34-1
+sodium bicarbonate|sodium hydrogen carbonate|NaHCO3|baking soda	[Na+].OC([O-])=O	144-55-8
+potassium bicarbonate|potassium hydrogen carbonate|KHCO3	[K+].OC([O-])=O	298-14-6
+ammonium bicarbonate	[NH4+].OC([O-])=O	1066-33-7
+potassium phosphate|tripotassium phosphate|K3PO4	[K+].[K+].[K+].[O-]P([O-])([O-])=O	7778-53-2
+dipotassium hydrogen phosphate|K2HPO4	[K+].[K+].OP([O-])([O-])=O	7758-11-4
+potassium dihydrogen phosphate|KH2PO4	[K+].OP(O)([O-])=O	7778-77-0
+sodium dihydrogen phosphate|NaH2PO4	[Na+].OP(O)([O-])=O	7558-80-7
+disodium hydrogen phosphate|Na2HPO4	[Na+].[Na+].OP([O-])([O-])=O	7558-79-4
+sodium acetate|NaOAc	[Na+].CC([O-])=O	127-09-3
+potassium acetate|KOAc	[K+].CC([O-])=O	127-08-2
+ammonium acetate|NH4OAc	[NH4+].CC([O-])=O	631-61-8
+ammonium formate	[NH4+].[O-]C=O	540-69-2
+sodium formate	[Na+].[O-]C=O	141-53-7
+cesium fluoride|CsF	[Cs+].[F-]	13400-13-0
+potassium fluoride|KF	[K+].[F-]	7789-23-3
+sodium fluoride|NaF	[Na+].[F-]	7681-49-4
+lithium chloride|LiCl	[Li+].[Cl-]	7447-41-8
+lithium bromide|LiBr	[Li+].[Br-]	7550-35-8
+lithium iodide|LiI	[Li+].[I-]	10377-51-2
+sodium bromide|NaBr	[Na+].[Br-]	7647-15-6
+sodium iodide|NaI	[Na+].[I-]	7681-82-5
+potassium chloride|KCl	[K+].[Cl-]	7447-40-7
+potassium bromide|KBr	[K+].[Br-]	7758-02-3
+potassium iodide|KI	[K+].[I-]	7681-11-0
+cesium chloride|CsCl	[Cs+].[Cl-]	7647-17-8
+ammonium chloride|NH4Cl	[NH4+].[Cl-]	12125-02-9
+ammonium sulfate	[NH4+].[NH4+].[O-]S([O-])(=O)=O	7783-20-2
+sodium sulfate|Na2SO4	[Na+].[Na+].[O-]S([O-])(=O)=O	7757-82-6
+magnesium sulfate|MgSO4	[Mg+2].[O-]S([O-])(=O)=O	7487-88-9
+calcium chloride|CaCl2	[Ca+2].[Cl-].[Cl-]	10043-52-4
+magnesium chloride|MgCl2	[Mg+2].[Cl-].[Cl-]	7786-30-3
+magnesium bromide|MgBr2	[Mg+2].[Br-].[Br-]	7789-48-2
+zinc chloride|ZnCl2	[Zn+2].[Cl-].[Cl-]	7646-85-7
+zinc bromide|ZnBr2	[Zn+2].[Br-].[Br-]	7699-45-8
+zinc iodide|ZnI2	[Zn+2].[I-].[I-]	10139-47-6
+sodium thiosulfate|Na2S2O3	[Na+].[Na+].[O-]S([O-])(=O)=S	7772-98-7
+sodium bisulfite|sodium hydrogen sulfite|NaHSO3	[Na+].OS([O-])=O	7631-90-5
+sodium metabisulfite|sodium disulfite	[Na+].[Na+].[O-]S(=O)S([O-])(=O)=O	7681-57-4
+sodium sulfite|Na2SO3	[Na+].[Na+].[O-]S([O-])=O	7757-83-7
+sodium sulfide|Na2S	[Na+].[Na+].[S-2]	1313-82-2
+sodium hydrosulfide|NaSH	[Na+].[SH-]	16721-80-5
+sodium nitrite|NaNO2	[Na+].[O-]N=O	7632-00-0
+sodium nitrate|NaNO3	[Na+].[O-][N+]([O-])=O	7631-99-4
+potassium nitrate|KNO3	[K+].[O-][N+]([O-])=O	7757-79-1
+silver nitrate|AgNO3	[Ag+].[O-][N+]([O-])=O	7761-88-8
+silver oxide|Ag2O	[Ag]O[Ag]	20667-12-3
+silver carbonate|Ag2CO3|Fetizon's reagent	[Ag+].[Ag+].[O-]C([O-])=O	534-16-7
+silver triflate|AgOTf|silver trifluoromethanesulfonate	[Ag+].[O-]S(=O)(=O)C(F)(F)F	2923-28-6
+silver tetrafluoroborate|AgBF4	[Ag+].F[B-](F)(F)F	14104-20-2
+sodium azide|NaN3	[Na+].[N-]=[N+]=[N-]	26628-22-8
+sodium cyanide|NaCN	[Na+].[C-]#N	143-33-9
+potassium cyanide|KCN	[K+].[C-]#N	151-50-8
+sodium tetrafluoroborate|NaBF4	[Na+].F[B-](F)(F)F	13755-29-8
+potassium hexafluorophosphate|KPF6	[K+].F[P-](F)(F)(F)(F)F	17084-13-8
+ammonium hexafluorophosphate|NH4PF6	[NH4+].F[P-](F)(F)(F)(F)F	16941-11-0
+sodium ascorbate	[Na+].OC[C@H](O)[C@H]1OC(=O)C(O)=C1[O-]	134-03-2
+trifluoromethanesulfonic acid|triflic acid|TfOH	OS(=O)(=O)C(F)(F)F	1493-13-6
+methanesulfonic acid|MsOH	CS(O)(=O)=O	75-75-2
+p-toluenesulfonic acid|TsOH|PTSA|p-TsOH|tosic acid	Cc1ccc(cc1)S(O)(=O)=O	104-15-4
+p-toluenesulfonic acid monohydrate|TsOH·H2O|PTSA monohydrate	Cc1ccc(cc1)S(O)(=O)=O.O	6192-52-5
+camphorsulfonic acid|CSA|(1S)-(+)-10-camphorsulfonic acid	CC1(C)[C@@H]2CC[C@@]1(CS(O)(=O)=O)C(=O)C2	3144-16-9
+PPTS|pyridinium p-toluenesulfonate	Cc1ccc(cc1)S([O-])(=O)=O.c1cc[nH+]cc1	24057-28-1
+benzenesulfonic acid	OS(=O)(=O)c1ccccc1	98-11-3
+chlorosulfonic acid	OS(Cl)(=O)=O	7790-94-5
+fluorosulfonic acid	OS(F)(=O)=O	7789-21-1
+hydrobromic acid|hydrogen bromide|HBr	Br	10035-10-6
+hydroiodic acid|hydrogen iodide|HI	I	10034-85-2
+hydrofluoric acid|hydrogen fluoride|HF	F	7664-39-3
+phosphoric acid|H3PO4|orthophosphoric acid	OP(O)(O)=O	7664-38-2
+phosphorous acid|H3PO3	OP(O)O	13598-36-2
+perchloric acid|HClO4	OCl(=O)(=O)=O	7601-90-3
+trichloroacetic acid|TCA	OC(=O)C(Cl)(Cl)Cl	76-03-9
+dichloroacetic acid	OC(=O)C(Cl)Cl	79-43-6
+chloroacetic acid	OC(=O)CCl	79-11-8
+trifluoroacetic anhydride|TFAA	O=C(OC(=O)C(F)(F)F)C(F)(F)F	407-25-0
+trichloroacetonitrile	ClC(Cl)(Cl)C#N	545-06-2
+2,2,2-trichloroethanol	OCC(Cl)(Cl)Cl	115-20-8
+di-tert-butyl dicarbonate|Boc2O|Boc anhydride|(Boc)2O	CC(C)(C)OC(=O)OC(=O)OC(C)(C)C	24424-99-5
+Fmoc-Cl|9-fluorenylmethyl chloroformate|fluorenylmethyloxycarbonyl chloride	ClC(=O)OCC1c2ccccc2-c2ccccc12	28920-43-6
+Fmoc-OSu|N-(9-fluorenylmethoxycarbonyloxy)succinimide	O=C(ON1C(=O)CCC1=O)OCC1c2ccccc2-c2ccccc12	82911-69-1
+Cbz-Cl|benzyl chloroformate|Z-Cl	ClC(=O)OCc1ccccc1	501-53-1
+Alloc-Cl|allyl chloroformate	C=CCOC(Cl)=O	2937-50-0
+Troc-Cl|2,2,2-trichloroethyl chloroformate	ClC(=O)OCC(Cl)(Cl)Cl	17341-93-4
+methyl chloroformate	COC(Cl)=O	79-22-1
+ethyl chloroformate	CCOC(Cl)=O	541-41-3
+isobutyl chloroformate|IBCF	CC(C)COC(Cl)=O	543-27-1
+TsCl|tosyl chloride|p-toluenesulfonyl chloride	Cc1ccc(cc1)S(Cl)(=O)=O	98-59-9
+MsCl|mesyl chloride|methanesulfonyl chloride	CS(Cl)(=O)=O	124-63-0
+Ms2O|methanesulfonic anhydride	CS(=O)(=O)OS(C)(=O)=O	7143-01-3
+Tf2O|triflic anhydride|trifluoromethanesulfonic anhydride	O=S(=O)(OS(=O)(=O)C(F)(F)F)C(F)(F)F	358-23-6
+NsCl|2-nitrobenzenesulfonyl chloride|nosyl chloride	ClS(=O)(=O)c1ccccc1[N+]([O-])=O	1694-92-4
+4-nitrobenzenesulfonyl chloride|p-nosyl chloride	ClS(=O)(=O)c1ccc(cc1)[N+]([O-])=O	98-74-8
+PhNTf2|N-phenyl-bis(trifluoromethanesulfonimide)|N-phenyltriflimide	O=S(=O)(N(c1ccccc1)S(=O)(=O)C(F)(F)F)C(F)(F)F	37595-74-7
+Comins' reagent	ClC1=CC=C(N(S(=O)(=O)C(F)(F)F)S(=O)(=O)C(F)(F)F)N=C1	145100-51-2
+methyl triflate|MeOTf|methyl trifluoromethanesulfonate	COS(=O)(=O)C(F)(F)F	333-27-7
+dimethyl sulfate|Me2SO4	COS(=O)(=O)OC	77-78-1
+Meerwein's salt|triethyloxonium tetrafluoroborate	CC[O+](CC)CC.F[B-](F)(F)F	368-39-8
+trimethyloxonium tetrafluoroborate	C[O+](C)C.F[B-](F)(F)F	420-37-1
+TMSCl|trimethylsilyl chloride|chlorotrimethylsilane	C[Si](C)(C)Cl	75-77-4
+TMSBr|bromotrimethylsilane	C[Si](C)(C)Br	2857-97-8
+TMSI|iodotrimethylsilane	C[Si](C)(C)I	16029-98-4
+TMSOTf|trimethylsilyl triflate|trimethylsilyl trifluoromethanesulfonate	C[Si](C)(C)OS(=O)(=O)C(F)(F)F	27607-77-8
+TMSCN|trimethylsilyl cyanide	C[Si](C)(C)C#N	7677-24-9
+TMSN3|trimethylsilyl azide|azidotrimethylsilane	C[Si](C)(C)N=[N+]=[N-]	4648-54-8
+TMSCHN2|(trimethylsilyl)diazomethane|TMS-diazomethane	C[Si](C)(C)C=[N+]=[N-]	18107-18-1
+TMS-acetylene|ethynyltrimethylsilane|trimethylsilylacetylene	C#C[Si](C)(C)C	1066-54-2
+allyltrimethylsilane|allyl-TMS	C=CC[Si](C)(C)C	762-72-1
+BSA|N,O-bis(trimethylsilyl)acetamide	C[Si](C)(C)O/C(C)=N/[Si](C)(C)C	10416-59-8
+TBSCl|TBDMSCl|tert-butyldimethylsilyl chloride|TBDMS chloride	CC(C)(C)[Si](C)(C)Cl	18162-48-6
+TBSOTf|TBDMSOTf|tert-butyldimethylsilyl triflate	CC(C)(C)[Si](C)(C)OS(=O)(=O)C(F)(F)F	69739-34-0
+TIPSCl|triisopropylsilyl chloride	CC(C)[Si](Cl)(C(C)C)C(C)C	13154-24-0
+TIPSOTf|triisopropylsilyl triflate	CC(C)[Si](OS(=O)(=O)C(F)(F)F)(C(C)C)C(C)C	80522-42-5
+TBDPSCl|tert-butyldiphenylsilyl chloride|TBDPS chloride	CC(C)(C)[Si](Cl)(c1ccccc1)c1ccccc1	58479-61-1
+TESCl|triethylsilyl chloride|chlorotriethylsilane	CC[Si](Cl)(CC)CC	994-30-9
+TESOTf|triethylsilyl triflate	CC[Si](CC)(CC)OS(=O)(=O)C(F)(F)F	79271-56-0
+MOMCl|chloromethyl methyl ether|methoxymethyl chloride	COCCl	107-30-2
+SEMCl|2-(trimethylsilyl)ethoxymethyl chloride	C[Si](C)(C)CCOCCl	76513-69-4
+BOMCl|benzyl chloromethyl ether	ClCOCc1ccccc1	3587-60-8
+PMBCl|4-methoxybenzyl chloride|p-methoxybenzyl chloride	COc1ccc(CCl)cc1	824-94-2
+PMBBr|4-methoxybenzyl bromide	COc1ccc(CBr)cc1	2746-25-0
+trityl chloride|TrCl|triphenylmethyl chloride	ClC(c1ccccc1)(c1ccccc1)c1ccccc1	76-83-5
+DMTrCl|DMT-Cl|4,4'-dimethoxytrityl chloride	COc1ccc(cc1)C(Cl)(c1ccccc1)c1ccc(OC)cc1	40615-36-9
+allyl bromide	C=CCBr	106-95-6
+allyl chloride	C=CCCl	107-05-1
+propargyl bromide	C#CCBr	106-96-7
+ethyl bromoacetate	CCOC(=O)CBr	105-36-2
+methyl bromoacetate	COC(=O)CBr	96-32-2
+tert-butyl bromoacetate	CC(C)(C)OC(=O)CBr	5292-43-3
+ethyl iodide|iodoethane|EtI	CCI	75-03-6
+pivaloyl chloride|PivCl|trimethylacetyl chloride	CC(C)(C)C(Cl)=O	3282-30-2
+benzoyl chloride|BzCl	ClC(=O)c1ccccc1	98-88-4
+benzoic anhydride|Bz2O	O=C(OC(=O)c1ccccc1)c1ccccc1	93-97-0
+propionyl chloride	CCC(Cl)=O	79-03-8
+chloroacetyl chloride	ClCC(Cl)=O	79-04-9
+bromoacetyl bromide	BrCC(Br)=O	598-21-0
+acryloyl chloride	C=CC(Cl)=O	814-68-6
+methacryloyl chloride	CC(=C)C(Cl)=O	920-46-7
+2-chloroethyl chloroformate	ClCCOC(Cl)=O	627-11-2
+1-chloroethyl chloroformate|ACE-Cl	CC(Cl)OC(Cl)=O	50893-53-3
+2-methoxypropene	COC(C)=C	116-11-0
+2,2-dimethoxypropane|acetone dimethyl acetal	COC(C)(C)OC	77-76-9
+trimethyl orthoformate|TMOF	COC(OC)OC	149-73-5
+triethyl orthoformate|TEOF	CCOC(OCC)OCC	122-51-0
+triethyl orthoacetate	CCOC(C)(OCC)OCC	78-39-7
+DMF-DMA|N,N-dimethylformamide dimethyl acetal	COC(OC)N(C)C	4637-24-5
+Bredereck's reagent|tert-butoxybis(dimethylamino)methane	CN(C)C(OC(C)(C)C)N(C)C	5815-08-7
+Eschenmoser's salt|dimethylmethyleneammonium iodide	C=[N+](C)C.[I-]	33797-51-2
+Meldrum's acid|2,2-dimethyl-1,3-dioxane-4,6-dione	CC1(C)OC(=O)CC(=O)O1	2033-24-1
+TosMIC|tosylmethyl isocyanide	Cc1ccc(cc1)S(=O)(=O)C[N+]#[C-]	36635-61-7
+trimethylsulfonium iodide	C[S+](C)C.[I-]	2181-42-2
+trimethylsulfoxonium iodide	C[S+](C)(C)=O.[I-]	1774-47-6
+methyltriphenylphosphonium bromide|Ph3PMeBr	C[P+](c1ccccc1)(c1ccccc1)c1ccccc1.[Br-]	1779-49-3
+(carbethoxymethylene)triphenylphosphorane|Ph3P=CHCO2Et|ethyl (triphenylphosphoranylidene)acetate	CCOC(=O)C=P(c1ccccc1)(c1ccccc1)c1ccccc1	1099-45-2
+triethyl phosphonoacetate|TEPA	CCOC(=O)CP(=O)(OCC)OCC	867-13-0
+trimethyl phosphonoacetate	COC(=O)CP(=O)(OC)OC	5927-18-4
+Ohira-Bestmann reagent|dimethyl (1-diazo-2-oxopropyl)phosphonate	COP(=O)(OC)C(=[N+]=[N-])C(C)=O	90965-06-3
+carbon tetrabromide|CBr4|tetrabromomethane	BrC(Br)(Br)Br	558-13-4
+diazomethane	C=[N+]=[N-]	334-88-3
+ethyl diazoacetate|EDA	CCOC(=O)C=[N+]=[N-]	623-73-4
+tosyl azide|TsN3|p-toluenesulfonyl azide	Cc1ccc(cc1)S(=O)(=O)N=[N+]=[N-]	941-55-9
+p-ABSA|4-acetamidobenzenesulfonyl azide	CC(=O)Nc1ccc(cc1)S(=O)(=O)N=[N+]=[N-]	2158-14-7
+tosylhydrazide|p-toluenesulfonyl hydrazide|TsNHNH2	Cc1ccc(cc1)S(=O)(=O)NN	1576-35-8
+hydrazine hydrate|hydrazine monohydrate	NN.O	7803-57-8
+hydroxylamine	NO	7803-49-8
+hydroxylamine hydrochloride|NH2OH·HCl	NO.Cl	5470-11-1
+O-methylhydroxylamine hydrochloride|methoxyamine hydrochloride	CON.Cl	593-56-6
+Davis oxaziridine|2-(phenylsulfonyl)-3-phenyloxaziridine	O=S(=O)(N1OC1c1ccccc1)c1ccccc1	63160-13-4
+DEAD|diethyl azodicarboxylate	CCOC(=O)/N=N/C(=O)OCC	1972-28-7
+DIAD|diisopropyl azodicarboxylate	CC(C)OC(=O)/N=N/C(=O)OC(C)C	2446-83-5
+DBAD|di-tert-butyl azodicarboxylate	CC(C)(C)OC(=O)/N=N/C(=O)OC(C)(C)C	870-50-8
+ADDP|1,1'-(azodicarbonyl)dipiperidine	O=C(/N=N/C(=O)N1CCCCC1)N1CCCCC1	10465-81-3
+Burgess reagent	CC[N+](CC)(CC)S(=O)(=O)[N-]C(=O)OC	29684-56-8
+Lawesson's reagent	COc1ccc(cc1)P1(=S)SP(=S)(S1)c1ccc(OC)cc1	19172-47-5
+Martin sulfurane	FC(F)(F)C(O[S](c1ccccc1)(c1ccccc1)OC(c1ccccc1)(C(F)(F)F)C(F)(F)F)(c1ccccc1)C(F)(F)F	32133-82-7
+Mosher's acid|(R)-MTPA|(R)-Mosher's acid|α-methoxy-α-(trifluoromethyl)phenylacetic acid	CO[C@@](C(O)=O)(c1ccccc1)C(F)(F)F	20445-31-2
+Mosher's acid chloride|(S)-MTPA-Cl	CO[C@@](C(Cl)=O)(c1ccccc1)C(F)(F)F	20445-33-4
+Evans auxiliary|(S)-4-benzyl-2-oxazolidinone|(S)-4-benzyloxazolidin-2-one	O=C1N[C@@H](Cc2ccccc2)CO1	90719-32-7
+(R)-4-benzyl-2-oxazolidinone	O=C1N[C@H](Cc2ccccc2)CO1	102029-44-7
+BINOL|1,1'-bi-2-naphthol|1,1'-binaphthalene-2,2'-diol	Oc1ccc2ccccc2c1-c1c(O)ccc2ccccc12	602-09-5
+(-)-sparteine|sparteine|L-sparteine	C1CCN2C[C@@H]3C[C@H](CN4CCCC[C@H]34)[C@@H]2C1	90-39-1
+diethyl tartrate|L-(+)-diethyl tartrate|(+)-DET	CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC	87-91-2
+diisopropyl tartrate|L-(+)-diisopropyl tartrate|(+)-DIPT	CC(C)OC(=O)[C@H](O)[C@@H](O)C(=O)OC(C)C	2217-15-4
+titanium isopropoxide|titanium(IV) isopropoxide|Ti(OiPr)4|TTIP	CC(C)O[Ti](OC(C)C)(OC(C)C)OC(C)C	546-68-9
+titanium tetrachloride|titanium(IV) chloride|TiCl4	Cl[Ti](Cl)(Cl)Cl	7550-45-0
+aluminum chloride|aluminium chloride|AlCl3	Cl[Al](Cl)Cl	7446-70-0
+aluminum bromide|AlBr3	Br[Al](Br)Br	7727-15-3
+aluminum isopropoxide	CC(C)O[Al](OC(C)C)OC(C)C	555-31-7
+iron(III) chloride|ferric chloride|FeCl3	Cl[Fe](Cl)Cl	7705-08-0
+iron(II) chloride|ferrous chloride|FeCl2	Cl[Fe]Cl	7758-94-3
+tin(IV) chloride|stannic chloride|SnCl4	Cl[Sn](Cl)(Cl)Cl	7646-78-8
+tin(II) chloride|stannous chloride|SnCl2	Cl[Sn]Cl	7772-99-8
+zirconium(IV) chloride|ZrCl4	Cl[Zr](Cl)(Cl)Cl	10026-11-6
+cerium(III) chloride|CeCl3	Cl[Ce](Cl)Cl	7790-86-5
+samarium(II) iodide|samarium diiodide|SmI2|Kagan's reagent	I[Sm]I	32248-43-4
+indium(III) chloride|InCl3	Cl[In](Cl)Cl	10025-82-8
+bismuth(III) chloride|BiCl3	Cl[Bi](Cl)Cl	7787-60-2
+scandium triflate|scandium(III) triflate|Sc(OTf)3	[Sc+3].[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F	144026-79-9
+ytterbium triflate|ytterbium(III) triflate|Yb(OTf)3	[Yb+3].[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F	54761-04-5
+zinc triflate|Zn(OTf)2	[Zn+2].[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F	54010-75-2
+copper(II) triflate|Cu(OTf)2	[Cu+2].[O-]S(=O)(=O)C(F)(F)F.[O-]S(=O)(=O)C(F)(F)F	34946-82-2
+copper(I) iodide|cuprous iodide|CuI	[Cu]I	7681-65-4
+copper(I) bromide|cuprous bromide|CuBr	[Cu]Br	7787-70-4
+copper(I) chloride|cuprous chloride|CuCl	[Cu]Cl	7758-89-6
+copper(I) cyanide|CuCN	[Cu]C#N	544-92-3
+copper(II) acetate|cupric acetate|Cu(OAc)2	CC(=O)O[Cu]OC(C)=O	142-71-2
+copper(II) sulfate|cupric sulfate|CuSO4	[Cu+2].[O-]S([O-])(=O)=O	7758-98-7
+copper(II) chloride|cupric chloride|CuCl2	Cl[Cu]Cl	7447-39-4
+copper(II) bromide|CuBr2	Br[Cu]Br	7789-45-9
+copper(II) oxide|cupric oxide|CuO	O=[Cu]	1317-38-0
+nickel(II) chloride|NiCl2	Cl[Ni]Cl	7718-54-9
+cobalt(II) chloride|CoCl2	Cl[Co]Cl	7646-79-9
+manganese(III) acetate|Mn(OAc)3	CC(=O)O[Mn](OC(C)=O)OC(C)=O	993-02-2
+mercury(II) acetate|Hg(OAc)2	CC(=O)O[Hg]OC(C)=O	1600-27-7
+mercury(II) chloride|HgCl2	Cl[Hg]Cl	7487-94-7
+gold(III) chloride|AuCl3	Cl[Au](Cl)Cl	13453-07-1
+platinum(IV) oxide|Adams' catalyst|PtO2	O=[Pt]=O	1314-15-4
+palladium on carbon|Pd/C|palladium|Pd	[Pd]	7440-05-3
+platinum|Pt	[Pt]	7440-06-4
+Raney nickel|Raney Ni|nickel|Ni	[Ni]	7440-02-0
+rhodium|Rh	[Rh]	7440-16-6
+ruthenium|Ru	[Ru]	7440-18-8
+zinc|zinc dust|Zn	[Zn]	7440-66-6
+magnesium|Mg|magnesium turnings	[Mg]	7439-95-4
+lithium|Li	[Li]	7439-93-2
+sodium|Na	[Na]	7440-23-5
+potassium|K	[K]	7440-09-7
+iron|Fe|iron powder	[Fe]	7439-89-6
+copper|Cu|copper powder	[Cu]	7440-50-8
+indium|In	[In]	7440-74-6
+manganese|Mn	[Mn]	7439-96-5
+palladium(II) acetate|Pd(OAc)2|palladium acetate	CC(=O)O[Pd]OC(C)=O	3375-31-3
+palladium(II) chloride|PdCl2|palladium chloride	Cl[Pd]Cl	7647-10-1
+palladium(II) trifluoroacetate|Pd(TFA)2	O=C(O[Pd]OC(=O)C(F)(F)F)C(F)(F)F	42196-31-6
+tetrakis(triphenylphosphine)palladium(0)|Pd(PPh3)4|tetrakis|tetrakis(triphenylphosphine)palladium	c1ccc(cc1)[P](c1ccccc1)(c1ccccc1)[Pd]([P](c1ccccc1)(c1ccccc1)c1ccccc1)([P](c1ccccc1)(c1ccccc1)c1ccccc1)[P](c1ccccc1)(c1ccccc1)c1ccccc1	14221-01-3
+bis(triphenylphosphine)palladium(II) dichloride|Pd(PPh3)2Cl2|PdCl2(PPh3)2|dichlorobis(triphenylphosphine)palladium(II)	Cl[Pd](Cl)([P](c1ccccc1)(c1ccccc1)c1ccccc1)[P](c1ccccc1)(c1ccccc1)c1ccccc1	13965-03-2
+Pd(dppf)Cl2|PdCl2(dppf)|[1,1'-bis(diphenylphosphino)ferrocene]dichloropalladium(II)	Cl[Pd](Cl)([P](c1ccccc1)(c1ccccc1)[C-]1C=CC=C1)[P](c1ccccc1)(c1ccccc1)[C-]1C=CC=C1.[Fe+2]	72287-26-4
+Pd2(dba)3|tris(dibenzylideneacetone)dipalladium(0)	[Pd].[Pd].O=C(/C=C/c1ccccc1)/C=C/c1ccccc1.O=C(/C=C/c1ccccc1)/C=C/c1ccccc1.O=C(/C=C/c1ccccc1)/C=C/c1ccccc1	51364-51-3
+Pd(dba)2|bis(dibenzylideneacetone)palladium(0)	[Pd].O=C(/C=C/c1ccccc1)/C=C/c1ccccc1.O=C(/C=C/c1ccccc1)/C=C/c1ccccc1	32005-36-0
+dibenzylideneacetone|dba	O=C(/C=C/c1ccccc1)/C=C/c1ccccc1	35225-79-7
+Pd(PtBu3)2|bis(tri-tert-butylphosphine)palladium(0)	CC(C)(C)[P](C(C)(C)C)(C(C)(C)C)[Pd][P](C(C)(C)C)(C(C)(C)C)C(C)(C)C	53199-31-8
+Pd(PCy3)2|bis(tricyclohexylphosphine)palladium(0)	C1CCC(CC1)[P](C1CCCCC1)(C1CCCCC1)[Pd][P](C1CCCCC1)(C1CCCCC1)C1CCCCC1	33309-88-5
+Grubbs I|Grubbs catalyst first generation|first-generation Grubbs catalyst|Grubbs' catalyst 1st generation	Cl[Ru](Cl)(=Cc1ccccc1)([P](C1CCCCC1)(C1CCCCC1)C1CCCCC1)[P](C1CCCCC1)(C1CCCCC1)C1CCCCC1	172222-30-9
+Grubbs II|Grubbs catalyst second generation|second-generation Grubbs catalyst|Grubbs' catalyst 2nd generation	Cl[Ru](Cl)(=Cc1ccccc1)([P](C1CCCCC1)(C1CCCCC1)C1CCCCC1)[C]1N(c2c(C)cc(C)cc2C)CCN1c1c(C)cc(C)cc1C	246047-72-3
+Hoveyda-Grubbs II|Hoveyda-Grubbs catalyst second generation|Hoveyda-Grubbs 2nd generation	Cl[Ru](Cl)(=Cc1ccccc1OC(C)C)[C]1N(c2c(C)cc(C)cc2C)CCN1c1c(C)cc(C)cc1C	301224-40-8
+Hoveyda-Grubbs I|Hoveyda-Grubbs catalyst first generation	Cl[Ru](Cl)(=Cc1ccccc1OC(C)C)[P](C1CCCCC1)(C1CCCCC1)C1CCCCC1	203714-71-0
+Wilkinson's catalyst|chlorotris(triphenylphosphine)rhodium(I)|RhCl(PPh3)3	Cl[Rh]([P](c1ccccc1)(c1ccccc1)c1ccccc1)([P](c1ccccc1)(c1ccccc1)c1ccccc1)[P](c1ccccc1)(c1ccccc1)c1ccccc1	14694-95-2
+Crabtree's catalyst	F[P-](F)(F)(F)(F)F.[Ir+].C1C/C=C\CC/C=C\C1.c1ccncc1.C1CCC(CC1)P(C1CCCCC1)C1CCCCC1	64536-78-3
+1,5-cyclooctadiene|COD|cycloocta-1,5-diene	C1C/C=C\CC/C=C\C1	111-78-4
+Ni(cod)2|bis(1,5-cyclooctadiene)nickel(0)	[Ni].C1C/C=C\CC/C=C\C1.C1C/C=C\CC/C=C\C1	1295-35-8
+ferrocene	[Fe+2].[CH-]1C=CC=C1.[CH-]1C=CC=C1	102-54-5
+triphenylphosphine|PPh3|TPP	c1ccc(cc1)P(c1ccccc1)c1ccccc1	603-35-0
+triphenylphosphine oxide|TPPO|Ph3PO	O=P(c1ccccc1)(c1ccccc1)c1ccccc1	791-28-6
+tri-o-tolylphosphine|P(o-tol)3	Cc1ccccc1P(c1ccccc1C)c1ccccc1C	6163-58-2
+tricyclohexylphosphine|PCy3	C1CCC(CC1)P(C1CCCCC1)C1CCCCC1	2622-14-2
+tri-tert-butylphosphine|P(tBu)3|PtBu3	CC(C)(C)P(C(C)(C)C)C(C)(C)C	13716-12-6
+tributylphosphine|PBu3|tri-n-butylphosphine	CCCCP(CCCC)CCCC	998-40-3
+trimethylphosphine|PMe3	CP(C)C	594-09-2
+triethyl phosphite|P(OEt)3	CCOP(OCC)OCC	122-52-1
+trimethyl phosphite|P(OMe)3	COP(OC)OC	121-45-9
+triphenyl phosphite	O(P(Oc1ccccc1)Oc1ccccc1)c1ccccc1	101-02-0
+tris(2-furyl)phosphine|TFP	c1coc(c1)P(c1ccco1)c1ccco1	5518-52-5
+dppm|bis(diphenylphosphino)methane	C(P(c1ccccc1)c1ccccc1)P(c1ccccc1)c1ccccc1	2071-20-7
+dppe|1,2-bis(diphenylphosphino)ethane	C(CP(c1ccccc1)c1ccccc1)P(c1ccccc1)c1ccccc1	1663-45-2
+dppp|1,3-bis(diphenylphosphino)propane	C(CP(c1ccccc1)c1ccccc1)CP(c1ccccc1)c1ccccc1	6737-42-4
+dppb|1,4-bis(diphenylphosphino)butane	C(CCP(c1ccccc1)c1ccccc1)CP(c1ccccc1)c1ccccc1	7688-25-7
+dppf|1,1'-bis(diphenylphosphino)ferrocene	[Fe+2].P(c1ccccc1)(c1ccccc1)[C-]1C=CC=C1.P(c1ccccc1)(c1ccccc1)[C-]1C=CC=C1	12150-46-8
+BINAP|2,2'-bis(diphenylphosphino)-1,1'-binaphthyl|rac-BINAP	c1ccc(cc1)P(c1ccccc1)c1ccc2ccccc2c1-c1c(ccc2ccccc12)P(c1ccccc1)c1ccccc1	98327-87-8
+Xantphos|4,5-bis(diphenylphosphino)-9,9-dimethylxanthene	CC1(C)c2cccc(P(c3ccccc3)c3ccccc3)c2Oc2c1cccc2P(c1ccccc1)c1ccccc1	161265-03-8
+XPhos|2-dicyclohexylphosphino-2',4',6'-triisopropylbiphenyl	CC(C)c1cc(C(C)C)c(c(c1)C(C)C)-c1ccccc1P(C1CCCCC1)C1CCCCC1	564483-18-7
+SPhos|2-dicyclohexylphosphino-2',6'-dimethoxybiphenyl	COc1cccc(OC)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1	657408-07-6
+RuPhos|2-dicyclohexylphosphino-2',6'-diisopropoxybiphenyl	CC(C)Oc1cccc(OC(C)C)c1-c1ccccc1P(C1CCCCC1)C1CCCCC1	787618-22-8
+DavePhos|2-dicyclohexylphosphino-2'-(N,N-dimethylamino)biphenyl	CN(C)c1ccccc1-c1ccccc1P(C1CCCCC1)C1CCCCC1	213697-53-1
+JohnPhos|(2-biphenyl)di-tert-butylphosphine	CC(C)(C)P(c1ccccc1-c1ccccc1)C(C)(C)C	224311-51-7
+CyJohnPhos|(2-biphenyl)dicyclohexylphosphine	C1CCC(CC1)P(C1CCCCC1)c1ccccc1-c1ccccc1	247940-06-3
+tBuXPhos|2-di-tert-butylphosphino-2',4',6'-triisopropylbiphenyl	CC(C)c1cc(C(C)C)c(c(c1)C(C)C)-c1ccccc1P(C(C)(C)C)C(C)(C)C	564483-19-8
+BrettPhos	COc1ccc(OC)c(P(C2CCCCC2)C2CCCCC2)c1-c1c(cc(cc1C(C)C)C(C)C)C(C)C	1070663-78-3
+DPEphos|bis[(2-diphenylphosphino)phenyl] ether	O(c1ccccc1P(c1ccccc1)c1ccccc1)c1ccccc1P(c1ccccc1)c1ccccc1	166330-10-5
+1,10-phenanthroline|phen	c1cnc2c(c1)ccc1cccnc12	66-71-7
+2,2'-bipyridine|bpy|bipy|2,2'-bipyridyl	c1ccc(nc1)-c1ccccn1	366-18-7
+4,4'-di-tert-butyl-2,2'-bipyridine|dtbpy	CC(C)(C)c1ccnc(c1)-c1cc(ccn1)C(C)(C)C	72914-19-3
+terpyridine|2,2':6',2''-terpyridine|terpy	c1ccc(nc1)-c1cccc(n1)-c1ccccn1	1148-79-4
+N,N'-dimethylethylenediamine|DMEDA	CNCCNC	110-70-3
+trans-N,N'-dimethylcyclohexane-1,2-diamine	CN[C@@H]1CCCC[C@H]1NC	
+18-crown-6	C1COCCOCCOCCOCCOCCO1	17455-13-9
+15-crown-5	C1COCCOCCOCCOCCO1	33100-27-5
+12-crown-4	C1COCCOCCOCCO1	294-93-9
+EDTA|ethylenediaminetetraacetic acid|edetic acid	OC(=O)CN(CCN(CC(O)=O)CC(O)=O)CC(O)=O	60-00-4
+TBAF|tetrabutylammonium fluoride|tetra-n-butylammonium fluoride	CCCC[N+](CCCC)(CCCC)CCCC.[F-]	429-41-4
+TBAI|tetrabutylammonium iodide	CCCC[N+](CCCC)(CCCC)CCCC.[I-]	311-28-4
+TBAB|tetrabutylammonium bromide	CCCC[N+](CCCC)(CCCC)CCCC.[Br-]	1643-19-2
+TBAC|tetrabutylammonium chloride	CCCC[N+](CCCC)(CCCC)CCCC.[Cl-]	1112-67-0
+TBAHS|tetrabutylammonium hydrogen sulfate	CCCC[N+](CCCC)(CCCC)CCCC.OS([O-])(=O)=O	32503-27-8
+TBAT|tetrabutylammonium difluorotriphenylsilicate	CCCC[N+](CCCC)(CCCC)CCCC.F[Si-](F)(c1ccccc1)(c1ccccc1)c1ccccc1	163931-61-1
+TASF|tris(dimethylamino)sulfonium difluorotrimethylsilicate	CN(C)[S+](N(C)C)N(C)C.C[Si-](C)(C)(F)F	59218-87-0
+tetramethylammonium hydroxide|TMAH	C[N+](C)(C)C.[OH-]	75-59-2
+benzyltriethylammonium chloride|TEBAC|TEBA	CC[N+](CC)(CC)Cc1ccccc1.[Cl-]	56-37-1
+Aliquat 336|methyltrioctylammonium chloride	CCCCCCCC[N+](C)(CCCCCCCC)CCCCCCCC.[Cl-]	5137-55-3
+cetyltrimethylammonium bromide|CTAB	CCCCCCCCCCCCCCCC[N+](C)(C)C.[Br-]	57-09-0
+sodium dodecyl sulfate|SDS|sodium lauryl sulfate	[Na+].CCCCCCCCCCCCOS([O-])(=O)=O	151-21-3
+4-(1,1,3,3-tetramethylbutyl)phenol	CC(C)(C)CC(C)(C)c1ccc(O)cc1	140-66-9
+BHT|butylated hydroxytoluene|2,6-di-tert-butyl-4-methylphenol	Cc1cc(c(O)c(c1)C(C)(C)C)C(C)(C)C	128-37-0
+BHA|butylated hydroxyanisole|3-tert-butyl-4-hydroxyanisole	COc1ccc(O)c(c1)C(C)(C)C	25013-16-5
+thiourea	NC(N)=S	62-56-6
+guanidine hydrochloride	NC(N)=N.Cl	50-01-1
+semicarbazide hydrochloride	NNC(N)=O.Cl	563-41-7
+aminoguanidine	NNC(N)=N	79-17-4
+cyanamide	NC#N	420-04-2
+sulfamic acid	NS(O)(=O)=O	5329-14-6
+ninhydrin	O=C1c2ccccc2C(=O)C1(O)O	485-47-2
+2,4-dinitrophenylhydrazine|DNPH|Brady's reagent	NNc1ccc(cc1[N+]([O-])=O)[N+]([O-])=O	119-26-6
+phenylhydrazine	NNc1ccccc1	100-63-0
+DNFB|Sanger's reagent|1-fluoro-2,4-dinitrobenzene	Fc1ccc(cc1[N+]([O-])=O)[N+]([O-])=O	70-34-8
+Ellman's reagent|DTNB|5,5'-dithiobis(2-nitrobenzoic acid)	OC(=O)c1cc(SSc2ccc(c(c2)C(O)=O)[N+]([O-])=O)ccc1[N+]([O-])=O	69-78-3
+Edman's reagent|phenyl isothiocyanate|PITC	S=C=Nc1ccccc1	103-72-0
+phenyl isocyanate	O=C=Nc1ccccc1	103-71-9
+methyl isocyanate	CN=C=O	624-83-9
+trimethylsilyl isocyanate	C[Si](C)(C)N=C=O	1118-02-1
+chlorosulfonyl isocyanate|CSI	O=C=NS(Cl)(=O)=O	1189-71-5
+## amino acid
+isoleucine|L-isoleucine|Ile	CC[C@H](C)[C@H](N)C(O)=O	73-32-5
+threonine|L-threonine|Thr	C[C@@H](O)[C@H](N)C(O)=O	72-19-5
+methionine|L-methionine|Met	CSCC[C@H](N)C(O)=O	63-68-3
+proline|L-proline|Pro	OC(=O)[C@@H]1CCCN1	147-85-3
+aspartic acid|L-aspartic acid|Asp|aspartate	N[C@@H](CC(O)=O)C(O)=O	56-84-8
+glutamic acid|L-glutamic acid|Glu|glutamate	N[C@@H](CCC(O)=O)C(O)=O	56-86-0
+asparagine|L-asparagine|Asn	N[C@@H](CC(N)=O)C(O)=O	70-47-3
+glutamine|L-glutamine|Gln	N[C@@H](CCC(N)=O)C(O)=O	56-85-9
+lysine|L-lysine|Lys	NCCCC[C@H](N)C(O)=O	56-87-1
+arginine|L-arginine|Arg	N[C@@H](CCCNC(N)=N)C(O)=O	74-79-3
+histidine|L-histidine|His	N[C@@H](Cc1c[nH]cn1)C(O)=O	71-00-1
+selenocysteine|L-selenocysteine|Sec	N[C@@H](C[SeH])C(O)=O	10236-58-5
+pyrrolysine|L-pyrrolysine|Pyl	C[C@@H]1CC=N[C@H]1C(=O)NCCCC[C@H](N)C(O)=O	448235-52-7
+D-alanine	C[C@@H](N)C(O)=O	338-69-2
+D-serine	N[C@H](CO)C(O)=O	312-84-5
+D-phenylalanine	N[C@H](Cc1ccccc1)C(O)=O	673-06-3
+D-proline	OC(=O)[C@H]1CCCN1	344-25-2
+D-valine	CC(C)[C@@H](N)C(O)=O	640-68-6
+D-leucine	CC(C)C[C@@H](N)C(O)=O	328-38-1
+D-tryptophan	N[C@H](Cc1c[nH]c2ccccc12)C(O)=O	153-94-6
+D-cysteine	N[C@H](CS)C(O)=O	921-01-7
+D-glutamic acid	N[C@H](CCC(O)=O)C(O)=O	6893-26-1
+D-aspartic acid	N[C@H](CC(O)=O)C(O)=O	1783-96-6
+D-lysine	NCCCC[C@@H](N)C(O)=O	923-27-3
+D-methionine	CSCC[C@@H](N)C(O)=O	348-67-4
+D-tyrosine	N[C@H](Cc1ccc(O)cc1)C(O)=O	556-02-5
+D-threonine	C[C@H](O)[C@@H](N)C(O)=O	632-20-2
+DL-alanine|racemic alanine	CC(N)C(O)=O	302-72-7
+ornithine|L-ornithine|Orn	NCCC[C@H](N)C(O)=O	70-26-8
+citrulline|L-citrulline|Cit	NC(=O)NCCC[C@H](N)C(O)=O	372-75-8
+beta-alanine|3-aminopropanoic acid	NCCC(O)=O	107-95-9
+GABA|gamma-aminobutyric acid|4-aminobutanoic acid	NCCCC(O)=O	56-12-2
+sarcosine|N-methylglycine	CNCC(O)=O	107-97-1
+hydroxyproline|trans-4-hydroxy-L-proline|Hyp	O[C@H]1CN[C@@H](C1)C(O)=O	51-35-4
+cystine|L-cystine	N[C@@H](CSSC[C@H](N)C(O)=O)C(O)=O	56-89-3
+homocysteine|L-homocysteine	N[C@@H](CCS)C(O)=O	6027-13-0
+homoserine|L-homoserine	N[C@@H](CCO)C(O)=O	672-15-1
+norleucine|L-norleucine|Nle	CCCC[C@H](N)C(O)=O	327-57-1
+norvaline|L-norvaline|Nva	CCC[C@H](N)C(O)=O	6600-40-4
+alpha-aminoisobutyric acid|Aib|2-aminoisobutyric acid	CC(C)(N)C(O)=O	62-57-7
+phenylglycine|L-phenylglycine|Phg	N[C@@H](c1ccccc1)C(O)=O	2935-35-5
+tert-leucine|L-tert-leucine|Tle	CC(C)(C)[C@H](N)C(O)=O	20859-02-3
+allo-threonine|L-allo-threonine	C[C@H](O)[C@H](N)C(O)=O	28954-12-3
+pipecolic acid|L-pipecolic acid	OC(=O)[C@@H]1CCCCN1	3105-95-1
+pyroglutamic acid|L-pyroglutamic acid|5-oxoproline|pGlu	OC(=O)[C@@H]1CCC(=O)N1	98-79-3
+4-hydroxyphenylglycine|L-4-hydroxyphenylglycine	N[C@@H](c1ccc(O)cc1)C(O)=O	32462-30-9
+taurine|2-aminoethanesulfonic acid	NCCS(O)(=O)=O	107-35-7
+carnitine|L-carnitine|levocarnitine	C[N+](C)(C)C[C@@H](O)CC([O-])=O	541-15-1
+creatine	CN(CC(O)=O)C(N)=N	57-00-1
+creatinine	CN1CC(=O)N=C1N	60-27-5
+glutathione|GSH|reduced glutathione	N[C@@H](CCC(=O)N[C@@H](CS)C(=O)NCC(O)=O)C(O)=O	70-18-8
+carnosine|L-carnosine	NCCC(=O)N[C@@H](Cc1c[nH]cn1)C(O)=O	305-84-0
+theanine|L-theanine	CCNC(=O)CC[C@H](N)C(O)=O	3081-61-6
+N-acetylcysteine|acetylcysteine|NAC	CC(=O)N[C@@H](CS)C(O)=O	616-91-1
+N-acetylglycine|aceturic acid	CC(=O)NCC(O)=O	543-24-8
+hippuric acid|N-benzoylglycine	OC(=O)CNC(=O)c1ccccc1	495-69-2
+S-adenosylmethionine|SAM|AdoMet|SAMe	C[S+](CC[C@H](N)C([O-])=O)C[C@H]1O[C@H]([C@H](O)[C@@H]1O)n1cnc2c(N)ncnc21	29908-03-0
+S-adenosylhomocysteine|SAH|AdoHcy	N[C@@H](CCSC[C@H]1O[C@H]([C@H](O)[C@@H]1O)n1cnc2c(N)ncnc21)C(O)=O	979-92-0
+Boc-Gly-OH|N-Boc-glycine|Boc-glycine	CC(C)(C)OC(=O)NCC(O)=O	4530-20-5
+Fmoc-Gly-OH|Fmoc-glycine	OC(=O)CNC(=O)OCC1c2ccccc2-c2ccccc12	29022-11-5
+Cbz-Gly-OH|Z-Gly-OH|N-Cbz-glycine	OC(=O)CNC(=O)OCc1ccccc1	1138-80-3
+Boc-Ala-OH|Boc-L-alanine	C[C@H](NC(=O)OC(C)(C)C)C(O)=O	15761-38-3
+Fmoc-Ala-OH|Fmoc-L-alanine	C[C@H](NC(=O)OCC1c2ccccc2-c2ccccc12)C(O)=O	35661-39-3
+Boc-Phe-OH|Boc-L-phenylalanine	CC(C)(C)OC(=O)N[C@@H](Cc1ccccc1)C(O)=O	13734-34-4
+Fmoc-Phe-OH|Fmoc-L-phenylalanine	OC(=O)[C@H](Cc1ccccc1)NC(=O)OCC1c2ccccc2-c2ccccc12	35661-40-6
+Boc-Pro-OH|Boc-L-proline	CC(C)(C)OC(=O)N1CCC[C@H]1C(O)=O	15761-39-4
+Fmoc-Pro-OH|Fmoc-L-proline	OC(=O)[C@@H]1CCCN1C(=O)OCC1c2ccccc2-c2ccccc12	71989-31-6
+Boc-Val-OH|Boc-L-valine	CC(C)[C@H](NC(=O)OC(C)(C)C)C(O)=O	13734-41-3
+Boc-Leu-OH|Boc-L-leucine	CC(C)C[C@H](NC(=O)OC(C)(C)C)C(O)=O	13139-15-6
+Fmoc-Leu-OH|Fmoc-L-leucine	CC(C)C[C@H](NC(=O)OCC1c2ccccc2-c2ccccc12)C(O)=O	35661-60-0
+Fmoc-Val-OH|Fmoc-L-valine	CC(C)[C@H](NC(=O)OCC1c2ccccc2-c2ccccc12)C(O)=O	68858-20-8
+Fmoc-Lys(Boc)-OH	CC(C)(C)OC(=O)NCCCC[C@H](NC(=O)OCC1c2ccccc2-c2ccccc12)C(O)=O	71989-26-9
+Boc-Lys(Cbz)-OH|Boc-Lys(Z)-OH	CC(C)(C)OC(=O)N[C@@H](CCCCNC(=O)OCc1ccccc1)C(O)=O	2389-45-9
+glycine methyl ester hydrochloride|H-Gly-OMe·HCl	COC(=O)CN.Cl	5680-79-5
+glycine ethyl ester hydrochloride|H-Gly-OEt·HCl	CCOC(=O)CN.Cl	623-33-6
+L-alanine methyl ester hydrochloride|H-Ala-OMe·HCl	COC(=O)[C@H](C)N.Cl	2491-20-5
+L-phenylalanine methyl ester hydrochloride|H-Phe-OMe·HCl	COC(=O)[C@@H](N)Cc1ccccc1.Cl	7524-50-7
+glycylglycine|Gly-Gly	NCC(=O)NCC(O)=O	556-50-3
+## nucleoside
+adenosine	Nc1ncnc2c1ncn2[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O	58-61-7
+guanosine	NC1=NC2=C(N=CN2[C@@H]2O[C@H](CO)[C@@H](O)[C@H]2O)C(=O)N1	118-00-3
+cytidine	NC1=NC(=O)N(C=C1)[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O	65-46-3
+uridine	O=C1C=CN([C@@H]2O[C@H](CO)[C@@H](O)[C@H]2O)C(=O)N1	58-96-8
+thymidine|deoxythymidine|2'-deoxythymidine|dT	CC1=CN([C@H]2C[C@H](O)[C@@H](CO)O2)C(=O)NC1=O	50-89-5
+2'-deoxyadenosine|deoxyadenosine|dA	Nc1ncnc2c1ncn2[C@H]1C[C@H](O)[C@@H](CO)O1	958-09-8
+2'-deoxyguanosine|deoxyguanosine|dG	NC1=NC2=C(N=CN2[C@H]2C[C@H](O)[C@@H](CO)O2)C(=O)N1	961-07-9
+2'-deoxycytidine|deoxycytidine|dC	NC1=NC(=O)N(C=C1)[C@H]1C[C@H](O)[C@@H](CO)O1	951-77-9
+2'-deoxyuridine|deoxyuridine|dU	O=C1C=CN([C@H]2C[C@H](O)[C@@H](CO)O2)C(=O)N1	951-78-0
+inosine	O=C1NC=NC2=C1N=CN2[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O	58-63-9
+5-methyluridine|ribothymidine	CC1=CN([C@@H]2O[C@H](CO)[C@@H](O)[C@H]2O)C(=O)NC1=O	1463-10-1
+pseudouridine	O=C1NC=C([C@@H]2O[C@H](CO)[C@@H](O)[C@H]2O)C(=O)N1	1445-07-4
+5-methylcytosine	CC1=CN=C(N)NC1=O	554-01-8
+hypoxanthine	O=C1NC=NC2=C1NC=N2	68-94-0
+xanthine	O=C1NC(=O)C2=C(N1)N=CN2	69-89-6
+uric acid	O=C1NC(=O)C2=C(N1)NC(=O)N2	69-93-2
+theophylline	CN1C(=O)N(C)C2=C(NC=N2)C1=O	58-55-9
+paraxanthine	CN1C=NC2=C1C(=O)N(C)C(=O)N2	611-59-6
+purine	c1ncc2[nH]cnc2n1	120-73-0
+xanthosine	O=C1NC(=O)C2=C(N1)N(C=N2)[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O	146-80-5
+## nucleotide
+AMP|adenosine monophosphate|adenosine 5'-monophosphate|adenylic acid	Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(O)(O)=O)[C@@H](O)[C@H]1O	61-19-8
+ADP|adenosine diphosphate|adenosine 5'-diphosphate	Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]1O	58-64-0
+ATP|adenosine triphosphate|adenosine 5'-triphosphate	Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]1O	56-65-5
+GMP|guanosine monophosphate|guanylic acid	NC1=NC2=C(N=CN2[C@@H]2O[C@H](COP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	85-32-5
+GDP|guanosine diphosphate	NC1=NC2=C(N=CN2[C@@H]2O[C@H](COP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	146-91-8
+GTP|guanosine triphosphate	NC1=NC2=C(N=CN2[C@@H]2O[C@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	86-01-1
+CMP|cytidine monophosphate|cytidylic acid	NC1=NC(=O)N(C=C1)[C@@H]1O[C@H](COP(O)(O)=O)[C@@H](O)[C@H]1O	63-37-6
+CDP|cytidine diphosphate	NC1=NC(=O)N(C=C1)[C@@H]1O[C@H](COP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]1O	63-38-7
+CTP|cytidine triphosphate	NC1=NC(=O)N(C=C1)[C@@H]1O[C@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]1O	65-47-4
+UMP|uridine monophosphate|uridylic acid	O=C1C=CN([C@@H]2O[C@H](COP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	58-97-9
+UDP|uridine diphosphate	O=C1C=CN([C@@H]2O[C@H](COP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	58-98-0
+UTP|uridine triphosphate	O=C1C=CN([C@@H]2O[C@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)[C@@H](O)[C@H]2O)C(=O)N1	63-39-8
+IMP|inosine monophosphate|inosinic acid	O=C1NC=NC2=C1N=CN2[C@@H]1O[C@H](COP(O)(O)=O)[C@@H](O)[C@H]1O	131-99-7
+dAMP|deoxyadenosine monophosphate	Nc1ncnc2c1ncn2[C@H]1C[C@H](O)[C@@H](COP(O)(O)=O)O1	653-63-4
+dATP|deoxyadenosine triphosphate	Nc1ncnc2c1ncn2[C@H]1C[C@H](O)[C@@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)O1	1927-31-7
+dGTP|deoxyguanosine triphosphate	NC1=NC2=C(N=CN2[C@H]2C[C@H](O)[C@@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)O2)C(=O)N1	2564-35-4
+dCTP|deoxycytidine triphosphate	NC1=NC(=O)N(C=C1)[C@H]1C[C@H](O)[C@@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)O1	2056-98-6
+dTTP|thymidine triphosphate|deoxythymidine triphosphate	CC1=CN([C@H]2C[C@H](O)[C@@H](COP(O)(=O)OP(O)(=O)OP(O)(O)=O)O2)C(=O)NC1=O	365-08-2
+dTMP|thymidine monophosphate|thymidylic acid	CC1=CN([C@H]2C[C@H](O)[C@@H](COP(O)(O)=O)O2)C(=O)NC1=O	365-07-1
+dUMP|deoxyuridine monophosphate	O=C1C=CN([C@H]2C[C@H](O)[C@@H](COP(O)(O)=O)O2)C(=O)N1	964-26-1
+cAMP|cyclic AMP|adenosine 3',5'-cyclic monophosphate	Nc1ncnc2c1ncn2[C@@H]1O[C@@H]2COP(O)(=O)O[C@H]2[C@H]1O	60-92-4
+cGMP|cyclic GMP|guanosine 3',5'-cyclic monophosphate	NC1=NC2=C(N=CN2[C@@H]2O[C@@H]3COP(O)(=O)O[C@H]3[C@H]2O)C(=O)N1	7665-99-8
+## cofactor
+NAD+|NAD|nicotinamide adenine dinucleotide|NAD(+)	NC(=O)c1ccc[n+](c1)[C@@H]1O[C@H](COP([O-])(=O)OP(O)(=O)OC[C@H]2O[C@H]([C@H](O)[C@@H]2O)n2cnc3c(N)ncnc32)[C@@H](O)[C@H]1O	53-84-9
+NADH	NC(=O)C1=CN(C=CC1)[C@@H]1O[C@H](COP(O)(=O)OP(O)(=O)OC[C@H]2O[C@H]([C@H](O)[C@@H]2O)n2cnc3c(N)ncnc32)[C@@H](O)[C@H]1O	58-68-4
+NADP+|NADP|nicotinamide adenine dinucleotide phosphate|NADP(+)	NC(=O)c1ccc[n+](c1)[C@@H]1O[C@H](COP([O-])(=O)OP(O)(=O)OC[C@H]2O[C@H]([C@H](OP(O)(O)=O)[C@@H]2O)n2cnc3c(N)ncnc32)[C@@H](O)[C@H]1O	53-59-8
+NADPH	NC(=O)C1=CN(C=CC1)[C@@H]1O[C@H](COP(O)(=O)OP(O)(=O)OC[C@H]2O[C@H]([C@H](OP(O)(O)=O)[C@@H]2O)n2cnc3c(N)ncnc32)[C@@H](O)[C@H]1O	53-57-6
+FAD|flavin adenine dinucleotide	Cc1cc2nc3c(nc(=O)[nH]c3=O)n(C[C@H](O)[C@H](O)[C@H](O)COP(O)(=O)OP(O)(=O)OC[C@H]3O[C@H]([C@H](O)[C@@H]3O)n3cnc4c(N)ncnc43)c2cc1C	146-14-5
+FMN|flavin mononucleotide|riboflavin 5'-phosphate	Cc1cc2nc3c(nc(=O)[nH]c3=O)n(C[C@H](O)[C@H](O)[C@H](O)COP(O)(O)=O)c2cc1C	146-17-8
+riboflavin|vitamin B2	Cc1cc2nc3c(nc(=O)[nH]c3=O)n(C[C@H](O)[C@H](O)[C@H](O)CO)c2cc1C	83-88-5
+coenzyme A|CoA|CoA-SH	CC(C)(COP(O)(=O)OP(O)(=O)OC[C@H]1O[C@H]([C@H](O)[C@@H]1OP(O)(O)=O)n1cnc2c(N)ncnc21)[C@@H](O)C(=O)NCCC(=O)NCCS	85-61-0
+acetyl-CoA|acetyl coenzyme A	CC(=O)SCCNC(=O)CCNC(=O)[C@H](O)C(C)(C)COP(O)(=O)OP(O)(=O)OC[C@H]1O[C@H]([C@H](O)[C@@H]1OP(O)(O)=O)n1cnc2c(N)ncnc21	72-89-9
+thiamine pyrophosphate|thiamine diphosphate|ThDP	Cc1ncc(C[n+]2csc(CCOP(O)(=O)OP(O)(O)=O)c2C)c(N)n1	154-87-0
+pyridoxal phosphate|PLP|pyridoxal 5'-phosphate	Cc1ncc(COP(O)(O)=O)c(C=O)c1O	54-47-7
+pyridoxal	Cc1ncc(CO)c(C=O)c1O	66-72-8
+pyridoxine|vitamin B6	Cc1ncc(CO)c(CO)c1O	65-23-6
+pyridoxamine	Cc1ncc(CO)c(CN)c1O	85-87-0
+thiamine|vitamin B1	Cc1ncc(C[n+]2csc(CCO)c2C)c(N)n1	59-43-8
+biotin|vitamin B7|vitamin H	OC(=O)CCCC[C@@H]1SC[C@@H]2NC(=O)N[C@H]12	58-85-5
+folic acid|folate|vitamin B9	Nc1nc2ncc(CNc3ccc(cc3)C(=O)N[C@@H](CCC(O)=O)C(O)=O)nc2c(=O)[nH]1	59-30-3
+tetrahydrofolic acid|tetrahydrofolate	Nc1nc2NC[C@H](CNc3ccc(cc3)C(=O)N[C@@H](CCC(O)=O)C(O)=O)Nc2c(=O)[nH]1	135-16-0
+lipoic acid|alpha-lipoic acid|thioctic acid	OC(=O)CCCC[C@@H]1CCSS1	1200-22-2
+nicotinamide|niacinamide	NC(=O)c1cccnc1	98-92-0
+nicotinic acid|niacin|vitamin B3	OC(=O)c1cccnc1	59-67-6
+pantothenic acid|vitamin B5	CC(C)(CO)[C@@H](O)C(=O)NCCC(O)=O	79-83-4
+ascorbic acid|vitamin C|L-ascorbic acid	OC[C@H](O)[C@H]1OC(=O)C(O)=C1O	50-81-7
+dehydroascorbic acid	OC[C@H](O)[C@H]1OC(=O)C(=O)C1=O	490-83-5
+retinol|vitamin A	CC1=C(C(C)(C)CCC1)/C=C/C(C)=C/C=C/C(C)=C/CO	68-26-8
+retinal|retinaldehyde	CC1=C(C(C)(C)CCC1)/C=C/C(C)=C/C=C/C(C)=C/C=O	116-31-4
+retinoic acid|tretinoin|all-trans-retinoic acid	CC1=C(C(C)(C)CCC1)/C=C/C(C)=C/C=C/C(C)=C/C(O)=O	302-79-4
+beta-carotene	CC1=C(C(C)(C)CCC1)/C=C/C(C)=C/C=C/C(C)=C/C=C/C=C(C)/C=C/C=C(C)/C=C/C1=C(C)CCCC1(C)C	7235-40-7
+alpha-tocopherol|vitamin E	Cc1c(C)c2O[C@](C)(CCC[C@H](C)CCC[C@H](C)CCCC(C)C)CCc2c(C)c1O	59-02-9
+cholecalciferol|vitamin D3	C=C1CC[C@H](O)C/C1=C/C=C1\CCC[C@]2(C)[C@@H]([C@H](C)CCCC(C)C)CC[C@@H]12	67-97-0
+ergocalciferol|vitamin D2	C=C1CC[C@H](O)C/C1=C/C=C1\CCC[C@]2(C)[C@@H]([C@H](C)/C=C/[C@H](C)C(C)C)CC[C@@H]12	50-14-6
+calcitriol|1,25-dihydroxyvitamin D3	C=C1[C@@H](O)C[C@H](O)C/C1=C/C=C1\CCC[C@]2(C)[C@@H]([C@H](C)CCCC(C)(C)O)CC[C@@H]12	32222-06-3
+phylloquinone|vitamin K1	CC(C)CCC[C@@H](C)CCC[C@@H](C)CCC/C(C)=C/CC1=C(C)C(=O)c2ccccc2C1=O	84-80-0
+menadione|vitamin K3	CC1=CC(=O)c2ccccc2C1=O	58-27-5
+ubiquinone-10|coenzyme Q10|CoQ10|ubidecarenone	COC1=C(OC)C(=O)C(C/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CC/C=C(\C)CCC=C(C)C)=C(C)C1=O	303-98-0
+heme|heme b|protoheme	[Fe+2].CC1=C(CCC(O)=O)C2=CC3=NC(=CC4=C(C)C(C=C)=C([N-]4)C=C4N=C(C=C1[N-]2)C(C)=C4C=C)C(C)=C3CCC(O)=O	14875-96-8
+5,6-dimethylbenzimidazole	Cc1cc2nc[nH]c2cc1C	582-60-5
+tetrahydrobiopterin|BH4|sapropterin	C[C@H](O)[C@H](O)[C@H]1CNc2nc(N)[nH]c(=O)c2N1	
+phosphoenolpyruvate|PEP|phosphoenolpyruvic acid	OC(=O)C(=C)OP(O)(O)=O	138-08-9
+glucose 6-phosphate|D-glucose 6-phosphate|G6P	O[C@H]1OC(COP(O)(O)=O)[C@@H](O)[C@H](O)[C@H]1O	56-73-5
+fructose 1,6-bisphosphate|F1,6BP	OC1(COP(O)(O)=O)O[C@H](COP(O)(O)=O)[C@@H](O)[C@@H]1O	488-69-7
+glyceraldehyde 3-phosphate|G3P|GAP	O=C[C@H](O)COP(O)(O)=O	591-57-1
+dihydroxyacetone phosphate|DHAP	OCC(=O)COP(O)(O)=O	57-04-5
+dihydroxyacetone	OCC(=O)CO	96-26-4
+glyceraldehyde|D-glyceraldehyde	O=C[C@H](O)CO	453-17-8
+3-phosphoglyceric acid|3-phosphoglycerate|3PG	O[C@H](COP(O)(O)=O)C(O)=O	820-11-1
+oxaloacetic acid|oxaloacetate	OC(=O)CC(=O)C(O)=O	328-42-7
+alpha-ketoglutaric acid|2-oxoglutaric acid|α-ketoglutarate	OC(=O)CCC(=O)C(O)=O	328-50-7
+isocitric acid	OC(C(CC(O)=O)C(O)=O)C(O)=O	320-77-4
+cis-aconitic acid	OC(=O)C/C(=C/C(O)=O)C(O)=O	585-84-2
+fumaric acid|(E)-butenedioic acid|fumarate	OC(=O)/C=C/C(O)=O	110-17-8
+maleic acid|(Z)-butenedioic acid	OC(=O)/C=C\C(O)=O	110-16-7
+malic acid|L-malic acid	O[C@@H](CC(O)=O)C(O)=O	97-67-6
+glycolic acid|hydroxyacetic acid	OCC(O)=O	79-14-1
+glyoxylic acid	OC(=O)C=O	298-12-4
+acetoacetic acid	CC(=O)CC(O)=O	541-50-4
+beta-hydroxybutyric acid|3-hydroxybutyric acid	CC(O)CC(O)=O	300-85-6
+mevalonic acid|(R)-mevalonic acid	C[C@@](O)(CCO)CC(O)=O	17817-88-8
+isopentenyl pyrophosphate|IPP|isopentenyl diphosphate	CC(=C)CCOP(O)(=O)OP(O)(O)=O	358-71-4
+dimethylallyl pyrophosphate|DMAPP	CC(C)=CCOP(O)(=O)OP(O)(O)=O	358-72-5
+geranyl pyrophosphate|GPP	CC(C)=CCC/C(C)=C/COP(O)(=O)OP(O)(O)=O	763-10-0
+farnesyl pyrophosphate|FPP	CC(C)=CCC/C(C)=C/CC/C(C)=C/COP(O)(=O)OP(O)(O)=O	13058-04-3
+squalene	CC(C)=CCC/C(C)=C/CC/C(C)=C/CC/C=C(\C)CC/C=C(\C)CCC=C(C)C	111-02-4
+lanosterol	CC(C)=CCC[C@@H](C)[C@H]1CC[C@@]2(C)C3=C(CC[C@]12C)[C@@]1(C)CC[C@H](O)C(C)(C)[C@@H]1CC3	79-63-0
+argininosuccinic acid	N[C@@H](CCCN=C(N)N[C@@H](CC(O)=O)C(O)=O)C(O)=O	2387-71-5
+carbamoyl phosphate	NC(=O)OP(O)(O)=O	590-55-6
+choline	C[N+](C)(C)CCO	62-49-7
+acetylcholine|ACh	CC(=O)OCC[N+](C)(C)C	51-84-3
+phosphocholine	C[N+](C)(C)CCOP(O)([O-])=O	107-73-3
+betaine|trimethylglycine	C[N+](C)(C)CC([O-])=O	107-43-7
+spermidine	NCCCCNCCCN	124-20-9
+spermine	NCCCNCCCCNCCCN	71-44-3
+putrescine|1,4-diaminobutane	NCCCCN	110-60-1
+cadaverine|1,5-diaminopentane	NCCCCCN	462-94-2
+histamine	NCCc1c[nH]cn1	51-45-6
+tyramine	NCCc1ccc(O)cc1	51-67-2
+tryptamine	NCCc1c[nH]c2ccccc12	61-54-1
+melatonin	CC(=O)NCCc1c[nH]c2ccc(OC)cc12	73-31-4
+norepinephrine|noradrenaline	NC[C@H](O)c1ccc(O)c(O)c1	51-41-2
+octopamine	NCC(O)c1ccc(O)cc1	104-14-3
+phenethylamine|2-phenylethylamine|PEA	NCCc1ccccc1	64-04-0
+anandamide|arachidonoylethanolamide	CCCCC/C=C\C/C=C\C/C=C\C/C=C\CCCC(=O)NCCO	94421-68-8
+thyroxine|L-thyroxine|T4|levothyroxine	N[C@@H](Cc1cc(I)c(Oc2cc(I)c(O)c(I)c2)c(I)c1)C(O)=O	51-48-9
+triiodothyronine|T3|liothyronine	N[C@@H](Cc1cc(I)c(Oc2ccc(O)c(I)c2)c(I)c1)C(O)=O	6893-02-3
+kynurenine|L-kynurenine	N[C@@H](CC(=O)c1ccccc1N)C(O)=O	2922-83-0
+indole-3-acetic acid|IAA|auxin|indoleacetic acid	OC(=O)Cc1c[nH]c2ccccc12	87-51-4
+abscisic acid|ABA|(+)-abscisic acid	C/C(=C/C(O)=O)/C=C/[C@@]1(O)C(C)=CC(=O)CC1(C)C	21293-29-8
+gibberellic acid|GA3	C=C1C[C@]23C[C@@]1(O)CC[C@H]2[C@@]12C=C[C@H](O)[C@@](C)(C(=O)O1)[C@H]2[C@@H]3C(O)=O	77-06-5
+zeatin|trans-zeatin	C/C(CO)=C\CNc1ncnc2nc[nH]c12	1637-39-4
+kinetin	C(Nc1ncnc2nc[nH]c12)c1ccco1	525-79-1
+prostaglandin E2|PGE2|dinoprostone	CCCCC[C@H](O)/C=C/[C@H]1[C@H](O)CC(=O)[C@@H]1C/C=C\CCCC(O)=O	363-24-6
+prostaglandin F2alpha|PGF2α|dinoprost	CCCCC[C@H](O)/C=C/[C@H]1[C@H](O)C[C@H](O)[C@@H]1C/C=C\CCCC(O)=O	551-11-1
+arachidonic acid	CCCCC/C=C\C/C=C\C/C=C\C/C=C\CCCC(O)=O	506-32-1
+palmitic acid|hexadecanoic acid	CCCCCCCCCCCCCCCC(O)=O	57-10-3
+stearic acid|octadecanoic acid	CCCCCCCCCCCCCCCCCC(O)=O	57-11-4
+oleic acid|(Z)-octadec-9-enoic acid	CCCCCCCC/C=C\CCCCCCCC(O)=O	112-80-1
+elaidic acid	CCCCCCCC/C=C/CCCCCCCC(O)=O	112-79-8
+linoleic acid	CCCCC/C=C\C/C=C\CCCCCCCC(O)=O	60-33-3
+alpha-linolenic acid	CC/C=C\C/C=C\C/C=C\CCCCCCCC(O)=O	463-40-1
+myristic acid|tetradecanoic acid	CCCCCCCCCCCCCC(O)=O	544-63-8
+lauric acid|dodecanoic acid	CCCCCCCCCCCC(O)=O	143-07-7
+capric acid|decanoic acid	CCCCCCCCCC(O)=O	334-48-5
+caprylic acid|octanoic acid	CCCCCCCC(O)=O	124-07-2
+caproic acid|hexanoic acid	CCCCCC(O)=O	142-62-1
+valeric acid|pentanoic acid	CCCCC(O)=O	109-52-4
+isovaleric acid	CC(C)CC(O)=O	503-74-2
+isobutyric acid|2-methylpropanoic acid	CC(C)C(O)=O	79-31-2
+pivalic acid|trimethylacetic acid	CC(C)(C)C(O)=O	75-98-9
+EPA|eicosapentaenoic acid	CC/C=C\C/C=C\C/C=C\C/C=C\C/C=C\CCCC(O)=O	10417-94-4
+DHA|docosahexaenoic acid	CC/C=C\C/C=C\C/C=C\C/C=C\C/C=C\C/C=C\CCC(O)=O	6217-54-5
+sphingosine	CCCCCCCCCCCCC/C=C/[C@@H](O)[C@@H](N)CO	123-78-4
+tripalmitin	CCCCCCCCCCCCCCCC(=O)OCC(COC(=O)CCCCCCCCCCCCCCC)OC(=O)CCCCCCCCCCCCCCC	555-44-2
+## sugar
+alpha-D-glucose|alpha-D-glucopyranose	OC[C@H]1O[C@H](O)[C@H](O)[C@@H](O)[C@@H]1O	492-62-6
+beta-D-glucose|beta-D-glucopyranose	OC[C@H]1O[C@@H](O)[C@H](O)[C@@H](O)[C@@H]1O	492-61-5
+L-glucose	OC[C@@H]1OC(O)[C@@H](O)[C@H](O)[C@H]1O	921-60-8
+D-galactose|galactose	OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@H]1O	59-23-4
+D-mannose|mannose	OC[C@H]1OC(O)[C@@H](O)[C@@H](O)[C@@H]1O	3458-28-4
+D-ribose|ribose	O=C[C@H](O)[C@H](O)[C@H](O)CO	50-69-1
+2-deoxy-D-ribose|deoxyribose|2-deoxyribose	O=CC[C@H](O)[C@H](O)CO	533-67-5
+D-xylose|xylose	O=C[C@H](O)[C@@H](O)[C@H](O)CO	58-86-6
+L-arabinose|arabinose	O=C[C@H](O)[C@@H](O)[C@@H](O)CO	5328-37-0
+D-arabinose	O=C[C@@H](O)[C@H](O)[C@H](O)CO	10323-20-3
+D-erythrose|erythrose	O=C[C@H](O)[C@H](O)CO	583-50-6
+D-threose	O=C[C@@H](O)[C@H](O)CO	95-43-2
+L-fucose|fucose|6-deoxy-L-galactose	C[C@@H]1OC(O)[C@@H](O)[C@H](O)[C@@H]1O	2438-80-4
+L-rhamnose|rhamnose|6-deoxy-L-mannose	C[C@@H]1OC(O)[C@H](O)[C@H](O)[C@H]1O	3615-41-6
+D-glucosamine|glucosamine|2-amino-2-deoxy-D-glucose	OC[C@H]1OC(O)[C@H](N)[C@@H](O)[C@@H]1O	3416-24-8
+N-acetyl-D-glucosamine|GlcNAc|N-acetylglucosamine	CC(=O)N[C@H]1C(O)O[C@H](CO)[C@@H](O)[C@@H]1O	7512-17-6
+N-acetyl-D-galactosamine|GalNAc|N-acetylgalactosamine	CC(=O)N[C@H]1C(O)O[C@H](CO)[C@H](O)[C@@H]1O	1811-31-0
+N-acetylneuraminic acid|sialic acid|Neu5Ac	CC(=O)N[C@@H]1[C@@H](O)C[C@@](O)(O[C@H]1[C@H](O)[C@H](O)CO)C(O)=O	131-48-6
+lactose|milk sugar	OC[C@H]1O[C@@H](O[C@@H]2[C@@H](CO)OC(O)[C@H](O)[C@H]2O)[C@H](O)[C@@H](O)[C@H]1O	63-42-3
+maltose	OC[C@H]1O[C@H](O[C@@H]2[C@@H](CO)OC(O)[C@H](O)[C@H]2O)[C@H](O)[C@@H](O)[C@@H]1O	69-79-4
+cellobiose	OC[C@H]1O[C@@H](O[C@@H]2[C@@H](CO)OC(O)[C@H](O)[C@H]2O)[C@H](O)[C@@H](O)[C@@H]1O	528-50-7
+trehalose|α,α-trehalose	OC[C@H]1O[C@H](O[C@H]2O[C@H](CO)[C@@H](O)[C@H](O)[C@H]2O)[C@H](O)[C@@H](O)[C@@H]1O	99-20-7
+sorbitol|D-sorbitol|D-glucitol|glucitol	OC[C@H](O)[C@@H](O)[C@H](O)[C@H](O)CO	50-70-4
+mannitol|D-mannitol	OC[C@@H](O)[C@@H](O)[C@H](O)[C@H](O)CO	69-65-8
+xylitol	OC[C@H](O)[C@@H](O)[C@H](O)CO	87-99-0
+erythritol|meso-erythritol	OC[C@@H](O)[C@@H](O)CO	149-32-6
+ribitol|adonitol	OC[C@H](O)[C@H](O)[C@H](O)CO	488-81-3
+arabitol|D-arabitol	OC[C@@H](O)[C@@H](O)[C@H](O)CO	488-82-4
+myo-inositol|inositol	O[C@H]1[C@H](O)[C@@H](O)[C@H](O)[C@H](O)[C@@H]1O	87-89-8
+D-glucuronic acid|glucuronic acid	OC(=O)[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O	6556-12-3
+D-gluconic acid|gluconic acid	OC[C@@H](O)[C@@H](O)[C@H](O)[C@@H](O)C(O)=O	526-95-4
+glucono-delta-lactone|GDL|D-glucono-1,5-lactone	OC[C@H]1OC(=O)[C@H](O)[C@@H](O)[C@@H]1O	90-80-2
+D-glucosamine hydrochloride|glucosamine hydrochloride	OC[C@H]1OC(O)[C@H](N)[C@@H](O)[C@@H]1O.Cl	66-84-2
+methyl alpha-D-glucopyranoside	CO[C@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O	97-30-3
+methyl beta-D-glucopyranoside	CO[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O	709-50-2
+beta-D-glucose pentaacetate|penta-O-acetyl-β-D-glucopyranose	CC(=O)OC[C@H]1O[C@@H](OC(C)=O)[C@H](OC(C)=O)[C@@H](OC(C)=O)[C@@H]1OC(C)=O	604-69-3
+diacetone-D-glucose|1,2:5,6-di-O-isopropylidene-α-D-glucofuranose|diacetone glucose	CC1(C)OC[C@@H](O1)[C@@H]1O[C@@H]2OC(C)(C)O[C@@H]2[C@H]1O	582-52-5
+D-tagatose|tagatose	OC[C@@H](O)[C@H](O)[C@H](O)C(=O)CO	87-81-0
+L-sorbose|sorbose	OC[C@H](O)[C@@H](O)[C@H](O)C(=O)CO	87-79-6
+D-psicose|allulose|D-allulose	OC[C@@H](O)[C@@H](O)[C@@H](O)C(=O)CO	551-68-8
+sucralose	OC[C@H]1O[C@H](O[C@]2(CCl)O[C@H](CCl)[C@@H](O)[C@@H]2O)[C@H](O)[C@@H](O)[C@H]1Cl	56038-13-2
+raffinose	OC[C@H]1O[C@H](OC[C@H]2O[C@H](O[C@]3(CO)O[C@H](CO)[C@@H](O)[C@@H]3O)[C@H](O)[C@@H](O)[C@@H]2O)[C@H](O)[C@@H](O)[C@H]1O	512-69-6
+ascorbic acid 2-phosphate	OC[C@H](O)[C@H]1OC(=O)C(OP(O)(O)=O)=C1O	23313-12-4
+## steroid
+testosterone	C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O	58-22-0
+estradiol|17β-estradiol|E2	C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CC[C@@H]2O	50-28-2
+estrone|E1	C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CCC2=O	53-16-7
+estriol|E3	C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1C[C@@H](O)[C@@H]2O	50-27-1
+ethinylestradiol|EE2	C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CC[C@@]2(O)C#C	57-63-6
+progesterone	CC(=O)[C@H]1CC[C@H]2[C@@H]3CCC4=CC(=O)CC[C@]4(C)[C@H]3CC[C@]12C	57-83-0
+cortisol|hydrocortisone	C[C@]12CCC(=O)C=C1CC[C@@H]1[C@@H]2[C@@H](O)C[C@@]2(C)[C@H]1CC[C@]2(O)C(=O)CO	50-23-7
+cortisone	C[C@]12CCC(=O)C=C1CC[C@@H]1[C@@H]2C(=O)C[C@@]2(C)[C@H]1CC[C@]2(O)C(=O)CO	53-06-5
+corticosterone	C[C@]12CCC(=O)C=C1CC[C@@H]1[C@@H]2[C@@H](O)C[C@@]2(C)[C@H]1CC[C@@H]2C(=O)CO	50-22-6
+aldosterone	C[C@]12CCC(=O)C=C1CC[C@@H]1[C@@H]2[C@@H](O)C[C@]2(C=O)[C@H]1CC[C@@H]2C(=O)CO	52-39-1
+prednisone	C[C@]12C=CC(=O)C=C1CC[C@@H]1[C@@H]2C(=O)C[C@@]2(C)[C@H]1CC[C@]2(O)C(=O)CO	53-03-2
+prednisolone	C[C@]12C=CC(=O)C=C1CC[C@@H]1[C@@H]2[C@@H](O)C[C@@]2(C)[C@H]1CC[C@]2(O)C(=O)CO	50-24-8
+methylprednisolone	C[C@H]1C[C@H]2[C@@H]3CC[C@](O)(C(=O)CO)[C@@]3(C)C[C@H](O)[C@@H]2[C@@]2(C)C=CC(=O)C=C12	83-43-2
+dexamethasone	C[C@@H]1C[C@H]2[C@@H]3CCC4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@]2(C)[C@@]1(O)C(=O)CO	50-02-2
+betamethasone	C[C@H]1C[C@H]2[C@@H]3CCC4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@]2(C)[C@@]1(O)C(=O)CO	378-44-9
+fludrocortisone	C[C@]12CCC(=O)C=C1CC[C@H]1[C@@H]3CC[C@](O)(C(=O)CO)[C@@]3(C)C[C@H](O)[C@@]21F	127-31-1
+triamcinolone	C[C@]12C[C@H](O)[C@@]3(F)[C@@H](CCC4=CC(=O)C=C[C@@]43C)[C@@H]1C[C@@H](O)[C@]2(O)C(=O)CO	124-94-7
+budesonide	CCC[C@@H]1O[C@@H]2C[C@H]3[C@@H]4CCC5=CC(=O)C=C[C@]5(C)[C@H]4[C@@H](O)C[C@]3(C)[C@@]2(O1)C(=O)CO	51333-22-3
+fluticasone propionate	CCC(=O)O[C@@]1([C@@H](C)C[C@H]2[C@@H]3C[C@H](F)C4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@]21C)C(=O)SCF	80474-14-2
+mometasone furoate	C[C@@H]1C[C@H]2[C@@H]3CCC4=CC(=O)C=C[C@]4(C)[C@@]3(Cl)[C@@H](O)C[C@]2(C)[C@@]1(OC(=O)c1ccco1)C(=O)CCl	83919-23-7
+dihydrotestosterone|DHT|androstanolone	C[C@]12CC[C@H]3[C@@H](CC[C@H]4CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O	521-18-6
+androstenedione|4-androstenedione	C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@]34C)[C@@H]1CCC2=O	63-05-8
+dehydroepiandrosterone|DHEA|prasterone	C[C@]12CC[C@H]3[C@@H](CC=C4C[C@@H](O)CC[C@]34C)[C@@H]1CCC2=O	53-43-0
+pregnenolone	CC(=O)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	145-13-1
+nandrolone|19-nortestosterone	C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@H]34)[C@@H]1CC[C@@H]2O	434-22-0
+norethindrone|norethisterone	C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@H]34)[C@@H]1CC[C@@]2(O)C#C	68-22-4
+levonorgestrel	CC[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@H]34)[C@@H]1CC[C@@]2(O)C#C	797-63-7
+mifepristone	CC#C[C@]1(O)CC[C@H]2[C@@H]3CCC4=CC(=O)CCC4=C3[C@@H](C[C@]21C)c1ccc(cc1)N(C)C	84371-65-3
+spironolactone	CC(=O)S[C@@H]1CC2=CC(=O)CC[C@]2(C)[C@H]2CC[C@@]3(C)[C@@H](CC[C@@]34CCC(=O)O4)[C@H]12	52-01-7
+finasteride	CC(C)(C)NC(=O)[C@H]1CC[C@H]2[C@@H]3CC[C@H]4NC(=O)C=C[C@]4(C)[C@H]3CC[C@]12C	98319-26-7
+cholic acid	C[C@H](CCC(O)=O)[C@H]1CC[C@H]2[C@@H]3[C@H](O)C[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3C[C@H](O)[C@]12C	81-25-4
+deoxycholic acid	C[C@H](CCC(O)=O)[C@H]1CC[C@H]2[C@@H]3CC[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3C[C@H](O)[C@]12C	83-44-3
+chenodeoxycholic acid	C[C@H](CCC(O)=O)[C@H]1CC[C@H]2[C@@H]3[C@H](O)C[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	474-25-9
+ursodeoxycholic acid|ursodiol|UDCA	C[C@H](CCC(O)=O)[C@H]1CC[C@H]2[C@@H]3[C@@H](O)C[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	128-13-2
+lithocholic acid	C[C@H](CCC(O)=O)[C@H]1CC[C@H]2[C@@H]3CC[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	434-13-9
+ergosterol	CC(C)[C@@H](C)/C=C/[C@@H](C)[C@H]1CC[C@H]2C3=CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	57-87-4
+stigmasterol	CC[C@H](/C=C/[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C)C(C)C	83-48-7
+beta-sitosterol	CC[C@H](CC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C)C(C)C	83-46-5
+digoxigenin	C[C@]12CC[C@H](O)C[C@H]1CC[C@@H]1[C@@H]2C[C@@H](O)[C@]2(C)[C@H](CC[C@]12O)C1=CC(=O)OC1	1672-46-4
+cholestanol|5α-cholestan-3β-ol|dihydrocholesterol	CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC[C@H]4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C	80-97-7
+cholesteryl acetate	CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](OC(C)=O)CC[C@]4(C)[C@H]3CC[C@]12C	604-35-3
+## drug
+atorvastatin	CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CC[C@@H](O)C[C@@H](O)CC(O)=O	134523-00-5
+simvastatin	CCC(C)(C)C(=O)O[C@H]1C[C@@H](C)C=C2C=C[C@H](C)[C@H](CC[C@@H]3C[C@@H](O)CC(=O)O3)[C@@H]12	79902-63-9
+lovastatin	CC[C@H](C)C(=O)O[C@H]1C[C@@H](C)C=C2C=C[C@H](C)[C@H](CC[C@@H]3C[C@@H](O)CC(=O)O3)[C@@H]12	75330-75-5
+rosuvastatin	CC(C)c1nc(nc(-c2ccc(F)cc2)c1/C=C/[C@@H](O)C[C@@H](O)CC(O)=O)N(C)S(C)(=O)=O	287714-41-4
+pravastatin	CC[C@H](C)C(=O)O[C@H]1C[C@@H](O)C=C2C=C[C@H](C)[C@H](CC[C@@H](O)C[C@@H](O)CC(O)=O)[C@@H]12	81093-37-0
+pitavastatin	OC(=O)C[C@H](O)C[C@H](O)/C=C/c1c(C2CC2)nc2ccccc2c1-c1ccc(F)cc1	147511-69-1
+ezetimibe	O[C@@H](CC[C@@H]1[C@H](N(C1=O)c1ccc(F)cc1)c1ccc(O)cc1)c1ccc(F)cc1	163222-33-1
+metformin	CN(C)C(=N)N=C(N)N	657-24-9
+glipizide	Cc1cnc(cn1)C(=O)NCCc1ccc(cc1)S(=O)(=O)NC(=O)NC1CCCCC1	29094-61-9
+glyburide|glibenclamide	COc1ccc(Cl)cc1C(=O)NCCc1ccc(cc1)S(=O)(=O)NC(=O)NC1CCCCC1	10238-21-8
+glimepiride	CCC1=C(C)CN(C(=O)NCCc2ccc(cc2)S(=O)(=O)NC(=O)N[C@H]2CC[C@H](C)CC2)C1=O	93479-97-1
+pioglitazone	CCc1ccc(CCOc2ccc(CC3SC(=O)NC3=O)cc2)nc1	111025-46-8
+sitagliptin	N[C@@H](CC(=O)N1CCn2c(C1)nnc2C(F)(F)F)Cc1cc(F)c(F)cc1F	486460-32-6
+empagliflozin	OC[C@H]1O[C@H]([C@H](O)[C@@H](O)[C@@H]1O)c1ccc(Cl)c(Cc2ccc(O[C@H]3CCOC3)cc2)c1	864070-44-0
+dapagliflozin	CCOc1ccc(Cc2cc(ccc2Cl)[C@@H]2O[C@H](CO)[C@@H](O)[C@H](O)[C@H]2O)cc1	461432-26-8
+canagliflozin	Cc1ccc(cc1Cc1ccc(s1)-c1ccc(F)cc1)[C@@H]1O[C@H](CO)[C@@H](O)[C@H](O)[C@H]1O	842133-18-0
+lisinopril	NCCCC[C@H](N[C@@H](CCc1ccccc1)C(O)=O)C(=O)N1CCC[C@H]1C(O)=O	76547-98-3
+enalapril	CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1CCC[C@H]1C(O)=O	75847-73-3
+captopril	C[C@H](CS)C(=O)N1CCC[C@H]1C(O)=O	62571-86-2
+ramipril	CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1[C@H]2CCC[C@H]2C[C@H]1C(O)=O	87333-19-5
+benazepril	CCOC(=O)[C@H](CCc1ccccc1)N[C@H]1CCc2ccccc2N(CC(O)=O)C1=O	86541-75-5
+losartan	CCCCc1nc(Cl)c(CO)n1Cc1ccc(cc1)-c1ccccc1-c1nn[nH]n1	114798-26-4
+valsartan	CCCCC(=O)N(Cc1ccc(cc1)-c1ccccc1-c1nn[nH]n1)[C@@H](C(C)C)C(O)=O	137862-53-4
+irbesartan	CCCCC1=NC2(CCCC2)C(=O)N1Cc1ccc(cc1)-c1ccccc1-c1nn[nH]n1	138402-11-6
+olmesartan	CCCc1nc(c(C(O)=O)n1Cc1ccc(cc1)-c1ccccc1-c1nn[nH]n1)C(C)(C)O	144689-24-7
+telmisartan	CCCc1nc2c(C)cc(cc2n1Cc1ccc(cc1)-c1ccccc1C(O)=O)-c1nc2ccccc2n1C	144701-48-4
+candesartan	CCOc1nc2cccc(C(O)=O)c2n1Cc1ccc(cc1)-c1ccccc1-c1nn[nH]n1	139481-59-7
+amlodipine	CCOC(=O)C1=C(COCCN)NC(C)=C(C1c1ccccc1Cl)C(=O)OC	88150-42-9
+nifedipine	COC(=O)C1=C(C)NC(C)=C(C1c1ccccc1[N+]([O-])=O)C(=O)OC	21829-25-4
+diltiazem	COc1ccc(cc1)[C@@H]1Sc2ccccc2N(CCN(C)C)C(=O)[C@@H]1OC(C)=O	42399-41-7
+verapamil	COc1ccc(CCN(C)CCCC(C#N)(C(C)C)c2ccc(OC)c(OC)c2)cc1OC	52-53-9
+metoprolol	COCCc1ccc(OCC(O)CNC(C)C)cc1	51384-51-1
+atenolol	CC(C)NCC(O)COc1ccc(CC(N)=O)cc1	29122-68-7
+propranolol	CC(C)NCC(O)COc1cccc2ccccc12	525-66-6
+carvedilol	COc1ccccc1OCCNCC(O)COc1cccc2[nH]c3ccccc3c12	72956-09-3
+bisoprolol	CC(C)NCC(O)COc1ccc(COCCOC(C)C)cc1	66722-44-9
+nebivolol	OC(CNCC(O)C1CCc2cc(F)ccc2O1)C1CCc2cc(F)ccc2O1	99200-09-6
+labetalol	CC(CCc1ccccc1)NCC(O)c1ccc(O)c(c1)C(N)=O	36894-69-6
+hydrochlorothiazide|HCTZ	NS(=O)(=O)c1cc2c(cc1Cl)NCNS2(=O)=O	58-93-5
+chlorthalidone	NS(=O)(=O)c1cc(ccc1Cl)C1(O)NC(=O)c2ccccc12	77-36-1
+furosemide|frusemide	NS(=O)(=O)c1cc(C(O)=O)c(NCc2ccco2)cc1Cl	54-31-9
+torsemide	CC(C)NC(=O)NS(=O)(=O)c1cnccc1Nc1cccc(C)c1	56211-40-6
+bumetanide	CCCCNc1cc(cc(c1Oc1ccccc1)S(N)(=O)=O)C(O)=O	28395-03-1
+triamterene	Nc1nc(N)c2nc(c(N)nc2n1)-c1ccccc1	396-01-0
+amiloride	NC(=N)NC(=O)c1nc(Cl)c(N)nc1N	2609-46-3
+clonidine	Clc1cccc(Cl)c1NC1=NCCN1	4205-90-7
+hydralazine	NNc1nncc2ccccc12	86-54-4
+doxazosin	COc1cc2nc(nc(N)c2cc1OC)N1CCN(CC1)C(=O)C1COc2ccccc2O1	74191-85-8
+prazosin	COc1cc2nc(nc(N)c2cc1OC)N1CCN(CC1)C(=O)c1ccco1	19216-56-9
+tamsulosin	CCOc1ccccc1OCCN[C@H](C)Cc1ccc(OC)c(c1)S(N)(=O)=O	106133-20-4
+terazosin	COc1cc2nc(nc(N)c2cc1OC)N1CCN(CC1)C(=O)C1CCCO1	63590-64-7
+warfarin	CC(=O)CC(c1ccccc1)C1=C(O)c2ccccc2OC1=O	81-81-2
+apixaban	COc1ccc(cc1)-n1nc(C(N)=O)c2CCN(C(=O)c12)c1ccc(cc1)N1CCCCC1=O	503612-47-3
+rivaroxaban	Clc1ccc(s1)C(=O)NC[C@H]1CN(C(=O)O1)c1ccc(cc1)N1CCOCC1=O	366789-02-8
+dabigatran etexilate	CCCCCCOC(=O)/N=C(\N)c1ccc(NCc2nc3cc(ccc3n2C)C(=O)N(CCC(=O)OCC)c2ccccn2)cc1	211915-06-9
+clopidogrel	COC(=O)[C@H](N1CCc2sccc2C1)c1ccccc1Cl	113665-84-2
+prasugrel	CC(=O)OC1=CC2=C(CCN(C2)C(C(=O)C2CC2)c2ccccc2F)S1	150322-43-3
+ticagrelor	CCCSc1nc(N[C@@H]2C[C@H]2c2ccc(F)c(F)c2)c2nnn([C@@H]3C[C@H](OCCO)[C@@H](O)[C@H]3O)c2n1	274693-27-5
+digoxin	C[C@H]1O[C@H](C[C@H](O)[C@@H]1O)O[C@H]1[C@@H](O)C[C@H](O[C@H]2[C@@H](O)C[C@H](O[C@H]3CC[C@]4(C)[C@H](CC[C@@H]5[C@@H]4C[C@@H](O)[C@]4(C)[C@H](CC[C@]54O)C4=CC(=O)OC4)C3)O[C@@H]2C)O[C@@H]1C	20830-75-5
+amiodarone	CCCCc1oc2ccccc2c1C(=O)c1cc(I)c(OCCN(CC)CC)c(I)c1	1951-25-3
+sotalol	CC(C)NCC(O)c1ccc(NS(C)(=O)=O)cc1	3930-20-9
+flecainide	FC(F)(F)COc1ccc(OCC(F)(F)F)c(c1)C(=O)NCC1CCCCN1	54143-55-4
+isosorbide mononitrate	O[C@@H]1CO[C@@H]2[C@H](CO[C@H]12)O[N+]([O-])=O	16051-77-7
+nitroglycerin|glyceryl trinitrate	[O-][N+](=O)OCC(CO[N+]([O-])=O)O[N+]([O-])=O	55-63-0
+ranolazine	COc1ccccc1OCC(O)CN1CCN(CC(=O)Nc2c(C)cccc2C)CC1	95635-55-5
+sacubitril	CCOC(=O)[C@@H](C)C[C@@H](Cc1ccc(cc1)-c1ccccc1)NC(=O)CCC(O)=O	149709-62-6
+omeprazole	COc1ccc2[nH]c(nc2c1)S(=O)Cc1ncc(C)c(OC)c1C	73590-58-6
+esomeprazole	COc1ccc2[nH]c(nc2c1)[S@@](=O)Cc1ncc(C)c(OC)c1C	119141-88-7
+pantoprazole	COc1ccnc(CS(=O)c2nc3cc(OC(F)F)ccc3[nH]2)c1OC	102625-70-7
+lansoprazole	Cc1c(OCC(F)(F)F)ccnc1CS(=O)c1nc2ccccc2[nH]1	103577-45-3
+rabeprazole	COCCCOc1ccnc(CS(=O)c2nc3ccccc3[nH]2)c1C	117976-89-3
+famotidine	NC(N)=Nc1nc(CSCC/C(N)=N/S(N)(=O)=O)cs1	76824-35-6
+ranitidine	CN/C(NCCSCc1ccc(CN(C)C)o1)=C\[N+]([O-])=O	66357-35-5
+cimetidine	CN/C(NCCSCc1nc[nH]c1C)=N\C#N	51481-61-9
+ondansetron	Cc1nccn1CC1CCc2c(C1=O)c1ccccc1n2C	99614-02-5
+metoclopramide	CCN(CC)CCNC(=O)c1cc(Cl)c(N)cc1OC	364-62-5
+loperamide	CN(C)C(=O)C(CCN1CCC(O)(CC1)c1ccc(Cl)cc1)(c1ccccc1)c1ccccc1	53179-11-6
+mesalamine|mesalazine|5-aminosalicylic acid	Nc1ccc(O)c(c1)C(O)=O	89-57-6
+sulfasalazine	OC(=O)c1cc(ccc1O)/N=N/c1ccc(cc1)S(=O)(=O)Nc1ccccn1	599-79-1
+docusate sodium	[Na+].CCCCC(CC)COC(=O)CC(C(=O)OCC(CC)CCCC)S([O-])(=O)=O	577-11-7
+bisacodyl	CC(=O)Oc1ccc(cc1)C(c1ccc(OC(C)=O)cc1)c1ccccn1	603-50-9
+levothyroxine sodium	[Na+].N[C@@H](Cc1cc(I)c(Oc2cc(I)c(O)c(I)c2)c(I)c1)C([O-])=O	55-03-8
+methimazole|thiamazole	Cn1ccnc1S	60-56-0
+propylthiouracil|PTU	CCCc1cc(=O)[nH]c(=S)[nH]1	51-52-5
+alendronic acid|alendronate	NCCCC(O)(P(O)(O)=O)P(O)(O)=O	66376-36-1
+raloxifene	Oc1ccc(cc1)-c1sc2cc(O)ccc2c1C(=O)c1ccc(OCCN2CCCCC2)cc1	84449-90-1
+tamoxifen	CC/C(c1ccccc1)=C(\c1ccccc1)c1ccc(OCCN(C)C)cc1	10540-29-1
+anastrozole	CC(C)(C#N)c1cc(Cn2cncn2)cc(c1)C(C)(C)C#N	120511-73-1
+letrozole	N#Cc1ccc(cc1)C(n1cncn1)c1ccc(cc1)C#N	112809-51-5
+sertraline	CN[C@H]1CC[C@@H](c2ccc(Cl)c(Cl)c2)c2ccccc12	79617-96-2
+fluoxetine	CNCCC(Oc1ccc(cc1)C(F)(F)F)c1ccccc1	54910-89-3
+paroxetine	Fc1ccc(cc1)[C@@H]1CCNC[C@H]1COc1ccc2OCOc2c1	61869-08-7
+citalopram	CN(C)CCCC1(OCc2cc(ccc12)C#N)c1ccc(F)cc1	59729-33-8
+escitalopram	CN(C)CCC[C@@]1(OCc2cc(ccc12)C#N)c1ccc(F)cc1	128196-01-0
+venlafaxine	COc1ccc(cc1)C(CN(C)C)C1(O)CCCCC1	93413-69-5
+desvenlafaxine	CN(C)CC(c1ccc(O)cc1)C1(O)CCCCC1	93413-62-8
+duloxetine	CNCC[C@H](Oc1cccc2ccccc12)c1cccs1	116539-59-4
+bupropion	CC(NC(C)(C)C)C(=O)c1cccc(Cl)c1	34911-55-2
+mirtazapine	CN1CCN2C(C1)c1ccccc1Cc1cccnc21	85650-52-8
+trazodone	Clc1cccc(c1)N1CCN(CCCN2N=C3C=CC=CN3C2=O)CC1	19794-93-5
+amitriptyline	CN(C)CCC=C1c2ccccc2CCc2ccccc12	50-48-6
+nortriptyline	CNCCC=C1c2ccccc2CCc2ccccc12	72-69-5
+imipramine	CN(C)CCCN1c2ccccc2CCc2ccccc12	50-49-7
+vortioxetine	Cc1ccc(Sc2ccccc2N2CCNCC2)c(C)c1	508233-74-7
+buspirone	O=C1CC2(CCCC2)CC(=O)N1CCCCN1CCN(CC1)c1ncccn1	36505-84-7
+aripiprazole	Clc1cccc(N2CCN(CCCCOc3ccc4CCC(=O)Nc4c3)CC2)c1Cl	129722-12-9
+quetiapine	OCCOCCN1CCN(CC1)C1=Nc2ccccc2Sc2ccccc12	111974-69-7
+olanzapine	CN1CCN(CC1)C1=Nc2ccccc2Nc2sc(C)cc12	132539-06-1
+risperidone	Cc1nc2CCCCn2c(=O)c1CCN1CCC(CC1)c1noc2cc(F)ccc12	106266-06-2
+haloperidol	OC1(CCN(CCCC(=O)c2ccc(F)cc2)CC1)c1ccc(Cl)cc1	52-86-8
+clozapine	CN1CCN(CC1)C1=Nc2cc(Cl)ccc2Nc2ccccc12	5786-21-0
+ziprasidone	Clc1cc2NC(=O)Cc2cc1CCN1CCN(CC1)c1nsc2ccccc12	146939-27-7
+lurasidone	O=C1[C@H]2[C@H]3CC[C@H](C3)[C@H]2C(=O)N1C[C@@H]1CCCC[C@H]1CN1CCN(CC1)c1nsc2ccccc12	367514-87-2
+chlorpromazine	CN(C)CCCN1c2ccccc2Sc2ccc(Cl)cc12	50-53-3
+alprazolam	Cc1nnc2CN=C(c3ccccc3)c3cc(Cl)ccc3-n12	28981-97-7
+lorazepam	OC1N=C(c2ccccc2Cl)c2cc(Cl)ccc2NC1=O	846-49-1
+clonazepam	[O-][N+](=O)c1ccc2NC(=O)CN=C(c3ccccc3Cl)c2c1	1622-61-3
+diazepam	CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc12	439-14-5
+midazolam	Cc1ncc2CN=C(c3ccccc3F)c3cc(Cl)ccc3-n12	59467-70-8
+temazepam	CN1C(=O)C(O)N=C(c2ccccc2)c2cc(Cl)ccc12	846-50-4
+zolpidem	CN(C)C(=O)Cc1c(nc2ccc(C)cn12)-c1ccc(C)cc1	82626-48-0
+eszopiclone	CN1CCN(CC1)C(=O)O[C@H]1N(C(=O)c2nccnc12)c1ccc(Cl)cn1	138729-47-2
+gabapentin	NCC1(CC(O)=O)CCCCC1	60142-96-3
+pregabalin	CC(C)C[C@H](CN)CC(O)=O	148553-50-8
+lamotrigine	Nc1nnc(c(N)n1)-c1cccc(Cl)c1Cl	84057-84-1
+levetiracetam	CC[C@H](N1CCCC1=O)C(N)=O	102767-28-2
+topiramate	CC1(C)O[C@@H]2CO[C@@]3(COS(N)(=O)=O)OC(C)(C)O[C@H]3[C@@H]2O1	97240-79-4
+carbamazepine	NC(=O)N1c2ccccc2C=Cc2ccccc12	298-46-4
+oxcarbazepine	NC(=O)N1c2ccccc2CC(=O)c2ccccc12	28721-07-5
+phenytoin	O=C1NC(=O)C(N1)(c1ccccc1)c1ccccc1	57-41-0
+valproic acid	CCCC(CCC)C(O)=O	99-66-1
+lacosamide	COC[C@@H](NC(C)=O)C(=O)NCc1ccccc1	175481-36-4
+phenobarbital	CCC1(C(=O)NC(=O)NC1=O)c1ccccc1	50-06-6
+atomoxetine	CNCC[C@@H](Oc1ccccc1C)c1ccccc1	83015-26-3
+donepezil	COc1cc2CC(CC3CCN(Cc4ccccc4)CC3)C(=O)c2cc1OC	120014-06-4
+memantine	CC12CC3CC(C)(C1)CC(N)(C3)C2	19982-08-2
+rivastigmine	CCN(C)C(=O)Oc1cccc(c1)[C@H](C)N(C)C	123441-03-2
+galantamine	CN1CC[C@@]23C=C[C@H](O)C[C@@H]2Oc2c(OC)ccc(C1)c32	357-70-0
+levodopa|L-DOPA	N[C@@H](Cc1ccc(O)c(O)c1)C(O)=O	59-92-7
+carbidopa	C[C@@](Cc1ccc(O)c(O)c1)(NN)C(O)=O	28860-95-9
+ropinirole	CCCN(CCC)CCc1cccc2NC(=O)Cc12	91374-21-9
+pramipexole	CCCN[C@H]1CCc2nc(N)sc2C1	104632-26-0
+rasagiline	C#CCN[C@@H]1CCc2ccccc12	136236-51-6
+selegiline	C#CCN(C)[C@H](C)Cc1ccccc1	14611-51-9
+sumatriptan	CNS(=O)(=O)Cc1ccc2[nH]cc(CCN(C)C)c2c1	103628-46-2
+rizatriptan	CN(C)CCc1c[nH]c2ccc(Cn3cncn3)cc12	145202-66-0
+naloxone	Oc1ccc2C[C@H]3N(CC=C)CC[C@@]45[C@@H](Oc1c24)C(=O)CC[C@@]35O	465-65-6
+naltrexone	Oc1ccc2C[C@H]3N(CC4CC4)CC[C@@]45[C@@H](Oc1c24)C(=O)CC[C@@]35O	16590-41-3
+propofol	CC(C)c1cccc(C(C)C)c1O	2078-54-8
+lidocaine|lignocaine	CCN(CC)CC(=O)Nc1c(C)cccc1C	137-58-6
+bupivacaine	CCCCN1CCCCC1C(=O)Nc1c(C)cccc1C	2180-92-9
+procaine|novocaine	CCN(CC)CCOC(=O)c1ccc(N)cc1	59-46-1
+benzocaine	CCOC(=O)c1ccc(N)cc1	94-09-7
+celecoxib	Cc1ccc(cc1)-c1cc(nn1-c1ccc(cc1)S(N)(=O)=O)C(F)(F)F	169590-42-5
+diclofenac	OC(=O)Cc1ccccc1Nc1c(Cl)cccc1Cl	15307-86-5
+meloxicam	CN1C(C(=O)Nc2ncc(C)s2)=C(O)c2ccccc2S1(=O)=O	71125-38-7
+indomethacin	COc1ccc2n(C(=O)c3ccc(Cl)cc3)c(C)c(CC(O)=O)c2c1	53-86-1
+ketorolac	OC(=O)C1CCn2c1ccc2C(=O)c1ccccc1	74103-06-3
+ketoprofen	CC(C(O)=O)c1cccc(c1)C(=O)c1ccccc1	22071-15-4
+piroxicam	CN1C(C(=O)Nc2ccccn2)=C(O)c2ccccc2S1(=O)=O	36322-90-4
+etodolac	CCc1cccc2c3CCOC(CC)(CC(O)=O)c3[nH]c12	41340-25-4
+nabumetone	COc1ccc2cc(CCC(C)=O)ccc2c1	42924-53-8
+colchicine	COc1cc2CC[C@H](NC(C)=O)C3=CC(=O)C(OC)=CC=C3c2c(OC)c1OC	64-86-8
+allopurinol	O=c1[nH]cnc2[nH]ncc12	315-30-0
+febuxostat	CC(C)COc1ccc(cc1C#N)-c1nc(C)c(s1)C(O)=O	144060-53-7
+probenecid	CCCN(CCC)S(=O)(=O)c1ccc(cc1)C(O)=O	57-66-9
+cyclobenzaprine	CN(C)CCC=C1c2ccccc2C=Cc2ccccc12	303-53-7
+baclofen	NCC(CC(O)=O)c1ccc(Cl)cc1	1134-47-0
+tizanidine	Clc1ccc2nsnc2c1NC1=NCCN1	51322-75-9
+methocarbamol	COc1ccccc1OCC(O)COC(N)=O	532-03-6
+carisoprodol	CCCC(C)(COC(N)=O)COC(=O)NC(C)C	78-44-4
+cetirizine	OC(=O)COCCN1CCN(CC1)C(c1ccccc1)c1ccc(Cl)cc1	83881-51-0
+levocetirizine	OC(=O)COCCN1CCN(CC1)[C@H](c1ccccc1)c1ccc(Cl)cc1	130018-77-8
+loratadine	CCOC(=O)N1CCC(CC1)=C1c2ccc(Cl)cc2CCc2cccnc12	79794-75-5
+desloratadine	Clc1ccc2c(c1)CCc1cccnc1C2=C1CCNCC1	100643-71-8
+## natural product
+quinine	COc1ccc2nccc([C@@H](O)[C@@H]3C[C@@H]4CCN3C[C@@H]4C=C)c2c1	130-95-0
+quinidine	COc1ccc2nccc([C@H](O)[C@H]3C[C@@H]4CCN3C[C@@H]4C=C)c2c1	56-54-2
+strychnine	C1CN2CC3=CCO[C@H]4CC(=O)N5[C@H]6[C@H]4[C@H]3C[C@H]2[C@@]61c1ccccc15	57-24-9
+paclitaxel|taxol	CC(=O)O[C@H]1C(=O)[C@]2(C)[C@@H](O)C[C@H]3OC[C@@]3(OC(C)=O)[C@H]2[C@H](OC(=O)c2ccccc2)[C@]2(O)C[C@H](OC(=O)[C@H](O)[C@@H](NC(=O)c3ccccc3)c3ccccc3)C(C)=C1C2(C)C	33069-62-4
+artemisinin	C[C@@H]1CC[C@H]2[C@@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@]32OO4	63968-64-9
+capsaicin	COc1cc(CNC(=O)CCCC/C=C/C(C)C)ccc1O	404-86-4
+curcumin	COc1cc(/C=C/C(=O)CC(=O)/C=C/c2ccc(O)c(OC)c2)ccc1O	458-37-7
+resveratrol	Oc1ccc(/C=C/c2cc(O)cc(O)c2)cc1	501-36-0
+quercetin	Oc1cc(O)c2c(c1)oc(-c1ccc(O)c(O)c1)c(O)c2=O	117-39-5
+epigallocatechin gallate|EGCG	Oc1cc(O)c2c(c1)O[C@@H](c1cc(O)c(O)c(O)c1)[C@@H](C2)OC(=O)c1cc(O)c(O)c(O)c1	989-51-5
+eugenol	COc1cc(CC=C)ccc1O	97-53-0
+cinnamaldehyde|(E)-cinnamaldehyde	O=C/C=C/c1ccccc1	14371-10-9
+cinnamic acid|(E)-cinnamic acid	OC(=O)/C=C/c1ccccc1	140-10-3
+coumarin	O=C1C=Cc2ccccc2O1	91-64-5
+citral|geranial	CC(C)=CCC/C(C)=C/C=O	141-27-5
+geraniol	CC(C)=CCC/C(C)=C/CO	106-24-1
+linalool	CC(C)=CCCC(C)(O)C=C	78-70-6
+alpha-pinene	CC1=CCC2CC1C2(C)C	80-56-8
+carvone|(R)-carvone	CC1=CC[C@@H](CC1=O)C(C)=C	6485-40-1
+thymol	Cc1ccc(C(C)C)c(O)c1	89-83-8
+gallic acid	OC(=O)c1cc(O)c(O)c(O)c1	149-91-7
+ferulic acid	COc1cc(/C=C/C(O)=O)ccc1O	1135-24-6
+caffeic acid	OC(=O)/C=C/c1ccc(O)c(O)c1	331-39-5
+chlorogenic acid	O[C@@H]1C[C@](O)(C[C@@H](OC(=O)/C=C/c2ccc(O)c(O)c2)[C@@H]1O)C(O)=O	327-97-9
+camptothecin	CC[C@@]1(O)C(=O)OCc2c1cc1-c3nc4ccccc4cc3Cn1c2=O	7689-03-4
+podophyllotoxin	COc1cc(cc(OC)c1OC)[C@H]1[C@@H]2[C@H](COC2=O)[C@H](O)c2cc3OCOc3cc12	518-28-5
+catharanthine	CC[C@@H]1C[C@@H]2C[C@@]3(C1)c1[nH]c4ccccc4c1CCN3C2	2468-21-5
+berberine	COc1ccc2cc3[n+](cc2c1OC)CCc1cc2OCOc2cc1-3	2086-83-1
+papaverine	COc1ccc(Cc2nccc3cc(OC)c(OC)cc23)cc1OC	58-74-2
+atropine	CN1[C@H]2CC[C@@H]1C[C@H](C2)OC(=O)C(CO)c1ccccc1	51-55-8
+scopolamine|hyoscine	CN1[C@H]2C[C@@H](C[C@@H]1[C@H]1O[C@@H]21)OC(=O)[C@H](CO)c1ccccc1	51-34-3
+physostigmine	CNC(=O)Oc1ccc2N(C)[C@H]3N(C)CC[C@@]3(C)c2c1	57-47-6
+reserpine	COC(=O)[C@H]1[C@@H](OC)[C@@H](C[C@@H]2CN3CCc4c([nH]c5cc(OC)ccc45)[C@H]3C[C@@H]12)OC(=O)c1cc(OC)c(OC)c(OC)c1	50-55-5
+yohimbine	COC(=O)[C@H]1[C@@H](O)CC[C@H]2CN3CCc4c([nH]c5ccccc45)[C@@H]3C[C@@H]12	146-48-5
+gramine	CN(C)Cc1c[nH]c2ccccc12	87-52-5
+erythromycin	CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@@H]([C@H]2O)N(C)C)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O	114-07-8
+penicillin V|phenoxymethylpenicillin	CC1(C)S[C@@H]2[C@H](NC(=O)COc3ccccc3)C(=O)N2[C@H]1C(O)=O	87-08-1
+amoxicillin	CC1(C)S[C@@H]2[C@H](NC(=O)[C@H](N)c3ccc(O)cc3)C(=O)N2[C@H]1C(O)=O	26787-78-0
+ampicillin	CC1(C)S[C@@H]2[C@H](NC(=O)[C@H](N)c3ccccc3)C(=O)N2[C@H]1C(O)=O	69-53-4
+cephalexin	CC1=C(N2[C@H](SC1)[C@H](NC(=O)[C@H](N)c1ccccc1)C2=O)C(O)=O	15686-71-2
+chloramphenicol	OC[C@@H](NC(=O)C(Cl)Cl)[C@H](O)c1ccc(cc1)[N+]([O-])=O	56-75-7
+tetracycline	CN(C)[C@H]1[C@@H]2C[C@H]3C(=C(O)c4c(O)cccc4[C@@]3(C)O)C(=O)[C@]2(O)C(O)=C(C(N)=O)C1=O	60-54-8
+streptidine	NC(=N)N[C@H]1[C@H](O)[C@@H](O)[C@H](NC(N)=N)[C@@H](O)[C@@H]1O	
+## heterocycle
+pyrazine	c1cnccn1	290-37-9
+pyridazine	c1ccnnc1	289-80-5
+1,3,5-triazine|s-triazine	c1ncncn1	290-87-9
+1,2,4-triazole	c1nc[nH]n1	288-88-0
+1,2,3-triazole|1H-1,2,3-triazole	c1c[nH]nn1	288-36-8
+tetrazole|1H-tetrazole	c1nnn[nH]1	288-94-8
+pyrazole	c1cc[nH]n1	288-13-1
+oxazole	c1cocn1	288-42-6
+isoxazole	c1conc1	288-14-2
+thiazole	c1cscn1	288-47-1
+isothiazole	c1ccsn1	288-16-4
+1,3,4-oxadiazole	c1nnco1	288-99-3
+benzofuran	c1ccc2occc2c1	271-89-6
+benzothiophene|benzo[b]thiophene	c1ccc2sccc2c1	95-15-8
+benzimidazole	c1ccc2[nH]cnc2c1	51-17-2
+benzoxazole	c1ccc2ocnc2c1	273-53-0
+benzothiazole	c1ccc2scnc2c1	95-16-9
+benzotriazole|1H-benzotriazole	c1ccc2[nH]nnc2c1	95-14-7
+indazole|1H-indazole	c1ccc2[nH]ncc2c1	271-44-3
+isoquinoline	c1ccc2cnccc2c1	119-65-3
+quinazoline	c1ccc2ncncc2c1	253-82-7
+quinoxaline	c1ccc2nccnc2c1	91-19-0
+phthalazine	c1ccc2cnncc2c1	253-52-1
+cinnoline	c1ccc2nnccc2c1	253-66-7
+acridine	c1ccc2nc3ccccc3cc2c1	260-94-6
+phenazine	c1ccc2nc3ccccc3nc2c1	92-82-0
+carbazole	c1ccc2c(c1)[nH]c1ccccc12	86-74-8
+dibenzofuran	c1ccc2c(c1)oc1ccccc12	132-64-9
+dibenzothiophene	c1ccc2c(c1)sc1ccccc12	132-65-0
+phenothiazine	c1ccc2c(c1)Nc1ccccc1S2	92-84-2
+pteridine	c1cnc2ncncc2n1	91-18-9
+indolizine	c1ccn2cccc2c1	274-40-8
+indoline	C1Cc2ccccc2N1	496-15-1
+isoindoline	C1NCc2ccccc12	496-12-8
+1,2,3,4-tetrahydroquinoline	C1CNc2ccccc2C1	635-46-1
+1,2,3,4-tetrahydroisoquinoline	C1Cc2ccccc2CN1	91-21-4
+azetidine	C1CNC1	503-29-7
+aziridine	C1CN1	151-56-4
+azepane|hexamethyleneimine	C1CCCNCC1	111-49-9
+thiomorpholine	C1CSCCN1	123-90-0
+1,4-diazepane|homopiperazine	C1CNCCNC1	505-66-8
+2H-pyran-2-one|2-pyranone	O=C1C=CC=CO1	504-31-4
+4H-pyran-4-one|4-pyranone	O=C1C=COC=C1	108-97-4
+2-pyridone|pyridin-2(1H)-one	O=C1C=CC=CN1	142-08-5
+4-pyridone	O=C1C=CNC=C1	108-96-3
+maleimide	O=C1C=CC(=O)N1	541-59-3
+succinimide	O=C1CCC(=O)N1	123-56-8
+phthalimide	O=C1NC(=O)c2ccccc12	85-41-6
+hydantoin	O=C1CNC(=O)N1	461-72-3
+barbituric acid	O=C1CC(=O)NC(=O)N1	67-52-7
+isatin	O=C1Nc2ccccc2C1=O	91-56-5
+oxindole	O=C1Cc2ccccc2N1	59-48-3
+2-oxazolidinone|oxazolidin-2-one	O=C1NCCO1	497-25-6
+imidazolidin-2-one|2-imidazolidinone|ethyleneurea	O=C1NCCN1	120-93-4
+## dye
+fluorescein	OC(=O)c1ccccc1C1=C2C=CC(=O)C=C2Oc2cc(O)ccc12	2321-07-5
+rhodamine B	CCN(CC)c1ccc2c(c1)oc1cc(=[N+](CC)CC)ccc1c2-c1ccccc1C(O)=O.[Cl-]	81-88-9
+methylene blue	CN(C)c1ccc2nc3ccc(=[N+](C)C)cc3sc2c1.[Cl-]	61-73-4
+crystal violet|gentian violet	CN(C)c1ccc(cc1)C(=C1C=CC(=[N+](C)C)C=C1)c1ccc(cc1)N(C)C.[Cl-]	548-62-9
+malachite green	CN(C)c1ccc(cc1)C(=C1C=CC(=[N+](C)C)C=C1)c1ccccc1.[Cl-]	569-64-2
+methyl orange	CN(C)c1ccc(cc1)/N=N/c1ccc(cc1)S([O-])(=O)=O.[Na+]	547-58-0
+methyl red	CN(C)c1ccc(cc1)/N=N/c1ccccc1C(O)=O	493-52-7
+phenolphthalein	OC1(c2ccc(O)cc2)OC(=O)c2ccccc21	77-09-8
+thymolphthalein	Cc1cc(O)c(cc1C(C)C)C1(OC(=O)c2ccccc21)c1cc(C(C)C)c(O)cc1C	125-20-2
+bromophenol blue	OS(=O)(=O)c1ccccc1C1(c2cc(Br)c(O)c(Br)c2)OS(=O)(=O)c2ccccc21	115-39-9
+bromothymol blue	Cc1cc(C2(c3cc(C(C)C)c(O)c(C)c3)OS(=O)(=O)c3ccccc32)cc(Br)c1O	76-59-5
+phenol red|phenolsulfonphthalein	Oc1ccc(cc1)C1(c2ccc(O)cc2)OS(=O)(=O)c2ccccc21	143-74-8
+congo red	Nc1ccc2cc(ccc2c1/N=N/c1ccc(cc1)-c1ccc(cc1)/N=N/c1c(N)ccc2cc(ccc12)S([O-])(=O)=O)S([O-])(=O)=O.[Na+].[Na+]	573-58-0
+eosin Y	OC(=O)c1ccccc1C1=C2C=C(Br)C(=O)C(Br)=C2Oc2c(Br)c(O)c(Br)cc12	15086-94-9
+indigo	O=C1Nc2ccccc2C1=C1C(=O)Nc2ccccc12	482-89-3
+alizarin	Oc1ccc2C(=O)c3ccccc3C(=O)c2c1O	72-48-0
+anthraquinone|9,10-anthraquinone	O=C1c2ccccc2C(=O)c2ccccc12	84-65-1
+Nile red	CCN(CC)c1ccc2oc3cc(=O)ccc3nc2c1	7385-67-3
+DAPI	NC(=N)c1ccc(cc1)-c1cc2cc(ccc2[nH]1)C(N)=N	28718-90-3
+rose bengal	[Na+].[Na+].OC(=O)c1c(Cl)c(Cl)c(Cl)c(Cl)c1C1=C2C=C(I)C(=O)C(I)=C2Oc2c(I)c([O-])c(I)cc12	632-69-9
+safranin O	Cc1cc2nc3cc(C)c(N)cc3[n+](-c3ccccc3)c2cc1N.[Cl-]	477-73-6
+acridine orange|acridine orange base	CN(C)c1ccc2nc3ccc(N(C)C)cc3cc2c1	494-38-2
+## polymer
+methyl methacrylate|MMA	COC(=O)C(C)=C	80-62-6
+ethyl acrylate	CCOC(=O)C=C	140-88-5
+butyl acrylate	CCCCOC(=O)C=C	141-32-2
+acrylamide	NC(=O)C=C	79-06-1
+acrylonitrile	C=CC#N	107-13-1
+vinyl chloride	C=CCl	75-01-4
+vinylidene chloride|1,1-dichloroethylene	C=C(Cl)Cl	75-35-4
+tetrafluoroethylene	FC(F)=C(F)F	116-14-3
+N-vinylpyrrolidone|NVP	C=CN1CCCC1=O	88-12-0
+N-isopropylacrylamide|NIPAM	CC(C)NC(=O)C=C	2210-25-5
+divinylbenzene	C=Cc1cccc(C=C)c1	1321-74-0
+ethylene glycol dimethacrylate|EGDMA	CC(=C)C(=O)OCCOC(=O)C(C)=C	97-90-5
+bisphenol A|BPA	CC(C)(c1ccc(O)cc1)c1ccc(O)cc1	80-05-7
+terephthalic acid|TPA	OC(=O)c1ccc(cc1)C(O)=O	100-21-0
+dimethyl terephthalate|DMT	COC(=O)c1ccc(cc1)C(=O)OC	120-61-6
+isophthalic acid	OC(=O)c1cccc(c1)C(O)=O	121-91-5
+phthalic acid	OC(=O)c1ccccc1C(O)=O	88-99-3
+phthalic anhydride	O=C1OC(=O)c2ccccc12	85-44-9
+maleic anhydride	O=C1OC(=O)C=C1	108-31-6
+succinic anhydride	O=C1CCC(=O)O1	108-30-5
+adipic acid	OC(=O)CCCCC(O)=O	124-04-9
+sebacic acid	OC(=O)CCCCCCCCC(O)=O	111-20-6
+hexamethylenediamine|HMDA	NCCCCCCN	124-09-4
+toluene diisocyanate|TDI|2,4-TDI	Cc1ccc(cc1N=C=O)N=C=O	584-84-9
+MDI|methylene diphenyl diisocyanate	O=C=Nc1ccc(Cc2ccc(cc2)N=C=O)cc1	101-68-8
+hexamethylene diisocyanate|HDI	O=C=NCCCCCCN=C=O	822-06-0
+isophorone diisocyanate|IPDI	CC1(C)CC(CC(C)(CN=C=O)C1)N=C=O	4098-71-9
+glycolide	O=C1COC(=O)CO1	502-97-6
+lactide|L-lactide	C[C@H]1OC(=O)[C@@H](C)OC1=O	4511-42-6
+trimethylolpropane|TMP	CCC(CO)(CO)CO	77-99-6
+pentaerythritol	OCC(CO)(CO)CO	115-77-5
+neopentyl glycol	CC(C)(CO)CO	126-30-7
+triethylene glycol dimethyl ether|triglyme	COCCOCCOCCOC	112-49-2
+aminopropyltriethoxysilane|APTES	CCO[Si](OCC)(OCC)CCCN	919-30-2
+tetraethyl orthosilicate|TEOS	CCO[Si](OCC)(OCC)OCC	78-10-4
+tetramethyl orthosilicate|TMOS	CO[Si](OC)(OC)OC	681-84-5
+vinyltrimethoxysilane	CO[Si](OC)(OC)C=C	2768-02-7
+glycidyl methacrylate|GMA	CC(=C)C(=O)OCC1CO1	106-91-2
+bisphenol A diglycidyl ether|DGEBA	CC(C)(c1ccc(OCC2CO2)cc1)c1ccc(OCC2CO2)cc1	1675-54-3
+## agrochemical
+glyphosate	OC(=O)CNCP(O)(O)=O	1071-83-6
+atrazine	CCNc1nc(Cl)nc(NC(C)C)n1	1912-24-9
+2,4-D|2,4-dichlorophenoxyacetic acid	OC(=O)COc1ccc(Cl)cc1Cl	94-75-7
+dicamba	COc1c(Cl)cc(Cl)cc1C(O)=O	1918-00-9
+paraquat	C[n+]1ccc(cc1)-c1cc[n+](C)cc1.[Cl-].[Cl-]	1910-42-5
+imidacloprid	Clc1ccc(CN2CCN/C2=N/[N+]([O-])=O)nc1	138261-41-3
+chlorpyrifos	CCOP(=S)(OCC)Oc1nc(Cl)c(Cl)cc1Cl	2921-88-2
+malathion	CCOC(=O)CC(SP(=S)(OC)OC)C(=O)OCC	121-75-5
+carbaryl	CNC(=O)Oc1cccc2ccccc12	63-25-2
+DDT	Clc1ccc(cc1)C(c1ccc(Cl)cc1)C(Cl)(Cl)Cl	50-29-3
+permethrin	CC1(C)[C@@H](C=C(Cl)Cl)[C@H]1C(=O)OCc1cccc(Oc2ccccc2)c1	52645-53-1
+azoxystrobin	COC=C(C(=O)OC)c1ccccc1Oc1cc(Oc2ccccc2C#N)ncn1	131860-33-8
+tebuconazole	CC(C)(C)C(O)(Cn1cncn1)CCc1ccc(Cl)cc1	107534-96-3
+captan	ClC(Cl)(Cl)SN1C(=O)[C@@H]2C=C[C@H](C2)C1=O	133-06-2
+2,4,5-T|2,4,5-trichlorophenoxyacetic acid	OC(=O)COc1cc(Cl)c(Cl)cc1Cl	93-76-5
+MCPA	Cc1cc(Cl)ccc1OCC(O)=O	94-74-6
+metolachlor	CCc1cccc(C)c1N(C(C)COC)C(=O)CCl	51218-45-2
+trifluralin	CCCN(CCC)c1c(cc(cc1[N+]([O-])=O)C(F)(F)F)[N+]([O-])=O	1582-09-8
+thiamethoxam	C[N+]1(COc2cnc(Cl)s2)CCO[C@H]1[N-][N+]([O-])=O	153719-23-4
+## flavour
+benzyl acetate	CC(=O)OCc1ccccc1	140-11-4
+methyl salicylate|oil of wintergreen	COC(=O)c1ccccc1O	119-36-8
+ethyl butyrate	CCCC(=O)OCC	105-54-4
+ethyl hexanoate	CCCCCC(=O)OCC	123-66-0
+methyl anthranilate	COC(=O)c1ccccc1N	134-20-3
+anethole|(E)-anethole	COc1ccc(/C=C/C)cc1	4180-23-8
+estragole	COc1ccc(CC=C)cc1	140-67-0
+safrole	C=CCc1ccc2OCOc2c1	94-59-7
+piperonal|heliotropin	O=Cc1ccc2OCOc2c1	120-57-0
+ethyl vanillin	CCOc1cc(C=O)ccc1O	121-32-4
+maltol	Cc1occc(=O)c1O	118-71-8
+ethyl maltol	CCc1occc(=O)c1O	4940-11-8
+furaneol|4-hydroxy-2,5-dimethyl-3(2H)-furanone	CC1OC(C)=C(O)C1=O	3658-77-3
+diacetyl|2,3-butanedione	CC(=O)C(C)=O	431-03-8
+acetoin|3-hydroxy-2-butanone	CC(O)C(C)=O	513-86-0
+2-acetylpyrazine	CC(=O)c1cnccn1	22047-25-2
+benzaldehyde dimethyl acetal	COC(OC)c1ccccc1	1125-88-8
+geranyl acetate	CC(C)=CCC/C(C)=C/COC(C)=O	105-87-3
+linalyl acetate	CC(C)=CCCC(C)(OC(C)=O)C=C	115-95-7
+citronellol	CC(C)=CCC[C@@H](C)CCO	106-22-9
+nerol	CC(C)=CCC/C(C)=C\CO	106-25-2
+farnesol	CC(C)=CCC/C(C)=C/CC/C(C)=C/CO	4602-84-0
+cinnamyl alcohol	OC/C=C/c1ccccc1	104-54-1
+benzyl benzoate	O=C(OCc1ccccc1)c1ccccc1	120-51-4
+phenylethyl alcohol|2-phenylethanol	OCCc1ccccc1	60-12-8
+## reagent extra
+sodium benzoate	[Na+].[O-]C(=O)c1ccccc1	532-32-1
+potassium phthalimide	[K+].O=C1[N-]C(=O)c2ccccc12	1074-82-4
+sodium methanethiolate|sodium thiomethoxide	[Na+].C[S-]	5188-07-8
+sodium benzenesulfinate	[Na+].[O-]S(=O)c1ccccc1	873-55-2
+sodium p-toluenesulfinate	[Na+].Cc1ccc(cc1)S([O-])=O	824-79-3
+sodium trifluoroacetate	[Na+].[O-]C(=O)C(F)(F)F	2923-18-4
+potassium trifluoroborate|potassium phenyltrifluoroborate|PhBF3K	[K+].F[B-](F)(F)c1ccccc1	153766-81-5
+sodium tetraphenylborate	[Na+].c1ccc(cc1)[B-](c1ccccc1)(c1ccccc1)c1ccccc1	143-66-8
+lithium perchlorate	[Li+].[O-]Cl(=O)(=O)=O	7791-03-9
+sodium perchlorate	[Na+].[O-]Cl(=O)(=O)=O	7601-89-0
+tetrabutylammonium perchlorate|TBAP	CCCC[N+](CCCC)(CCCC)CCCC.[O-]Cl(=O)(=O)=O	1923-70-2
+tetrabutylammonium hexafluorophosphate|TBAPF6	CCCC[N+](CCCC)(CCCC)CCCC.F[P-](F)(F)(F)(F)F	3109-63-5
+ferrocenium hexafluorophosphate	[Fe+3].[CH-]1C=CC=C1.[CH-]1C=CC=C1.F[P-](F)(F)(F)(F)F	11077-24-0
+acetylferrocene	[Fe+2].CC(=O)[C-]1C=CC=C1.[CH-]1C=CC=C1	1271-55-2
+1,1'-ferrocenedicarboxylic acid	[Fe+2].OC(=O)[C-]1C=CC=C1.OC(=O)[C-]1C=CC=C1	1293-87-4
+tetrachloroauric acid|chloroauric acid|HAuCl4	Cl[Au](Cl)(Cl)Cl.Cl	16903-35-8
+hexachloroplatinic acid|chloroplatinic acid	Cl[Pt](Cl)(Cl)(Cl)(Cl)Cl.Cl.Cl	16941-12-1
+potassium tetrachloroplatinate	[K+].[K+].Cl[Pt-2](Cl)(Cl)Cl	10025-99-7
+cisplatin	N[Pt](N)(Cl)Cl	15663-27-1
+carboplatin	N[Pt]1(N)OC(=O)C2(CCC2)C(=O)O1	41575-94-4
+oxaliplatin	N[C@@H]1CCCC[C@H]1N[Pt]1OC(=O)C(=O)O1	61825-94-3
+zinc acetate	CC(=O)O[Zn]OC(C)=O	557-34-6
+nickel(II) acetate	CC(=O)O[Ni]OC(C)=O	373-02-4
+cobalt(II) acetate	CC(=O)O[Co]OC(C)=O	71-48-7
+iron(III) acetylacetonate|Fe(acac)3	CC(=O)/C=C(C)/O[Fe](O/C(C)=C/C(C)=O)O/C(C)=C/C(C)=O	14024-18-1
+copper(II) acetylacetonate|Cu(acac)2	CC(=O)/C=C(C)/O[Cu]O/C(C)=C/C(C)=O	13395-16-9
+aluminum acetylacetonate|Al(acac)3	CC(=O)/C=C(C)/O[Al](O/C(C)=C/C(C)=O)O/C(C)=C/C(C)=O	13963-57-0
+zirconocene dichloride|Cp2ZrCl2	[Zr+2].[CH-]1C=CC=C1.[CH-]1C=CC=C1.[Cl-].[Cl-]	1291-32-3
+titanocene dichloride|Cp2TiCl2	[Ti+2].[CH-]1C=CC=C1.[CH-]1C=CC=C1.[Cl-].[Cl-]	1271-19-8
+Schwartz reagent|Cp2Zr(H)Cl	[Zr+2].[CH-]1C=CC=C1.[CH-]1C=CC=C1.[H-].[Cl-]	37342-97-5

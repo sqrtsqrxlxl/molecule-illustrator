@@ -284,11 +284,19 @@ fn expand_and_contract() {
 #[test]
 fn every_builtin_nickname_builds() {
     for (name, smiles) in crate::nicknames::BUILTIN.iter() {
+        if !smiles.contains('*') {
+            // Whole molecules (S8) expand only on an atom without bonds (R7-4).
+            assert!(crate::nickname_whole::whole(name).is_some(), "{name}");
+            assert!(parse_ctx(name, 0, 1).expansion.is_some(), "{name}");
+            continue;
+        }
         let f = fragment(name).unwrap_or_else(|| panic!("{name} {smiles}"));
         let d = frag_doc(&f, false).0;
         let a = d.analyze();
+        // Xaa, Asx and Glx hold a generic atom, which analysis flags as a query.
+        let generic = smiles.contains("[R]") || smiles.contains("[N,O]");
         assert!(
-            a.warnings.iter().all(|w| w.0 == 0),
+            generic || a.warnings.iter().all(|w| w.0 == 0),
             "{name}: {:?}",
             a.warnings
         );

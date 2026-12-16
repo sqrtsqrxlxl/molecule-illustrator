@@ -148,7 +148,10 @@ fn smiles_exchange() {
         assert_eq!(other.summary(), d.summary(), "{s} -> {result}");
         assert_eq!(d.bonds.len(), other.bonds.len());
     }
-    for s in ["C=", "C(", "C1CC", "C[C@H](N)O", "[13C]", "C.C.", "cc"] {
+    // Stereo SMILES is read since R7-2: the wedge comes back as (R)/(S).
+    let d = Doc::from_smiles("C[C@H](N)O").unwrap();
+    assert_eq!(d.stereo().centres.iter().map(|c| c.1).collect::<Vec<_>>(), vec![Some('R')]);
+    for s in ["C=", "C(", "C1CC", "C[C@@@H](N)O", "[13C]", "C.C.", "cc"] {
         assert!(Doc::from_smiles(s).is_err(), "{s}")
     }
 }
@@ -657,7 +660,10 @@ fn mapped_atom_fields() {
     ] {
         assert_eq!(copy.smiles().unwrap(), "[13CH3:127][O-:999]");
     }
-    assert!(d.to_cdx().is_err());
+    // CDX keeps the maps since R7-1 (no reaction arrow: Bondpaper's own
+    // node attribute carries them).
+    let back = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+    assert_eq!(back.atoms.iter().map(|a| a.map).collect::<Vec<_>>(), [127, 999]);
     d.atoms[0].map = 1000;
     assert!(d.to_mol().is_err());
 }

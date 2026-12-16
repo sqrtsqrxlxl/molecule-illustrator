@@ -303,7 +303,7 @@ impl Doc {
                 };
                 let b = boxes[&m];
                 let at = vec2(b.center().x, b.bottom() + 0.25 * len + 0.8 * size);
-                let mut c = Caption::plain(at, style.text(k));
+                let mut c = Caption::plain(at, crate::cdxml_attrs::number_format(self, style.text(k)));
                 c.2.align = Justify::Center;
                 let n = c.1.chars().count();
                 c.set_faces(&vec![

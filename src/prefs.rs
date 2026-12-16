@@ -202,7 +202,7 @@ pub const SAVE_FORMATS: [(&str, &str); 3] = [
     ("bond", "Bondpaper (.bond)"),
 ];
 /// Open dialog filters: (extension, name); "" lists every chemical file.
-pub const OPEN_FILTERS: [(&str, &str); 15] = [
+pub const OPEN_FILTERS: [(&str, &str); 16] = [
     ("", "All chemical drawings"),
     ("bond", "Bondpaper"),
     ("cdxml", "CDXML"),
@@ -217,6 +217,7 @@ pub const OPEN_FILTERS: [(&str, &str); 15] = [
     ("emf", "Enhanced metafile"),
     ("wmf", "Windows metafile"),
     ("jdx", "JCAMP-DX spectrum"),
+    ("spc", "SPC spectrum"),
     ("cif", "Crystallographic (CIF)"),
 ];
 /// ChemNMR solvents.
@@ -980,6 +981,7 @@ impl Editor {
                             p.autosave_minutes = if on { m } else { 0 };
                         });
                         ui.small("Unsaved drawings reopen automatically after a crash.");
+                        crate::ole_ui::prefs_section(ui);
                     }
                     Page::Directories => {
                         ui.set_max_width(420.);

@@ -63,6 +63,12 @@ impl Atom {
         if self.e == "P" && v > 3 {
             target = 5
         }
+        if target < v && crate::smiles_stereo::hypervalent(&self.e, self.q, v) {
+            // An expanded octet at exactly one of the element's higher
+            // valences (I in PhI(OAc)2 and Dess-Martin periodinane, PF6-,
+            // SeO2, sulfoxonium S+): no hydrogens and no valence error.
+            return 0;
+        }
         target - v
     }
     pub fn inferred(&self, v: i32) -> i32 {

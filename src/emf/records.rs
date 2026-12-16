@@ -164,7 +164,7 @@ pub fn write(d: &Doc, colored: bool) -> Vec<u8> {
                 e.select(NULL_BRUSH);
                 e.delete(BRUSH)
             }
-            Prim::Text { p, text, size, rgb, bold, italic, font, left, width } => {
+            Prim::Text { p, text, size, rgb, bold, italic, font, left, width, angle } => {
                 let chars: Vec<u16> = text.encode_utf16().collect();
                 if chars.is_empty() {
                     continue;
@@ -174,8 +174,10 @@ pub fn write(d: &Doc, colored: bool) -> Vec<u8> {
                 f.extend(FONT.to_le_bytes());
                 f.extend((-unit(*size).max(1)).to_le_bytes()); // character height
                 f.extend(0i32.to_le_bytes());
-                f.extend(0i32.to_le_bytes());
-                f.extend(0i32.to_le_bytes());
+                // Escapement and orientation of a rotated caption (R7-1).
+                let esc = crate::imgexport::escapement(*angle);
+                f.extend(esc.to_le_bytes());
+                f.extend(esc.to_le_bytes());
                 f.extend((if *bold { 700i32 } else { 400 }).to_le_bytes());
                 f.extend([*italic as u8, 0, 0, 1, 0, 0, 4, 0]); // charset DEFAULT, quality ANTIALIASED
                 let face = font.as_deref().filter(|f| !f.trim().is_empty()).unwrap_or("Arial");
@@ -186,9 +188,15 @@ pub fn write(d: &Doc, colored: bool) -> Vec<u8> {
                 e.select(FONT);
                 e.rec(EMR_SETTEXTCOLOR, &colorref(*rgb).to_le_bytes());
                 // TA_BASELINE | TA_CENTER or TA_LEFT.
-                let align: u32 = 24 | if *left { 0 } else { 6 };
+                let turned = *angle != 0.;
+                let align: u32 = 24 | if *left || turned { 0 } else { 6 };
                 e.rec(EMR_SETTEXTALIGN, &align.to_le_bytes());
-                let base = (unit(p.x), unit(p.y + size * 0.35));
+                let base = if turned {
+                    let q = crate::imgexport::baseline_start(*p, *left, *width, *size, *angle);
+                    (unit(q.x), unit(q.y))
+                } else {
+                    (unit(p.x), unit(p.y + size * 0.35))
+                };
                 let n = chars.len() as u32;
                 let string_at = 76u32;
                 let string_len = (n * 2).div_ceil(4) * 4;

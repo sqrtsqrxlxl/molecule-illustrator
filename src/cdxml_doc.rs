@@ -138,7 +138,7 @@ pub fn write(d: &Doc) -> String {
     };
     let mut s = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}"{}>"#,
+<CDXML BondLength="{}" LineWidth="{}" BoldWidth="{}"{hash} BondSpacing="{}" ChainAngle="{}" LabelFont="3" LabelSize="{}" LabelFace="96" CaptionFont="3" CaptionSize="{}"{}{}>"#,
         num(st.bond_length * k),
         num(st.stroke * k),
         num(st.bold * k),
@@ -147,6 +147,7 @@ pub fn write(d: &Doc) -> String {
         num(st.label * k),
         num(st.caption * k),
         crate::objsettings::root_cdxml(d),
+        crate::cdxml_attrs::root_attrs(d),
     );
     // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial.
     s += &crate::fonts::cdxml_table(d.notes.iter().map(|n| n.2.font.as_deref()));
@@ -156,18 +157,24 @@ pub fn write(d: &Doc) -> String {
     let size = (hi - lo) * k + V::splat(90.);
     // Page coordinates start at the drawing's corner, except for a drawing
     // that reaches across most of the ±1e6 range: read back from 0 it would
-    // pass the limit, so it is written centred on the origin instead.
-    let origin = if (hi - lo).max_elem() + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
+    // pass the limit, so it is written centred on the origin instead. The
+    // reader scales by L / BondLength, so a drawing with bonds shorter than
+    // L grows by that factor when it is read back.
+    let grow = (crate::model::L / st.bond_length).max(1.);
+    let origin = if (hi - lo).max_elem() * grow + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
     let at = |p: V| (p - origin) * k + V::splat(45.);
     let pos = |p: V| {
         let v = at(p);
         format!("{:.4} {:.4}", v.x, v.y)
     };
     s += &format!(
-        r#"<page id="1" BoundingBox="0 0 {} {}">"#,
+        r#"<page id="1" BoundingBox="0 0 {} {}"{}>"#,
         num(size.x.max(540.)),
-        num(size.y.max(720.))
+        num(size.y.max(720.)),
+        crate::cdxml_attrs::page_attrs(d)
     );
+    // Shown CIP descriptors written as object tags (R7-1).
+    let stereo = crate::cdxml_attrs::Stereo::new(d);
     // Items: (xml, members); nickname and formula labels are nodes with an
     // inner fragment, so ChemDraw can expand them and Bondpaper keeps the label.
     let labels = crate::exchange_labels::Labels::new(d);
@@ -192,30 +199,36 @@ pub fn write(d: &Doc) -> String {
             seen[j] = true;
             fragment_of[j] = frag;
             if let Some(xml) = labels.node(j, &pos, &mut next) {
-                x += &xml;
+                x += &crate::cdxml_attrs::decorate_label_node(d, j, xml, &pos, &stereo, k);
                 continue;
             }
+            let inner = crate::cdxml_attrs::node_children(d, j, &pos, &stereo, k);
             x += &format!(
-                r#"<n id="{}" p="{}"{} {}{}{}/>"#,
+                r#"<n id="{}" p="{}"{} {}{}{}{}{}"#,
                 j + 2,
                 pos(d.atoms[j].p),
                 crate::perspective::cdxml_xyz(d, j, &pos(d.atoms[j].p), k),
                 crate::attach::cdxml_attributes(d, j)
                     .unwrap_or_else(|| atom_attributes(&d.atoms[j])),
                 color_attribute(d.atoms[j].color, &mut colors),
-                crate::objsettings::atom_cdxml(d, j)
+                crate::objsettings::atom_cdxml(d, j),
+                crate::cdxml_attrs::node_attrs(d, j),
+                if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</n>") }
             )
         }
         for (bi, &Bond(a, b, kind)) in d.bonds.iter().enumerate() {
             if group.contains(&a) {
+                let inner = crate::cdxml_attrs::bond_children(bi, &pos, &stereo);
                 x += &format!(
-                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}{}/>"#,
+                    r#"<b id="{next}" Z="{}" B="{}" E="{}" {}{}{}{}{}"#,
                     crate::exchange::z_order(d, bi),
                     a + 2,
                     b + 2,
                     bond_attributes(d, bi, kind),
                     color_attribute(d.meta(bi).color, &mut colors),
-                    crate::objsettings::bond_cdxml(d, bi)
+                    crate::objsettings::bond_cdxml(d, bi),
+                    crate::cdxml_attrs::bond_attrs(d, bi),
+                    if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</b>") }
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);
                 next += 1
@@ -278,7 +291,9 @@ pub fn write(d: &Doc) -> String {
     }
     // Free-standing reaction "+" signs (R4-2): a Plus symbol without a
     // represented atom.
+    let mut plus_ids = vec![];
     for sym in d.symbols.iter().filter(|s| s.atom == crate::symbols::FREE) {
+        plus_ids.push(next);
         let r = crate::symbols::free_box(d, sym);
         let (a, b) = (at(r.min.to_vec2()), at(r.max.to_vec2()));
         items.push((
@@ -307,7 +322,7 @@ pub fn write(d: &Doc) -> String {
         crate::arrows::Target::Bond(a, b) => bond_ids.get(&(a.min(b), a.max(b))).copied(),
     };
     for (i, arrow) in d.arrows.iter().enumerate() {
-        let mut props = arrow.attributes(&pos) + &color_attribute(arrow.5.color, &mut colors);
+        let mut props = arrow.attributes(&pos) + &color_attribute(arrow.5.color, &mut colors) + &crate::cdxml_attrs::arrow_attrs(arrow, k);
         for (name, slot) in [("BondpaperTail", arrow.6.from), ("BondpaperHead", arrow.6.to)] {
             if let Some(id) = slot.and_then(|a| target_id(a.target)) {
                 props += &format!(r#" {name}="{id}""#)
@@ -324,12 +339,15 @@ pub fn write(d: &Doc) -> String {
         arrow_ids.push(next);
         next += 1
     }
+    // Graphic id of each figure, for the bracket attachments (R7-3).
+    let mut figure_ids = vec![0; d.figures.len()];
     for (i, f) in d.figures.iter().enumerate() {
         // Bio shapes and plasmid maps number their own elements (R6-5).
         let xml = match &f.bio {
             Some(b) => crate::bioshapes::to_xml(f, b, &mut next, &at, k, &mut colors),
             None => {
                 next += 1;
+                figure_ids[i] = next - 1;
                 crate::figure_xml::to_xml(f, next - 1, &at, k, &mut colors)
             }
         };
@@ -345,7 +363,8 @@ pub fn write(d: &Doc) -> String {
         items.push((g.to_cdxml(&mut next, k, &at, &mut colors), vec![]));
     }
     // Polymer bracket S-groups and stereo flags (WP-I).
-    items.push((crate::brackets::cdxml_extras(d, &pos, &mut next), vec![]));
+    let bond_id = |b: usize| d.bonds.get(b).and_then(|b| bond_ids.get(&(b.0.min(b.1), b.0.max(b.1))).copied());
+    items.push((crate::brackets::cdxml_extras(d, &pos, &mut next, &figure_ids, &bond_id), vec![]));
     // Groups nest their members; an item goes into the deepest group that
     // holds all of its objects.
     let depth = |g: usize| {
@@ -426,7 +445,9 @@ pub fn write(d: &Doc) -> String {
         }
     }
     emit(d, None, &items, &home, &mut next, &mut s, 0);
-    s += &crate::cdxml_compat::schemes_xml(d, &fragment_of, &note_ids, &arrow_ids, &mut next);
+    s += &crate::cdxml_compat::schemes_xml(d, &fragment_of, &note_ids, &arrow_ids, &plus_ids, &mut next);
+    // Mapped reactions and linked captions (R7-1).
+    s += &crate::cdxml_attrs::page_xml(d, &fragment_of, &note_ids, &bond_ids, &arrow_ids, &plus_ids, &mut next);
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }

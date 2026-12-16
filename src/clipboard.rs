@@ -245,6 +245,9 @@ fn ours(incoming: &Incoming) -> Option<(u64, Doc)> {
     }
 }
 
+/// The last system copy included an embedded object (R7-5).
+static EMBEDDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The desktop clipboard is used outside unit tests (and in tests that opt in).
 fn system() -> bool {
     !cfg!(test) || std::env::var_os("BONDPAPER_TEST_CLIPBOARD").is_some()
@@ -266,6 +269,14 @@ fn read_os() -> Option<Incoming> {
 
 #[cfg(windows)]
 fn write_system(p: &Payload) -> Result<()> {
+    // R7-5: while Bondpaper Drawing is registered, the copy is an OLE data
+    // object whose first formats are an embedded object, so Office pastes
+    // something it can open in Bondpaper; Paste Special offers the rest.
+    EMBEDDED.store(false, std::sync::atomic::Ordering::Relaxed);
+    if p.cdx.is_some() && p.emf.is_some() && crate::ole_reg::offer_embed() && crate::ole_com::write_clipboard(p).is_ok() {
+        EMBEDDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Ok(());
+    }
     use clipboard_win::{options::NoClear, raw, register_format, Clipboard};
     let _open = Clipboard::new_attempts(10).map_err(|e| format!("Clipboard: {e}"))?;
     raw::empty().map_err(|e| format!("Clipboard: {e}"))?;
@@ -284,17 +295,18 @@ fn write_system(p: &Payload) -> Result<()> {
     if let Some((w, h, rgba)) = &p.image {
         const CF_DIB: u32 = 8;
         let _ = raw::set_without_clear(CF_DIB, &dib(*w, *h, rgba));
-        if let (Ok(pm), Some(f)) = (
-            resvg::tiny_skia::IntSize::from_wh(*w, *h)
-                .and_then(|s| resvg::tiny_skia::Pixmap::from_vec(premultiply(rgba), s))
-                .ok_or(())
-                .and_then(|p| p.encode_png().map_err(|_| ())),
-            register_format(PNG_FORMAT),
-        ) {
+        if let (Some(pm), Some(f)) = (png(*w, *h, rgba), register_format(PNG_FORMAT)) {
             let _ = raw::set_without_clear(f.get(), &pm);
         }
     }
     Ok(())
+}
+/// PNG bytes of straight RGBA pixels (the clipboard "PNG" format).
+#[cfg(windows)]
+pub fn png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    resvg::tiny_skia::IntSize::from_wh(w, h)
+        .and_then(|s| resvg::tiny_skia::Pixmap::from_vec(premultiply(rgba), s))
+        .and_then(|p| p.encode_png().ok())
 }
 #[cfg(windows)]
 fn premultiply(rgba: &[u8]) -> Vec<u8> {
@@ -395,7 +407,10 @@ impl Editor {
         let p = payload(&self.clip, self.colors, true);
         self.clip_seq = remember(&p, &self.clip);
         match write_os(&p) {
-            Ok(()) => self.status = format!("Copied ({})", describe(&p)),
+            Ok(()) => {
+                let embedded = EMBEDDED.load(std::sync::atomic::Ordering::Relaxed) && system();
+                self.status = format!("Copied ({}{})", describe(&p), if embedded { ", embedded object" } else { "" })
+            }
             Err(e) => self.status = format!("Copied inside Bondpaper only · {e}"),
         }
     }

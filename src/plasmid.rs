@@ -140,16 +140,16 @@ impl PlasmidMap {
 
 // ------------------------------------------------------------ frame
 
-fn local(f: &Figure, p: V) -> V {
+pub(crate) fn local(f: &Figure, p: V) -> V {
     let d = p - f.center;
     vec2(d.dot(f.x) / f.x.length_sq(), d.dot(f.y) / f.y.length_sq())
 }
-fn world(f: &Figure, l: V) -> V {
+pub(crate) fn world(f: &Figure, l: V) -> V {
     f.center + f.x * l.x + f.y * l.y
 }
 /// The point at `angle` (degrees clockwise from the top) and `r` drawing
 /// units from the centre.
-fn polar(f: &Figure, angle: f32, r: f32) -> V {
+pub(crate) fn polar(f: &Figure, angle: f32, r: f32) -> V {
     let a = angle.to_radians();
     let k = r / f.x.length().max(1e-3);
     world(f, vec2(a.sin(), -a.cos()) * k)
@@ -322,7 +322,7 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
 // ------------------------------------------------------------ drawing
 
 /// The closed outline of a region's arc arrow.
-fn region_outline(f: &Figure, r: &Region) -> Vec<V> {
+pub(crate) fn region_outline(f: &Figure, r: &Region) -> Vec<V> {
     let rad = f.x.length() + r.offset;
     let hw = r.shaft * 0.5;
     let head_deg = (r.head_len / rad.max(1.)).to_degrees().min(r.sweep * 0.5);
@@ -369,13 +369,19 @@ fn leader(f: &Figure, m: &Marker) -> (V, V) {
         }
     }
 }
-fn label_box(f: &Figure, l: &Label) -> [V; 4] {
+pub(crate) fn label_box(f: &Figure, l: &Label) -> [V; 4] {
     let c = world(f, l.at);
     let h = l.half;
     [c - h, c + vec2(h.x, -h.y), c + h, c + vec2(-h.x, h.y)]
 }
 pub fn label_corners(f: &Figure, p: &PlasmidMap) -> Vec<V> {
-    p.title.iter().chain(p.markers.iter().filter_map(|m| m.label.as_ref())).flat_map(|l| label_box(f, l)).collect()
+    let mut v: Vec<V> = p.title.iter().chain(p.markers.iter().filter_map(|m| m.label.as_ref())).flat_map(|l| label_box(f, l)).collect();
+    // Region names (R7-6).
+    for (c, text, size) in crate::plasmid_edit::region_names(f, p) {
+        let h = vec2(text.chars().count() as f32 * size * 0.28, size * 0.5);
+        v.extend([c - h, c + h]);
+    }
+    v
 }
 pub fn paths(f: &Figure, p: &PlasmidMap) -> Vec<Vec<V>> {
     let mut out = vec![ring_path(f)];
@@ -406,20 +412,26 @@ pub fn marks(f: &Figure, p: &PlasmidMap) -> Vec<Mark> {
     }
     for r in &p.regions {
         let fill = if r.shade == Shade::Flat { blend(r.rgb, [255, 255, 255], 0.35) } else { r.rgb };
+        // Line style set in the map (R7-6): dashed or bold outline.
+        let line = crate::plasmid_edit::line_style(r);
         out.push(Mark::Path(
             region_outline(f, r),
             Pen {
                 rgb: r.rgb,
-                width: r.width.max(0.25),
+                width: r.width.max(0.25) * if line == crate::plasmid_edit::LineStyle::Bold { 2.5 } else { 1. },
                 filled: r.filled,
                 fill,
                 opacity: 100,
                 shade: r.shade,
                 outline: true,
-                dashed: false,
+                dashed: line == crate::plasmid_edit::LineStyle::Dashed,
                 ..pen
             },
         ))
+    }
+    for (c, text, size) in crate::plasmid_edit::region_names(f, p) {
+        let rgb = f.pen.rgb;
+        out.push(Mark::Text(c, text, size, Color32::from_rgb(rgb[0], rgb[1], rgb[2])))
     }
     let thin = Pen { width: (pen.width * 0.8).max(0.25), dashed: false, ..pen };
     let text = |l: &Label| {

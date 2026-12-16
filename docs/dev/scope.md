@@ -22,10 +22,10 @@ These belong to other products or to online services. Bondpaper is a standalone 
 ### Operating-system integration
 
 - Quick Look and Explorer thumbnails.
-- A real OLE server: double-click-to-edit of a drawing embedded in Word or PowerPoint.
+- In-place (in-frame) activation inside Office: Bondpaper's OLE server (R7-5) edits embedded drawings in its own window.
 - Drag-out scraps.
 
-These are services of the platform, not drawing features. The substitute is the metafile round trip: a picture copied to Office carries the CDX, and copying or opening it again in Bondpaper restores the drawing. Double-click editing inside Office is the largest gap users will notice.
+These are services of the platform, not drawing features. Embedding itself is covered: "Bondpaper Drawing" is an OLE local server registered per user on request (Insert ▸ Object, double-click to edit, Update, embedded-object copies), and the metafile round trip still works for pictures pasted before registration. What is left out is in-frame editing, where the container hosts the server's tools inside its own window.
 
 ### Obsolete and unrelated formats
 
@@ -52,5 +52,5 @@ This is ChemDraw Professional's biologics tooling and is a product of its own. B
 
 ### Partly covered
 
-- BioDraw shapes and plasmid maps are read, drawn, transformed, recoloured and written back, and bio shapes can be drawn with the Bio shapes tools. Plasmid regions and markers cannot be added or edited one by one.
-- Spectra are imported from JCAMP-DX, drawn, assigned to atoms and written back. There are no integrals, overlays or 2D spectra, and SPC import is not done.
+- Plasmid maps are done (R7-6): the Plasmid map tool, the Plasmid bar and the map's context menu add, move, resize, restyle, recolour, name and delete regions and markers and set the base pairs. Region names are a Bondpaper attribute that ChemDraw does not show.
+- Spectra are done for 1D data (R7-6): JCAMP-DX and SPC import, peaks and atom assignment, integrals, overlays and Mass Spec Analysis. Still not done: 2D spectra, baseline correction and editing the trace itself; ChemDraw shows only the main trace of an overlaid spectrum and does not show Bondpaper's integrals.

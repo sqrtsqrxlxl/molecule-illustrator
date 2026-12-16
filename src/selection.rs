@@ -275,7 +275,11 @@ impl Selection {
             a.p = new
         }
         for &i in &self.notes {
-            d.notes[i].0 = f(d.notes[i].0)
+            // Captions turn with a rotation and stay readable after a
+            // flip (R7-1).
+            let n = &mut d.notes[i];
+            n.2.angle = crate::cdxml_attrs::mapped_angle(n.2.angle, n.0, &f);
+            n.0 = f(n.0)
         }
         for &i in &self.arrows {
             let arrow = &mut d.arrows[i];

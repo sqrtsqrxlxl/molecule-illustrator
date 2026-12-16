@@ -25,6 +25,9 @@ impl Doc {
         let mut required = vec![];
         let mut explicit = vec![];
         let mut last = '.';
+        // Stereo marks (R7-2): `@`/`@@` and `/` `\\` bonds.
+        let mut stereo = crate::smiles_stereo::Recorder::default();
+        let mut dir: Option<char> = None;
         while let Some(ch) = chars.next() {
             match ch {
                 '(' if pending.is_none() && last != '(' => {
@@ -39,6 +42,10 @@ impl Doc {
                     && rings.is_empty() =>
                 {
                     cur = None
+                }
+                '/' | '\\' if cur.is_some() && pending.is_none() => {
+                    pending = Some(1);
+                    dir = Some(ch);
                 }
                 '-' | '=' | '#' if cur.is_some() && pending.is_none() => {
                     pending = Some(match ch {
@@ -67,9 +74,11 @@ impl Doc {
                         {
                             return Err("Invalid ring closure".into());
                         }
-                        doc.link(j, i, pending.take().or(k).unwrap_or(1))
+                        doc.link(j, i, pending.take().or(k).unwrap_or(1));
+                        stereo.ring_close(i, j, key, dir.take());
                     } else {
                         rings.insert(key, (i, pending.take()));
+                        stereo.ring_open(i, key, dir.take());
                     }
                 }
                 '[' | 'A'..='Z' | 'c' | 'n' | 'o' | 's' | '*' => {
@@ -114,7 +123,14 @@ impl Doc {
                     let mut map = 0;
                     let mut q = 0;
                     let mut h = 0;
+                    let mut chiral = 0;
                     if bracket {
+                        while chars.next_if_eq(&'@').is_some() {
+                            chiral += 1
+                        }
+                        if chiral > 2 {
+                            return Err("Unsupported stereochemistry class".into());
+                        }
                         if chars.next_if_eq(&'H').is_some() {
                             h = chars
                                 .next_if(char::is_ascii_digit)
@@ -165,6 +181,7 @@ impl Doc {
                     if let Some(i) = cur {
                         doc.link(i, j, pending.take().unwrap_or(1))
                     }
+                    stereo.atom(j, cur, chiral, h, dir.take());
                     aromatic.push(ar);
                     required.push(ar && !(e == "O" || e == "S" || e == "N" && h > 0));
                     if bracket {
@@ -223,16 +240,43 @@ impl Doc {
             need[i] = true;
             false
         }
+        // A neutral aromatic nitrogen with three connections ("Cn1ccnc1",
+        // N9 of a nucleoside) and an aromatic atom that already carries a
+        // written exocyclic double bond ("c(=O)") take no ring double bond.
+        for (i, need) in required.iter_mut().enumerate() {
+            let mine = || doc.bonds.iter().filter(move |b| b.0 == i || b.1 == i);
+            if *need
+                && (doc.atoms[i].e == "N" && doc.atoms[i].q == 0 && mine().count() == 3
+                    || mine().any(|b| b.2 == 2))
+            {
+                *need = false
+            } else if aromatic[i] && doc.atoms[i].e == "N" && doc.atoms[i].q > 0 && mine().count() == 2 {
+                // Pyridinium "[nH+]" keeps its ring double bond.
+                *need = true
+            }
+        }
         if !pair(&mut doc, &mut required, &mut 10000) {
             return Err("Cannot assign aromatic bond orders".into());
         }
         let vals = doc.valences();
         for (i, h) in explicit {
-            if doc.hydrogens(i, vals[i]) != h {
+            if doc.hydrogens(i, vals[i]) == h {
+                continue;
+            }
+            // A bracket donor atom on a metal ("[P](Ph)3" in Pd(PPh3)4, an
+            // NHC carbon) has one bond more than its valence: a dative bond,
+            // not a radical (R7-2).
+            let on_metal = doc.bonds.iter().any(|b| {
+                (b.0 == i || b.1 == i) && crate::inchi::is_metal(&doc.atoms[b.0 + b.1 - i].e)
+            });
+            if on_metal && doc.hydrogens(i, vals[i]) - h == 1 && !crate::inchi::is_metal(&doc.atoms[i].e) {
+                doc.atoms[i].fixed_h = Some(h as u8);
+            } else {
                 doc.atoms[i].read_count(vals[i], h)?
             }
         }
         doc.cleanup(&[])?;
+        stereo.apply(&mut doc);
         doc.validate()
     }
     pub fn smiles(&self) -> Result<String> {

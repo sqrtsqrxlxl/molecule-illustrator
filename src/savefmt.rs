@@ -90,10 +90,8 @@ pub fn encode(d: &Doc, ext: &str, colors: bool, label: &str) -> Result<Vec<u8>> 
         "rgf" => crate::rdf::rgfile(d)?.into_bytes(),
         "smi" => d.smiles()?.into_bytes(),
         "cml" => crate::cml::write(d)?.into_bytes(),
-        "cdxml" => {
-            d.check_unmapped()?;
-            d.cdxml().into_bytes()
-        }
+        // Atom maps travel as reaction-step maps (R7-1).
+        "cdxml" => d.cdxml().into_bytes(),
         "bond" => serde_json::to_string_pretty(d).map_err(|e| e.to_string())?.into_bytes(),
         other => return Err(format!("Bondpaper cannot write .{other} files")),
     })
@@ -123,7 +121,7 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
             + (0..d.bonds.len()).filter(|&k| d.meta(k).highlight.is_some()).count()
     };
     let counts = |d: &Doc| {
-        [
+        let fixed = [
             (d.atoms.len(), "atoms"),
             (d.bonds.len(), "bonds"),
             (d.notes.len(), "captions"),
@@ -149,7 +147,10 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
             // 3D depth.
             (d.properties.len(), "document properties"),
             (d.atoms.iter().filter(|a| a.z != 0.).count(), "atom depths"),
-        ]
+        ];
+        // Display attributes (R7-1): rotation, alignment, shown stereo,
+        // arrowheads, page tiling, linked captions…
+        fixed.into_iter().chain(crate::cdxml_attrs::counts(d)).collect::<Vec<_>>()
     };
     let lost: Vec<String> = counts(d)
         .iter()
@@ -186,6 +187,8 @@ const READ_TAGS: &[&str] = &[
     "bioshape", "plasmidmap", "plasmidregion", "plasmidmarker",
     // R6-6: spectra.
     "spectrum",
+    // R7-1: linked captions.
+    "chemicalproperty",
 ];
 /// Objects in CDXML text that Bondpaper drops on reading, as "2 spectrum,
 /// 1 curve" (element name and count), or `None`.

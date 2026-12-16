@@ -658,7 +658,9 @@ impl SchemeStep {
 /// Reads the `<scheme>` elements. `ids` maps a CDXML id to what it became.
 pub fn read_schemes(root: roxmltree::Node, d: &mut Doc, ids: &HashMap<String, StepRef>, arrow_ids: &HashMap<String, usize>) {
     for (k, scheme) in root.descendants().filter(|n| n.has_tag_name("scheme")).enumerate() {
-        for step in scheme.children().filter(|n| n.has_tag_name("step")) {
+        // Steps Bondpaper worked out from the drawing (to carry atom maps)
+        // are not stored roles: the drawing gives them again.
+        for step in scheme.children().filter(|n| n.has_tag_name("step") && n.attribute("BondpaperComputed") != Some("yes")) {
             let list = |key: &str| -> Vec<StepRef> {
                 let mut v: Vec<StepRef> = vec![];
                 for id in step.attribute(key).unwrap_or("").split_whitespace() {
@@ -861,7 +863,7 @@ pub fn stored_parts(d: &Doc, groups: &[Vec<usize>], s: &SchemeStep) -> Vec<(crat
 /// `<scheme>` elements for the stored steps whose arrow is unchanged. `fragment[i]` is
 /// the CDXML id of the fragment holding atom `i`; `notes` and `arrows` the
 /// ids of captions and arrows.
-pub fn schemes_xml(d: &Doc, fragment: &[usize], notes: &[usize], arrows: &[usize], next: &mut usize) -> String {
+pub fn schemes_xml(d: &Doc, fragment: &[usize], notes: &[usize], arrows: &[usize], plusses: &[usize], next: &mut usize) -> String {
     if d.schemes.is_empty() {
         return String::new();
     }
@@ -911,6 +913,8 @@ pub fn schemes_xml(d: &Doc, fragment: &[usize], notes: &[usize], arrows: &[usize
                 x += &format!(r#" {name}="{v}""#)
             }
         }
+        // Atom maps and plus signs (R7-1).
+        x += &crate::cdxml_attrs::step_extras(d, &parts, &groups, plusses);
         x += "/>";
         match by_scheme.iter_mut().find(|e| e.0 == s.scheme) {
             Some(e) => e.1.push(x),

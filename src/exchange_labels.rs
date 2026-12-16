@@ -39,9 +39,11 @@ impl<'a> Labels<'a> {
             return None;
         }
         let a = &self.doc.atoms[j];
+        // Alignment and rotation of the label (R7-1).
         let text = format!(
-            r#"<t p="{}" LabelJustification="Left"><s font="3" size="10" face="96">{}</s></t>"#,
+            r#"<t p="{}"{}><s font="3" size="10" face="96">{}</s></t>"#,
             pos(a.p),
+            crate::cdxml_attrs::label_t_attrs(a),
             escape(&a.e)
         );
         let charge = if a.q != 0 {

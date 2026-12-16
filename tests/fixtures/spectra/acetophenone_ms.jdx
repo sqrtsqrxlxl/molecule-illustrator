@@ -1,0 +1,10 @@
+##TITLE= Acetophenone EI-MS (hand-written test peak list)
+##JCAMP-DX= 4.24
+##DATA TYPE= MASS SPECTRUM
+##XUNITS= M/Z
+##YUNITS= RELATIVE ABUNDANCE
+##NPOINTS= 6
+##PEAK TABLE= (XY..XY)
+43,16 50,12 51,30
+77,82; 105,100; 120,31
+##END=

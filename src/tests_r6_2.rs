@@ -40,7 +40,8 @@ fn builtins_are_unique_and_parse() {
     for (name, smiles) in nicknames::BUILTIN.iter() {
         assert!(seen.insert(*name), "duplicate {name}");
         let (_, stars) = smiles_formula(smiles).unwrap_or_else(|| panic!("{name}: {smiles}"));
-        assert!((1..=2).contains(&stars), "{name}");
+        // Zero only for a whole molecule (S8, R7-4).
+        assert!((1..=2).contains(&stars) || stars == 0 && crate::nickname_whole::whole(name).is_some(), "{name}");
     }
     assert!(nicknames::BUILTIN.len() >= 450, "{}", nicknames::BUILTIN.len());
 }
@@ -166,7 +167,10 @@ fn reads_a_nickname_document_in_connection_order() {
     assert_eq!(d.atoms[first.0 + first.1].e, "N");
     let one = read_nickname(FIXTURE_GROUP).unwrap();
     assert_eq!(smiles_formula(&one), Some(("C2H4ClO".into(), 1)));
-    assert!(read_nickname("<CDXML><page><fragment><n id=\"1\" p=\"0 0\"/></fragment></page></CDXML>").is_err());
+    // A document without attachment point is a whole molecule (R7-4:
+    // ChemDraw's S8); a document without structure is refused.
+    assert_eq!(read_nickname("<CDXML><page><fragment><n id=\"1\" p=\"0 0\"/></fragment></page></CDXML>").as_deref(), Ok("C"));
+    assert!(read_nickname("<CDXML><page></page></CDXML>").is_err());
 }
 
 #[test]
@@ -276,7 +280,8 @@ fn builtins_match_installed_chemdraw_nicknames() {
     eprintln!("not built in: {}", missing.join(" "));
     eprintln!("unread: {unread:?}");
     assert!(wrong.is_empty(), "formula differs from the installed file:\n{}", wrong.join("\n"));
-    assert!(matched >= 400, "{matched}");
+    // R7-4: at least 500 of the 519 installed names are built in.
+    assert!(matched >= 500, "{matched}");
 }
 
 /// Gated: the importer reads the installed files.
@@ -298,7 +303,9 @@ fn import_installed_chemdraw_nicknames() {
         r.skipped.iter().map(|x| format!("{}: {}", x.0, x.1)).collect::<Vec<_>>()
     );
     assert_eq!(r.imported.len() + r.same + r.skipped.len(), files);
-    assert!(r.imported.len() + r.same >= files * 9 / 10);
+    // R7-4: every file is read, the generic residues and S8 included.
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.imported.len() + r.same, files);
 }
 
 #[test]

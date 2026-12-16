@@ -32,6 +32,10 @@ use std::io::Write;
 pub const DOC_LIMIT: usize = 500;
 const MAX_DEPTH: usize = 64;
 const MAX_REPEAT: u16 = 50;
+/// Branches cut at `MAX_DEPTH` before the whole walk stops: a drawing with
+/// more than `MAX_DEPTH` sites (say 70 link nodes) reaches the limit on every
+/// one of its 2^64 branches, and walking them all never ends.
+const MAX_CUT: usize = 64;
 
 #[derive(Clone, Debug)]
 struct Member {
@@ -64,6 +68,8 @@ pub struct Expander {
     stack: Vec<Node>,
     done: f64,
     pub produced: usize,
+    /// Branches cut at the depth limit.
+    cut: usize,
     /// Sites left as drawn, reported once each.
     pub notes: Vec<String>,
 }
@@ -196,6 +202,9 @@ impl Expander {
         core.gels.clear();
         core.tables.clear();
         core.grids.clear();
+        // Stored reaction steps name the cleared arrows (R7-1: mapped
+        // reactions now come back from CDXML with their steps).
+        core.schemes.clear();
         core.annotations.retain(|a| {
             use crate::annotate::Subject;
             matches!(a.subject, Subject::Document | Subject::Atom(_) | Subject::Bond(..))
@@ -233,6 +242,7 @@ impl Expander {
             stack: vec![Node { doc: core, weight: 1., depth: 0, tally: BTreeMap::new() }],
             done: 0.,
             produced: 0,
+            cut: 0,
             notes: vec![],
         }
     }
@@ -355,6 +365,12 @@ impl Iterator for Expander {
             if n.depth >= MAX_DEPTH {
                 note(&mut self.notes, "Alternative groups nest too deeply; stopped".into());
                 self.done += n.weight;
+                self.cut += 1;
+                if self.cut >= MAX_CUT {
+                    note(&mut self.notes, format!("More than {MAX_DEPTH} sites to expand; stopped"));
+                    self.stack.clear();
+                    self.done = 1.;
+                }
                 continue;
             }
             match self.expand(&n) {

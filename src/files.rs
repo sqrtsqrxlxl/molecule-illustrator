@@ -3,6 +3,14 @@ use emath::{vec2, Vec2 as V};
 use std::collections::HashMap;
 pub type Result<T> = std::result::Result<T, String>;
 pub fn escape(s: &str) -> String {
+    // Characters XML 1.0 cannot hold at all (C0 controls other than tab and
+    // line breaks, U+FFFE/U+FFFF) are dropped, so text from SPC/JCAMP titles
+    // or pasted labels cannot make a file unreadable.
+    let s: std::borrow::Cow<str> = if s.chars().any(|c| (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}')) {
+        s.chars().filter(|&c| !((c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}'))).collect::<String>().into()
+    } else {
+        s.into()
+    };
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -210,6 +218,7 @@ impl Doc {
         crate::docprops::sanitize(&mut d);
         crate::cdxml_compat::sanitize(&mut d);
         crate::spectrum::prune(&mut d);
+        crate::cdxml_attrs::sanitize(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -578,6 +587,9 @@ impl Doc {
         let (ids, arrow_ids) = crate::cdxml_compat::step_ids(root, &d, &map, &objects);
         crate::cdxml_compat::read_schemes(root, &mut d, &ids, &arrow_ids);
         crate::spectrum::read_links(root, &mut d, &map, &objects);
+        // Display attributes: shown stereo, label alignment and rotation,
+        // atom maps, page set-up, linked captions (R7-1).
+        crate::cdxml_attrs::read(root, &mut d, &map, &objects, scale);
         crate::cdxml_compat::read_colored_areas(root, &mut d, &map, &colors, &mut skipped);
         ports.sort_unstable();
         ports.dedup();

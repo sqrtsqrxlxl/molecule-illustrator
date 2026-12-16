@@ -103,10 +103,12 @@ fn brush(style: u16, rgb: [u8; 3]) -> Vec<u8> {
     p.extend(0u16.to_le_bytes());
     p
 }
-fn font(height: i16, bold: bool, italic: bool, face: &str) -> Vec<u8> {
+fn font(height: i16, bold: bool, italic: bool, face: &str, escapement: i16) -> Vec<u8> {
     let mut p = vec![];
     p.extend((-height.max(1)).to_le_bytes());
-    p.extend([0u8; 6]); // width, escapement, orientation
+    p.extend(0i16.to_le_bytes()); // width
+    p.extend(escapement.to_le_bytes()); // escapement and orientation (R7-1)
+    p.extend(escapement.to_le_bytes());
     p.extend((if bold { 700i16 } else { 400 }).to_le_bytes());
     // italic, underline, strike-out, ANSI charset, precisions, antialiased quality, pitch.
     p.extend([italic as u8, 0, 0, 0, 0, 0, 4, 0]);
@@ -145,7 +147,7 @@ pub fn write(d: &Doc, colored: bool, cdx: Option<&[u8]>) -> Vec<u8> {
     // objects are never deleted while selected.
     let null_pen = e.create(META_CREATEPENINDIRECT, &pen(5, 0, [0, 0, 0]));
     let null_brush = e.create(META_CREATEBRUSHINDIRECT, &brush(1, [0, 0, 0]));
-    let base_font = e.create(META_CREATEFONTINDIRECT, &font(u(10.), false, false, "Arial"));
+    let base_font = e.create(META_CREATEFONTINDIRECT, &font(u(10.), false, false, "Arial", 0));
     e.select(null_pen);
     e.select(null_brush);
     e.select(base_font);
@@ -189,23 +191,29 @@ pub fn write(d: &Doc, colored: bool, cdx: Option<&[u8]>) -> Vec<u8> {
                 e.select(null_brush);
                 e.delete(i)
             }
-            Prim::Text { p, text, size, rgb, bold, italic, font: face, left, width } => {
+            Prim::Text { p, text, size, rgb, bold, italic, font: face, left, width, angle } => {
                 let bytes = ansi(text);
                 if bytes.is_empty() {
                     continue;
                 }
                 let face = face.as_deref().filter(|f| !f.trim().is_empty()).unwrap_or("Arial");
-                let f = e.create(META_CREATEFONTINDIRECT, &font(u(*size), *bold, *italic, face));
+                let f = e.create(META_CREATEFONTINDIRECT, &font(u(*size), *bold, *italic, face, crate::imgexport::escapement(*angle) as i16));
                 e.select(f);
                 let mut c = vec![];
                 c.extend(colorref(*rgb));
                 e.rec(META_SETTEXTCOLOR, &c);
                 // TA_BASELINE with TA_CENTER or TA_LEFT.
-                e.words(META_SETTEXTALIGN, &[24 | if *left { 0 } else { 6 }]);
+                let turned = *angle != 0.;
+                e.words(META_SETTEXTALIGN, &[24 | if *left || turned { 0 } else { 6 }]);
                 let n = bytes.len().min(4_000);
                 let mut params = vec![];
-                params.extend(u(p.y + size * 0.35).to_le_bytes());
-                params.extend(u(p.x).to_le_bytes());
+                let at = if turned {
+                    crate::imgexport::baseline_start(*p, *left, *width, *size, *angle)
+                } else {
+                    emath::vec2(p.x, p.y + size * 0.35)
+                };
+                params.extend(u(at.y).to_le_bytes());
+                params.extend(u(at.x).to_le_bytes());
                 params.extend((n as i16).to_le_bytes());
                 params.extend(0u16.to_le_bytes()); // no clipping rectangle
                 params.extend(&bytes[..n]);

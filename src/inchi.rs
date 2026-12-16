@@ -1821,6 +1821,11 @@ fn parse_formula(f: &str) -> Res<(usize, Vec<String>)> {
             }
         }
     }
+    // A lone hydrogen component ("Na.H" for NaH, "4H" in LiAlH4) is one
+    // H atom (R7-2).
+    if atoms.is_empty() && rest.starts_with('H') {
+        atoms.push("H".to_string())
+    }
     // InChI numbers carbon first, then the other elements alphabetically.
     atoms.sort_by_key(|e| hill_rank(e));
     Ok((k, atoms))
@@ -1933,21 +1938,29 @@ fn parse_hydrogens(s: &str, p: &mut Parsed) -> Res<()> {
 /// Default valences tried for an element, lowest first.
 fn valences(e: &str, q: i32) -> &'static [i32] {
     match (e, q) {
-        ("C", 0) | ("Si", 0) | ("Ge", 0) | ("N", 1) | ("P", 1) => &[4],
+        ("C", 0) | ("Ge", 0) | ("N", 1) | ("P", 1) => &[4],
         ("C", -1) | ("C", 1) => &[3],
         ("N", 0) | ("B", 0) | ("As", 0) => &[3, 5],
         ("P", 0) => &[3, 5],
-        ("O", 0) | ("Se", 0) | ("N", -1) => &[2],
-        ("O", 1) | ("S", 1) => &[3],
+        ("O", 0) | ("N", -1) => &[2],
+        ("O", 1) => &[3],
         ("S", 0) => &[2, 4, 6],
-        ("O", -1) | ("S", -1) | ("F", 0) | ("Cl", 0) | ("Br", 0) | ("I", 0) | ("B", -1) => &[1, 3, 5, 7],
+        ("O", -1) | ("S", -1) | ("F", 0) | ("Cl", 0) | ("Br", 0) | ("I", 0) => &[1, 3, 5, 7],
+        ("B", -1) | ("Al", -1) | ("Si", 0) => &[4],
+        ("Se", 0) | ("Te", 0) => &[2, 4, 6],
+        ("S", 1) => &[3, 5],
+        ("Si", -1) => &[5],
+        ("P", -1) | ("As", -1) | ("Sb", -1) | ("Si", -2) => &[6],
         ("B", 1) => &[2],
         _ => &[0],
     }
 }
 
-/// Bond orders for a parsed connection table with known H counts.
-fn bond_orders(p: &Parsed) -> Option<Vec<u8>> {
+/// Bond orders for a parsed connection table with known H counts. With
+/// `relaxed`, valences that cannot be filled exactly are left open instead
+/// of failing (carbon monoxide, an isocyanide carbon, a metal-free carbene
+/// or a charge-separated N-nitro group drawn from its InChI).
+fn bond_orders(p: &Parsed, relaxed: bool) -> Option<Vec<u8>> {
     let n = p.el.len();
     let mut m = Mol::bare(p.el.clone(), p.q.clone(), p.h.clone(), vec![vec![]; n], (0..n).collect());
     for &(a, b) in &p.bonds {
@@ -1961,6 +1974,43 @@ fn bond_orders(p: &Parsed) -> Option<Vec<u8>> {
         let vs = valences(&m.el[i], m.q[i]);
         need[i] = vs.iter().copied().find(|&v| v >= base[i])? - base[i];
     }
+    // An atom that needs a multiple bond but has no neighbour that could
+    // take one was bonded to a metal before standard InChI disconnected it
+    // (n-BuLi, a Grignard carbon, TEMPO's oxygen): its valence stays open.
+    let open: Vec<bool> = (0..n)
+        .map(|i| {
+            need[i] > 0
+                && !m.nb[i].iter().any(|e| {
+                    let j = e.0;
+                    // Nitrogen only expands for nitro-like pairs of oxygens.
+                    let raisable = match m.el[j].as_str() {
+                        "C" | "O" | "B" => false,
+                        "N" => m.nb[j].iter().filter(|f| need[f.0] > 0).count() >= 2,
+                        _ => true,
+                    };
+                    need[j] > 0 || raisable && valences(&m.el[j], m.q[j]).iter().any(|&v| v > base[j] + need[j])
+                })
+        })
+        .collect();
+    for i in 0..n {
+        if open[i] {
+            need[i] = 0
+        }
+    }
+    // An odd total need cannot be paired: one atom keeps an open valence
+    // (phenyllithium's ipso carbon, NO). Try each atom, largest need first.
+    if need.iter().sum::<i32>() % 2 == 1 {
+        let mut order: Vec<usize> = (0..n).filter(|&i| need[i] > 0).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(need[i]));
+        let mut budget = 200_000;
+        for i in order {
+            need[i] -= 1;
+            if assignable(&m, &mut need.clone(), &mut budget) {
+                break;
+            }
+            need[i] += 1;
+        }
+    }
     let mut budget = 200_000;
     let mut tries = 0;
     loop {
@@ -1972,18 +2022,23 @@ fn bond_orders(p: &Parsed) -> Option<Vec<u8>> {
         // that still needs a double bond (nitro, sulfonyl, phosphoryl).
         tries += 1;
         if tries > 8 {
-            return None;
+            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
         }
-        let raise = (0..n).find(|&i| {
+        let Some(raise) = (0..n).find(|&i| {
             let vs = valences(&m.el[i], m.q[i]);
             let cur = base[i] + need[i];
             vs.iter().any(|&v| v > cur)
                 && m.nb[i].iter().any(|e| hetero(&m.el[e.0]) && m.nb[e.0].len() == 1 && need[e.0] > 0)
                 && m.nb[i].iter().filter(|e| need[e.0] > 0).count() as i32 > need[i]
-        })?;
+        }) else {
+            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
+        };
         let vs = valences(&m.el[raise], m.q[raise]);
         let cur = base[raise] + need[raise];
-        need[raise] = vs.iter().copied().find(|&v| v > cur)? - base[raise];
+        let Some(v) = vs.iter().copied().find(|&v| v > cur) else {
+            return relaxed.then(|| relaxed_orders(&p.bonds, &need));
+        };
+        need[raise] = v - base[raise];
     }
     // Recover the orders by assigning greedily with backtracking.
     fn solve(edges: &[(usize, usize)], k: usize, need: &mut [i32], ord: &mut [u8]) -> bool {
@@ -2024,8 +2079,25 @@ fn bond_orders(p: &Parsed) -> Option<Vec<u8>> {
     if solve(&p.bonds, 0, &mut nd, &mut ord) {
         Some(ord)
     } else {
-        None
+        relaxed.then(|| relaxed_orders(&p.bonds, &need))
     }
+}
+
+/// Greedy bond orders when no exact assignment exists: each bond takes as
+/// much as both ends still want, strongest demand first.
+fn relaxed_orders(edges: &[(usize, usize)], need: &[i32]) -> Vec<u8> {
+    let mut left = need.to_vec();
+    let mut ord = vec![1u8; edges.len()];
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(left[edges[k].0].min(left[edges[k].1])));
+    for k in order {
+        let (a, b) = edges[k];
+        let extra = left[a].min(left[b]).clamp(0, 2);
+        left[a] -= extra;
+        left[b] -= extra;
+        ord[k] = 1 + extra as u8;
+    }
+    ord
 }
 
 /// Builds a laid-out drawing from elements, charges, hydrogens and bonds.
@@ -2129,8 +2201,15 @@ pub fn parse(text: &str) -> Res<Doc> {
     let mut tet: Vec<String> = vec![];
     let mut dbl: Vec<String> = vec![];
     let mut mflags: Vec<String> = vec![];
+    // Isotopic layer (R7-2): per-component items, then exchangeable D/T.
+    let mut iso: Option<Vec<String>> = None;
+    let mut iso_h = String::new();
     for l in layers {
         let (tag, rest) = l.split_at(1.min(l.len()));
+        if iso.is_some() && tag == "h" {
+            iso_h = rest.to_string();
+            continue;
+        }
         match tag {
             "c" => {
                 for (k, s) in split(rest).iter().enumerate() {
@@ -2148,7 +2227,7 @@ pub fn parse(text: &str) -> Res<Doc> {
                 }
             }
             "q" => {
-                for (k, s) in rest.split(';').enumerate() {
+                for (k, s) in split(rest).iter().enumerate() {
                     if s.is_empty() {
                         continue;
                     }
@@ -2163,7 +2242,8 @@ pub fn parse(text: &str) -> Res<Doc> {
             "b" => dbl = split(rest),
             "t" => tet = split(rest),
             "m" => mflags = rest.split('.').map(str::to_string).collect(),
-            "s" | "i" | "f" | "r" => {}
+            "i" => iso = Some(split(rest)),
+            "s" | "f" | "r" => {}
             _ => return Err(format!("Unknown InChI layer /{tag}")),
         }
     }
@@ -2214,8 +2294,73 @@ pub fn parse(text: &str) -> Res<Doc> {
             }
         }
     }
+    if let Some(items) = &iso {
+        apply_isotopes(&mut d, &offsets, items, &iso_h);
+    }
     apply_stereo(&mut d, &offsets, &dbl, &tet, &mflags)?;
     Ok(d)
+}
+
+/// Applies the `/i` layer: mass shifts ("1+1") and isotopic hydrogens
+/// ("1D", "2T2"), drawn as explicit 2H/3H atoms, then exchangeable
+/// deuterium or tritium ("/i/hD2") on heteroatoms that carry hydrogens.
+fn apply_isotopes(d: &mut Doc, offsets: &[usize], items: &[String], exchangeable: &str) {
+    let heavy = d.atoms.len();
+    let add_h = |d: &mut Doc, a: usize, mass: u16, k: usize| {
+        for _ in 0..k {
+            let v = d.valences()[a];
+            let h = d.hydrogens(a, v);
+            if h <= 0 {
+                return;
+            }
+            let p = d.extend(d.atoms[a].p);
+            let j = d.add(p, "H");
+            d.atoms[j].isotope = mass;
+            d.bonds.push(Bond(a, j, 1));
+            d.atoms[a].fixed_h = Some((h - 1) as u8);
+        }
+    };
+    let count = |s: &str| -> usize { if s.is_empty() { 1 } else { s.parse().unwrap_or(0) } };
+    for (k, layer) in items.iter().enumerate() {
+        let Some(&off) = offsets.get(k) else { break };
+        for item in layer.split(',').filter(|x| !x.is_empty()) {
+            let digits: String = item.chars().take_while(char::is_ascii_digit).collect();
+            let Ok(n) = digits.parse::<usize>() else { continue };
+            let a = off + n - 1;
+            if n == 0 || a >= heavy {
+                continue;
+            }
+            let mut rest = &item[digits.len()..];
+            if rest.starts_with(['+', '-']) {
+                let end = rest[1..].find(|c: char| !c.is_ascii_digit()).map_or(rest.len(), |e| e + 1);
+                if let Ok(shift) = rest[..end].parse::<i32>() {
+                    d.atoms[a].isotope = (nominal_mass(&d.atoms[a].e) + shift).max(1) as u16;
+                }
+                rest = &rest[end..];
+            }
+            for (tag, mass) in [('T', 3u16), ('D', 2u16)] {
+                if let Some(pos) = rest.find(tag) {
+                    let num: String = rest[pos + 1..].chars().take_while(char::is_ascii_digit).collect();
+                    add_h(d, a, mass, count(&num));
+                }
+            }
+        }
+    }
+    for (tag, mass) in [('T', 3u16), ('D', 2u16)] {
+        let Some(pos) = exchangeable.find(tag) else { continue };
+        let num: String = exchangeable[pos + 1..].chars().take_while(char::is_ascii_digit).collect();
+        let mut left = count(&num);
+        for a in 0..heavy {
+            while left > 0 && matches!(d.atoms[a].e.as_str(), "O" | "N" | "S") {
+                let v = d.valences()[a];
+                if d.hydrogens(a, v) <= 0 {
+                    break;
+                }
+                add_h(d, a, mass, 1);
+                left -= 1;
+            }
+        }
+    }
 }
 
 /// Atoms that can carry a charge of sign `v`, most likely first.
@@ -2241,7 +2386,9 @@ fn charge_sites(p: &Parsed, v: i32) -> Vec<usize> {
                 ("F" | "Cl" | "Br" | "I", 0) => 0,
                 ("N", 2) => 1,
                 ("C", 3) => 3,
-                ("B", 4) => 1,
+                ("B" | "Al", 4) => 1,
+                ("P" | "As" | "Sb", 6) | ("Si", 5) => 1,
+                ("C" | "N", 1) => 2,
                 _ => continue,
             }
         };
@@ -2258,6 +2405,7 @@ fn solve_component(p: &mut Parsed, charge: i32) -> Res<Vec<u8>> {
         return Ok(vec![]);
     }
     let sites = if charge == 0 { vec![] } else { charge_sites(p, charge) };
+    let mut relaxed = false;
     let unit = charge.signum();
     let count = charge.unsigned_abs() as usize;
     // Charge placements: the first `count` sites, then each site alone.
@@ -2273,17 +2421,25 @@ fn solve_component(p: &mut Parsed, charge: i32) -> Res<Vec<u8>> {
         }
     }
     let groups = std::mem::take(&mut p.groups);
-    for opt in options {
-        for &a in &opt {
-            p.q[a] += unit
+    // Exact valences first; a second pass leaves valences open where no
+    // exact assignment exists.
+    loop {
+        for opt in &options {
+            for &a in opt {
+                p.q[a] += unit
+            }
+            let mut budget = 3000;
+            if let Some(ord) = place_mobile(p, &groups, 0, &mut budget, relaxed) {
+                return Ok(ord);
+            }
+            for &a in opt {
+                p.q[a] -= unit
+            }
         }
-        let mut budget = 3000;
-        if let Some(ord) = place_mobile(p, &groups, 0, &mut budget) {
-            return Ok(ord);
+        if relaxed {
+            break;
         }
-        for &a in &opt {
-            p.q[a] -= unit
-        }
+        relaxed = true;
     }
     Err(if groups.is_empty() {
         "Could not assign bond orders for this InChI".into()
@@ -2294,13 +2450,19 @@ fn solve_component(p: &mut Parsed, charge: i32) -> Res<Vec<u8>> {
 
 /// Distributes the hydrogens of mobile groups `k..` (amine and ring N
 /// first, O and S last) until the bond orders work out.
-fn place_mobile(p: &mut Parsed, groups: &[(i32, Vec<usize>)], k: usize, budget: &mut u32) -> Option<Vec<u8>> {
+fn place_mobile(
+    p: &mut Parsed,
+    groups: &[(i32, Vec<usize>)],
+    k: usize,
+    budget: &mut u32,
+    relaxed: bool,
+) -> Option<Vec<u8>> {
     if k == groups.len() {
         if *budget == 0 {
             return None;
         }
         *budget -= 1;
-        return bond_orders(p);
+        return bond_orders(p, relaxed);
     }
     let (count, atoms) = &groups[k];
     let n = atoms.len();
@@ -2341,7 +2503,7 @@ fn place_mobile(p: &mut Parsed, groups: &[(i32, Vec<usize>)], k: usize, budget: 
         for (j, &a) in atoms.iter().enumerate() {
             p.h[a] += w[j]
         }
-        if let Some(o) = place_mobile(p, groups, k + 1, budget) {
+        if let Some(o) = place_mobile(p, groups, k + 1, budget, relaxed) {
             return Some(o);
         }
         for (j, &a) in atoms.iter().enumerate() {

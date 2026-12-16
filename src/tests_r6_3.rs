@@ -22,12 +22,16 @@ fn fresh_benzene_drawing_saves_as_cdxml() {
 
 #[test]
 fn drawing_cdxml_cannot_hold_saves_as_bond_with_a_reason() {
-    // CDXML cannot carry reaction atom maps (they must be cleared first).
+    // CDXML keeps reaction atom maps since R7-1 (ReactionStepAtomMap), so
+    // the test uses something CDXML still cannot hold: a structure far
+    // outside the coordinate range its reader accepts.
     let mut e = Editor {
         doc: Doc::from_smiles("CCO").unwrap(),
         ..Default::default()
     };
     e.doc.atoms[0].map = 1;
+    assert_eq!(savefmt::losses(&e.doc, "cdxml").unwrap(), None);
+    e.doc.atoms[0].p.x = 5e6;
     let (ext, why) = prefs::with_test(prefs::Prefs::default(), || prefs::save_choice(&e));
     assert_eq!(ext, "bond");
     let why = why.expect("a reason for the status bar");

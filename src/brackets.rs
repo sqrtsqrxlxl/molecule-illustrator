@@ -484,9 +484,40 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
     out
 }
 
+/// The `<bracketattachment>` children of a bracketed group: one per bracket
+/// side, as ChemDraw writes them, each naming the bracket graphic and the
+/// bonds that cross that side (R7-3: without them ChemDraw's engine reads no
+/// structure from a file with a Multiple Group bracket).
+fn attachments(d: &Doc, f: &Figure, atoms: &[usize], graphic: usize, bond_id: &dyn Fn(usize) -> Option<usize>, next: &mut usize) -> String {
+    let mut sides = [String::new(), String::new()];
+    let axis = if f.x.length() > 0. { f.x } else { vec2(1., 0.) };
+    for b in crossing(d, atoms) {
+        let Some(id) = bond_id(b) else { continue };
+        let bond = &d.bonds[b];
+        let inner = if atoms.contains(&bond.0) { bond.0 } else { bond.1 };
+        let mid = (d.atoms[bond.0].p + d.atoms[bond.1].p) / 2.;
+        let side = usize::from((mid - f.center).dot(axis) > 0.);
+        sides[side] += &format!(r#"<crossingbond id="{next}" BondID="{id}" InnerAtomID="{}"/>"#, inner + 2);
+        *next += 1
+    }
+    let mut s = String::new();
+    for inner in sides {
+        s += &format!(r#"<bracketattachment id="{next}" GraphicID="{graphic}">{inner}</bracketattachment>"#);
+        *next += 1
+    }
+    s
+}
+
 /// CDXML for the bracketed groups and stereo flags of `d` (atom ids are
-/// `index + 2`, as written by `Doc::cdxml`).
-pub fn cdxml_extras(d: &Doc, pos: &dyn Fn(V) -> String, next: &mut usize) -> String {
+/// `index + 2`, as written by `Doc::cdxml`; `figure_ids` holds the graphic
+/// id of each figure and `bond_id` the id of a bond index).
+pub fn cdxml_extras(
+    d: &Doc,
+    pos: &dyn Fn(V) -> String,
+    next: &mut usize,
+    figure_ids: &[usize],
+    bond_id: &dyn Fn(usize) -> Option<usize>,
+) -> String {
     let mut s = String::new();
     for (k, ids) in enclosing(d) {
         let f = &d.figures[k];
@@ -513,8 +544,13 @@ pub fn cdxml_extras(d: &Doc, pos: &dyn Fn(V) -> String, next: &mut usize) -> Str
         if let Some(mw) = b.avg_mw {
             attr += &format!(r#" MolecularWeight="{mw}""#)
         }
-        s += &format!(r#"<bracketedgroup id="{next}"{attr}/>"#);
-        *next += 1
+        let id = *next;
+        *next += 1;
+        let inner = match figure_ids.get(k).copied().filter(|&g| g > 0) {
+            Some(g) => attachments(d, f, &ids, g, bond_id, next),
+            None => String::new(),
+        };
+        s += &format!(r#"<bracketedgroup id="{id}"{attr}>{inner}</bracketedgroup>"#);
     }
     for f in &d.stereo_flags {
         s += &format!(

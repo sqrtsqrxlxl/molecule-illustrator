@@ -258,7 +258,7 @@ fn fragment(name: &str) -> Option<Frag> {
 }
 
 fn build_fragment(smiles: &str) -> Option<Frag> {
-    let d = Doc::from_smiles(smiles).ok()?;
+    let d = crate::nicknames::parse(smiles).ok()?;
     let stars: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "*").collect();
     let neighbor = |s: usize| {
         d.bonds
@@ -741,6 +741,15 @@ fn parse_uncached(label: &str, bonds: usize, ext: i32) -> Parsed {
                 tokens: spelled(&s, &doc, ext).unwrap_or_else(|| vec![s.clone()]),
                 expansion: Some(doc),
                 second,
+                ..simple_parsed(LabelKind::Nickname, &s)
+            };
+        }
+    }
+    if nick && bonds == 0 {
+        // A nickname without attachment point (S8) is a whole molecule (R7-4).
+        if let Some(doc) = crate::nickname_whole::whole(&s) {
+            return Parsed {
+                expansion: Some(doc),
                 ..simple_parsed(LabelKind::Nickname, &s)
             };
         }
@@ -1231,7 +1240,7 @@ fn layout_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)]) -> Layou
         .map(|&(_, k)| (crate::model::bond_order(doc.bonds[k].2) * 2.).round() as i32)
         .sum::<i32>()
         / 2;
-    let align = a.label_fmt.align;
+    let align = crate::cdxml_attrs::align_of(doc, a);
     // Interpret Chemically off: the label is plain text, drawn as typed.
     let p = if crate::textfmt::plain(a) {
         simple_parsed(LabelKind::Text, &a.e)
@@ -1257,7 +1266,9 @@ fn layout_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)]) -> Layou
     if n > 1 && at_end && reverse {
         order.reverse()
     }
-    if align == LabelAlign::Above && n > 1 {
+    if matches!(align, LabelAlign::Above | LabelAlign::Below) && n > 1 {
+        // Stacked Below (R7-1) puts the lines under the attachment token.
+        let step = if align == LabelAlign::Below { 20. } else { -20. };
         // Stacked Above: the attachment token on the atom, the others in
         // lines above it, each centred.
         let ink = doc.style.color();
@@ -1273,7 +1284,7 @@ fn layout_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)]) -> Layou
                     Script::Normal => 0.,
                     Script::Sub => 5.,
                     Script::Sup => -7.,
-                } - 20. * line as f32;
+                } + step * line as f32;
                 line_glyphs.push((V::new(x + w / 2., y), t, size, token_color(&p.tokens[k], colored, ink)));
                 x += w
             }
@@ -1290,8 +1301,8 @@ fn layout_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)]) -> Layou
             glyphs,
             attach: (-first / 2., first / 2.),
             full: (-widest / 2., widest / 2.),
-            lines: 1,
-            up: n - 1,
+            lines: if align == LabelAlign::Below { n } else { 1 },
+            up: if align == LabelAlign::Below { 0 } else { n - 1 },
         };
     }
     type Run = (usize, Vec<(String, Script)>, Color32);

@@ -238,3 +238,18 @@ fn chemical_properties_report_pka_estimates() {
     let rows = p("CCO").rows();
     assert!(rows.iter().any(|r| r.0.starts_with("Henry's law constant") && r.1.contains("estimate")));
 }
+
+/// Integration of round 7 (fuzz seed 37): a drawing almost 1e6 tall with
+/// bonds shorter than L grows by L / BondLength when its CDXML is read, so
+/// it must be written centred, or its far side is lost.
+#[test]
+fn short_bond_drawing_near_the_limit_reads_back_from_cdxml() {
+    let mut d = Doc::default();
+    d.style.bond_length = 32.;
+    for y in [-495_000., 495_000.] {
+        d.add(vec2(0., y), "C");
+    }
+    assert!(d.clone().validate().is_ok());
+    let back = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+    assert_eq!(back.atoms.len(), 2);
+}

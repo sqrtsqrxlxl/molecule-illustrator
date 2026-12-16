@@ -23,7 +23,7 @@ pub fn core_formula(d: &Doc) -> (String, usize) {
 
 /// Formula and attachment count of a nickname's SMILES.
 pub fn smiles_formula(smiles: &str) -> Option<(String, usize)> {
-    Doc::from_smiles(smiles).ok().map(|d| core_formula(&d))
+    crate::nicknames::parse(smiles).ok().map(|d| core_formula(&d))
 }
 
 /// True when atom `s` is an acyl, phosphoryl or sulfonyl atom (double bond
@@ -36,13 +36,16 @@ pub fn acyl_end(d: &Doc, s: usize) -> bool {
 }
 
 /// Reads one ChemDraw nickname document: the group as SMILES with `*`
-/// attachment points in the document's connection order.
+/// attachment points in the document's connection order. Generic atoms
+/// (a GenericNickname R, the element list N,O) are written as `[R]` and
+/// `[N,O]`; a document without attachment points (S8) is a whole molecule
+/// (R7-4).
 pub fn read_nickname(xml: &str) -> Result<String, String> {
     let doc = Doc::parse(xml, "cdxml")?;
-    let stars: Vec<usize> = (0..doc.atoms.len()).filter(|&i| doc.atoms[i].e == "*").collect();
-    if stars.is_empty() {
-        return Err("no attachment point".into());
+    if doc.atoms.is_empty() {
+        return Err("no structure".into());
     }
+    let stars: Vec<usize> = (0..doc.atoms.len()).filter(|&i| doc.atoms[i].e == "*").collect();
     // Attachment points in connection order, matched to atoms by position.
     let order = connection_order(xml)?;
     let scale = crate::model::L / bond_length(xml);
@@ -68,7 +71,7 @@ pub fn read_nickname(xml: &str) -> Result<String, String> {
             b.2 = 1
         }
     }
-    let smiles = d.smiles()?;
+    let smiles = crate::nicknames::write(&d)?;
     let back = smiles_formula(&smiles).ok_or("the group could not be read back")?;
     if back != core_formula(&d) {
         return Err("the group could not be read back".into());

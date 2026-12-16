@@ -9,12 +9,6 @@ struct StepMap {
 }
 
 impl Doc {
-    pub fn check_unmapped(&self) -> Result<()> {
-        if self.atoms.iter().any(|a| a.map != 0) {
-            return Err("Use a project, SMILES or V2000 file to preserve atom maps".into());
-        }
-        Ok(())
-    }
     fn mapped_step(&self, step: usize) -> Result<StepMap> {
         let (groups, left) = self.step_groups(step)?;
         let sides = [groups[..left].concat(), groups[left..].concat()];

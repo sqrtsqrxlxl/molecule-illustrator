@@ -264,6 +264,10 @@ pub struct Figure {
     /// Spectrum drawn in this rectangle (R6-6, `crate::spectrum`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectrum: Option<Box<crate::spectrum::Spectrum>>,
+    /// ChemDraw Bold line type and rounded-rectangle corner radius (R7-1,
+    /// `crate::cdxml_attrs`).
+    #[serde(default, skip_serializing_if = "crate::cdxml_attrs::FigureAttrs::is_default")]
+    pub attrs: crate::cdxml_attrs::FigureAttrs,
 }
 
 pub fn regular(n: usize) -> Vec<Vec2> {
@@ -463,6 +467,7 @@ impl Figure {
             embedded: None,
             bio: None,
             spectrum: None,
+            attrs: Default::default(),
         }
     }
     pub fn valid(&self) -> bool {
@@ -636,7 +641,7 @@ impl Figure {
                 pt(-1., -1.),
             ]],
             Rounded => {
-                let r = 12f32.min(self.x.length() * 0.5).min(self.y.length() * 0.5);
+                let r = self.attrs.radius.unwrap_or(12.).min(self.x.length() * 0.5).min(self.y.length() * 0.5);
                 let (rx, ry) = (r / self.x.length(), r / self.y.length());
                 let mut path = vec![];
                 for (i, (x, y)) in [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)]
@@ -968,7 +973,9 @@ impl Editor {
         }
         self.figure_extras(ui);
         // The Spectrum bar for a selected spectrum (R6-6).
-        crate::spectrum::options_ui(self, ui)
+        crate::spectrum::options_ui(self, ui);
+        // The Plasmid bar for a selected plasmid map (R7-6).
+        crate::plasmid_edit::options_ui(self, ui)
     }
     pub fn stack_figures(&mut self, front: bool) {
         let mut d = self.doc.clone();

@@ -85,6 +85,8 @@ mod rxn;
 mod selection;
 mod sequence;
 mod smiles;
+mod smiles_stereo;
+mod cas;
 mod sprout;
 mod stereo;
 mod style;
@@ -121,10 +123,12 @@ mod toolhelp;
 mod savefmt;
 mod atombar;
 mod migrate;
+mod cdxml_attrs;
 mod cdxml_compat;
 mod docprops;
 mod welcome;
 mod nickname_import;
+mod nickname_whole;
 mod bioshapes;
 mod plasmid;
 mod residue_keys;
@@ -133,16 +137,30 @@ mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
 mod jcamp;
 mod spectrum;
+mod spectrum_ext;
+mod spc;
+mod ms_analysis;
+mod plasmid_edit;
 mod splitter;
 mod cif;
 #[cfg(test)]
 mod tests_r6_2;
+#[cfg(test)]
+mod tests_r7_4;
 #[cfg(test)]
 mod tests_r5_1;
 #[cfg(test)]
 mod tests_r5_5;
 #[cfg(test)]
 mod tests_r6_1;
+// Editing drawings embedded in Office (R7-5).
+mod ole;
+#[cfg(windows)]
+mod ole_com;
+mod ole_reg;
+mod ole_ui;
+#[cfg(all(test, windows))]
+mod tests_r7_5;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::ELEMENTS;
@@ -151,6 +169,17 @@ use model::Doc;
 use render::*;
 use std::{fs, path::PathBuf};
 fn main() -> eframe::Result<()> {
+    // R7-5: --register/--unregister run without a window; -Embedding
+    // serves an embedded drawing.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let cli = ole_reg::parse(&args);
+    if let Some(c @ (ole_reg::Cli::Register { .. } | ole_reg::Cli::Unregister { .. })) = cli {
+        std::process::exit(ole_reg::run(c))
+    }
+    let embedding = cli == Some(ole_reg::Cli::Embedding);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1220., 745.])
@@ -175,11 +204,18 @@ fn main() -> eframe::Result<()> {
             docstyle::init();
             prefs::init();
             let mut app = workspace::Workspace::new();
-            for p in std::env::args_os().skip(1) {
-                app.open(p.into())
+            if embedding {
+                ole::start(cc.egui_ctx.clone())
             }
-            app.recover();
-            app.first_launch();
+            for p in std::env::args_os().skip(1) {
+                if !ole_reg::is_cli_switch(&p.to_string_lossy()) {
+                    app.open(p.into())
+                }
+            }
+            if !embedding {
+                app.recover();
+                app.first_launch();
+            }
             Ok(Box::new(app))
         }),
     )
@@ -208,7 +244,7 @@ impl Editor {
         let unread = savefmt::unread_in(&path);
         // R6-6: what a spectrum or crystal structure file gave.
         let imported = match ext.as_str() {
-            "jdx" | "dx" | "jcamp" => spectrum::summary(&d),
+            "jdx" | "dx" | "jcamp" | "spc" => spectrum::summary(&d),
             "cif" => Some(format!("Imported crystal structure • {} atoms in perspective (Alt+D)", d.atoms.len())),
             _ => None,
         };
@@ -587,4 +623,14 @@ mod tests_r6_3;
 #[cfg(test)]
 mod tests_r6_6;
 #[cfg(test)]
+mod tests_r7_6;
+#[cfg(test)]
 mod tests_r6_review;
+#[cfg(test)]
+mod tests_r7_1;
+#[cfg(test)]
+mod tests_r7_2;
+#[cfg(test)]
+mod tests_r7_3;
+#[cfg(test)]
+mod tests_r7_review;
