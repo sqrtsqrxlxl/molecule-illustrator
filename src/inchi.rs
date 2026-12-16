@@ -196,10 +196,27 @@ struct Mol {
     h: Vec<i32>,
     /// Neighbours with bond order.
     nb: Vec<Vec<(usize, u8)>>,
-    /// Index of the atom in the drawing.
+    /// Index of the atom in the drawing (`usize::MAX` for a hydrogen split
+    /// off a metal).
     src: Vec<usize>,
+    /// Mass number of the atom (0 = natural abundance).
+    iso: Vec<u16>,
+    /// Deuterium and tritium among the hydrogens `h`.
+    hiso: Vec<[i32; 2]>,
 }
 impl Mol {
+    fn bare(el: Vec<String>, q: Vec<i32>, h: Vec<i32>, nb: Vec<Vec<(usize, u8)>>, src: Vec<usize>) -> Mol {
+        let n = el.len();
+        Mol {
+            el,
+            q,
+            h,
+            nb,
+            src,
+            iso: vec![0; n],
+            hiso: vec![[0; 2]; n],
+        }
+    }
     fn n(&self) -> usize {
         self.el.len()
     }
@@ -213,10 +230,23 @@ impl Mol {
             }
         }
     }
+    fn order(&self, a: usize, b: usize) -> u8 {
+        self.nb[a].iter().find(|e| e.0 == b).map_or(0, |e| e.1)
+    }
 }
 
 fn hill_rank(e: &str) -> (u8, String) {
     (u8::from(e != "C"), e.to_string())
+}
+
+/// Elements that standard InChI disconnects from non-metals: everything
+/// except the non-metals and the metalloids B, Si, Ge, As and Te.
+pub(crate) fn is_metal(e: &str) -> bool {
+    const NON_METALS: &[&str] = &[
+        "H", "He", "B", "C", "N", "O", "F", "Ne", "Si", "P", "S", "Cl", "Ar", "Ge", "As", "Se", "Br", "Kr", "Te", "I",
+        "Xe", "At", "Rn",
+    ];
+    element(e).is_some() && !special(e) && e != "*" && !NON_METALS.contains(&e)
 }
 
 /// The drawing with nicknames expanded and whole bond orders.
@@ -232,9 +262,10 @@ fn prepared(d: &Doc) -> Doc {
 }
 
 /// Heavy-atom graphs of the connected components of a drawing whose labels
-/// are expanded and whose aromatic bonds have whole orders ([`prepared`]):
-/// `Mol::src` indexes that drawing.
-fn components(d: &Doc) -> Res<Vec<Mol>> {
+/// are expanded and whose aromatic bonds have whole orders ([`prepared`]),
+/// after metal disconnection. `Mol::src` indexes that drawing. Returns the
+/// components and the protons of free H⁺ ions.
+fn components(d: &Doc, notes: &mut Vec<String>) -> Res<(Vec<Mol>, i32)> {
     if d.atoms.is_empty() {
         return Err("Nothing to convert".into());
     }
@@ -246,57 +277,82 @@ fn components(d: &Doc) -> Res<Vec<Mol>> {
     }
     let vals = d.valences();
     let n = d.atoms.len();
-    let mut idx = vec![usize::MAX; n];
-    let mut heavy = vec![];
+    let bonds: Vec<&Bond> = d.bonds.iter().filter(|b| b.2 != 17 && b.0 != b.1).collect();
+    let mut deg = vec![0usize; n];
+    for b in &bonds {
+        deg[b.0] += 1;
+        deg[b.1] += 1;
+    }
+    // Hydrogen atoms with one single bond to a non-metal fold into it.
+    let mut fold = vec![usize::MAX; n];
     for (i, a) in d.atoms.iter().enumerate() {
         if special(&a.e) || a.e == "*" || element(&a.e).is_none() {
             return Err(format!("{} has no InChI", a.e));
         }
-        if a.isotope != 0 {
-            return Err("Isotopic labels are not written to InChI by this version".into());
-        }
-        if !a.radical.absent() {
-            return Err("Radicals are not written to InChI by this version".into());
-        }
-        if a.e != "H" || a.q != 0 {
-            idx[i] = heavy.len();
-            heavy.push(i)
+        if a.e == "H" && a.q == 0 && deg[i] == 1 {
+            let b = bonds.iter().find(|b| b.0 == i || b.1 == i).unwrap();
+            let j = b.0 + b.1 - i;
+            if d.atoms[j].e != "H" && !is_metal(&d.atoms[j].e) && int_order(b.2) == 1 {
+                fold[i] = j
+            }
         }
     }
-    if heavy.is_empty() {
-        return Err("Nothing to convert".into());
-    }
-    let mut m = Mol {
-        el: heavy.iter().map(|&i| d.atoms[i].e.clone()).collect(),
-        q: heavy.iter().map(|&i| d.atoms[i].q).collect(),
-        h: heavy.iter().map(|&i| d.hydrogens(i, vals[i]).max(0)).collect(),
-        nb: vec![vec![]; heavy.len()],
-        src: heavy.clone(),
-    };
-    let mut hdeg = vec![0; n];
-    for b in &d.bonds {
-        if b.2 == 17 {
+    let mut idx = vec![usize::MAX; n];
+    let mut m = Mol::bare(vec![], vec![], vec![], vec![], vec![]);
+    let mut protons = 0;
+    for (i, a) in d.atoms.iter().enumerate() {
+        if fold[i] != usize::MAX {
             continue;
         }
-        let o = int_order(b.2).min(3);
-        let (x, y) = (idx[b.0], idx[b.1]);
-        match (x != usize::MAX, y != usize::MAX) {
-            (true, true) => {
-                if x != y && !m.nb[x].iter().any(|e| e.0 == y) {
-                    m.nb[x].push((y, o));
-                    m.nb[y].push((x, o));
-                }
-            }
-            (true, false) | (false, true) => {
-                let (hv, hh) = if x != usize::MAX { (x, b.1) } else { (y, b.0) };
-                m.h[hv] += 1;
-                hdeg[hh] += 1
-            }
-            _ => return Err("H2 is not supported".into()),
+        if a.e == "H" && a.q == 1 && deg[i] == 0 && a.isotope == 0 {
+            protons += 1;
+            continue;
+        }
+        idx[i] = m.n();
+        m.el.push(a.e.clone());
+        m.q.push(a.q);
+        m.h.push(if a.e == "H" { 0 } else { d.hydrogens(i, vals[i]).max(0) });
+        m.nb.push(vec![]);
+        m.src.push(i);
+        m.iso.push(a.isotope);
+        m.hiso.push([0; 2]);
+        if !a.radical.absent() && a.radical != Radical::Doublet {
+            notes.push("singlet or triplet radicals".into())
         }
     }
-    if (0..n).any(|i| idx[i] == usize::MAX && hdeg[i] != 1) {
-        return Err("A hydrogen atom must have exactly one bond".into());
+    for (i, &j) in fold.iter().enumerate() {
+        if j == usize::MAX {
+            continue;
+        }
+        let k = idx[j];
+        m.h[k] += 1;
+        match d.atoms[i].isotope {
+            0 => {}
+            2 => m.hiso[k][0] += 1,
+            3 => m.hiso[k][1] += 1,
+            _ => notes.push("protium labels".into()),
+        }
+    }
+    for b in &bonds {
+        let (x, y) = (idx[b.0], idx[b.1]);
+        if x == usize::MAX || y == usize::MAX {
+            continue;
+        }
+        if b.2 == 14 {
+            notes.push("dative bonds".into())
+        }
+        let o = int_order(b.2).min(3);
+        if x != y && !m.nb[x].iter().any(|e| e.0 == y) {
+            m.nb[x].push((y, o));
+            m.nb[y].push((x, o));
+        }
+    }
+    if (0..m.n()).any(|a| m.el[a] == "H" && m.nb[a].iter().any(|e| m.el[e.0] == "H")) {
+        return Err("H2 is not supported".into());
+    }
+    disconnect_metals(&mut m, notes);
+    if m.n() == 0 {
+        return Err("Nothing to convert".into());
     }
     // Split into connected components.
     let mut comp = vec![usize::MAX; m.n()];
@@ -328,9 +384,78 @@ fn components(d: &Doc) -> Res<Vec<Mol>> {
                 .map(|&a| m.nb[a].iter().map(|&(y, o)| (pos[&y], o)).collect())
                 .collect(),
             src: list.iter().map(|&a| m.src[a]).collect(),
+            iso: list.iter().map(|&a| m.iso[a]).collect(),
+            hiso: list.iter().map(|&a| m.hiso[a]).collect(),
         });
     }
-    Ok(out)
+    Ok((out, protons))
+}
+
+/// Standard InChI metal disconnection: bonds between a metal and a
+/// non-metal (and between metals) are broken. A heteroatom or halogen that
+/// had one single bond to the metal and is left with the lowest valence of
+/// its anion becomes that anion, and the metal takes the positive charge;
+/// carbon, hydrogen and the metalloids leave the bond uncharged. Hydrogens
+/// on a metal become separate H atoms.
+fn disconnect_metals(m: &mut Mol, notes: &mut Vec<String>) {
+    let n = m.n();
+    let metal: Vec<bool> = m.el.iter().map(|e| is_metal(e)).collect();
+    if !metal.iter().any(|&x| x) {
+        return;
+    }
+    for a in 0..n {
+        if metal[a] {
+            let before = m.nb[a].len();
+            m.nb[a].retain(|e| !metal[e.0]);
+            if m.nb[a].len() != before {
+                notes.push("metal-metal bonds".into())
+            }
+        }
+    }
+    for x in 0..n {
+        if metal[x] {
+            continue;
+        }
+        let mb: Vec<(usize, u8)> = m.nb[x].iter().filter(|e| metal[e.0]).copied().collect();
+        if mb.is_empty() {
+            continue;
+        }
+        m.nb[x].retain(|e| !metal[e.0]);
+        for &(y, o) in &mb {
+            m.nb[y].retain(|e| e.0 != x);
+            if o > 1 {
+                notes.push("multiple bonds to metals".into())
+            }
+        }
+        if mb.len() > 1 {
+            notes.push("bridging ligands".into())
+        }
+        let low = match m.el[x].as_str() {
+            "N" | "P" | "As" => 2,
+            "O" | "S" | "Se" | "Te" => 1,
+            "F" | "Cl" | "Br" | "I" => 0,
+            _ => continue,
+        };
+        let left: i32 = m.nb[x].iter().map(|e| e.1 as i32).sum::<i32>() + m.h[x];
+        if mb.len() == 1 && mb[0].1 == 1 && m.q[x] == 0 && left == low {
+            m.q[x] -= 1;
+            m.q[mb[0].0] += 1
+        }
+    }
+    for (a, _) in metal.iter().enumerate().filter(|x| *x.1) {
+        if m.h[a] > 0 {
+            for _ in 0..m.h[a] {
+                m.el.push("H".into());
+                m.q.push(0);
+                m.h.push(0);
+                m.nb.push(vec![]);
+                m.src.push(usize::MAX);
+                m.iso.push(0);
+                m.hiso.push([0; 2]);
+            }
+            m.h[a] = 0
+        }
+    }
 }
 
 fn hetero(e: &str) -> bool {
@@ -338,9 +463,9 @@ fn hetero(e: &str) -> bool {
 }
 
 /// Charge normalization: neutralize adjacent opposite charges and
-/// zwitterions, protonate acid anions (O⁻ on a π atom, S⁻, halide) and
-/// deprotonate onium cations. Returns the protons the drawn structure has
-/// beyond the normalized one (InChI `/p`).
+/// zwitterions, protonate acid anions (O⁻ on a π atom other than nitrogen,
+/// hydroxide, S⁻, halide) and deprotonate onium cations. Returns the
+/// protons the drawn structure has beyond the normalized one (InChI `/p`).
 fn normalize_charges(m: &mut Mol) -> i32 {
     for a in 0..m.n() {
         if m.q[a] <= 0 {
@@ -357,7 +482,7 @@ fn normalize_charges(m: &mut Mol) -> i32 {
     }
     // Cations without hydrogen cancel anions of the same structure.
     for a in 0..m.n() {
-        while m.q[a] > 0 && m.h[a] == 0 {
+        while m.q[a] > 0 && m.h[a] == 0 && !is_metal(&m.el[a]) {
             let Some(b) = (0..m.n()).find(|&b| m.q[b] < 0) else { break };
             m.q[a] -= 1;
             m.q[b] += 1;
@@ -368,9 +493,13 @@ fn normalize_charges(m: &mut Mol) -> i32 {
         let e = m.el[a].as_str();
         if m.q[a] == -1 {
             let acid = match e {
-                "O" => m.nb[a].len() == 1 && m.pi(m.nb[a][0].0) > 0,
-                "S" | "Se" | "Te" => m.nb[a].len() <= 1,
-                "F" | "Cl" | "Br" | "I" => m.nb[a].is_empty(),
+                "O" => match m.nb[a][..] {
+                    [(z, 1)] => m.pi(z) > 0 && m.el[z] != "N",
+                    [] => m.h[a] == 1,
+                    _ => false,
+                },
+                "S" | "Se" | "Te" => m.nb[a].len() + m.h[a] as usize == 1,
+                "F" | "Cl" | "Br" | "I" => m.nb[a].is_empty() && m.h[a] == 0,
                 _ => false,
             };
             if acid {
@@ -435,27 +564,7 @@ fn in_ring(m: &Mol) -> Vec<bool> {
             if b < a || ring[a] && ring[b] {
                 continue;
             }
-            let mut seen = vec![false; n];
-            let mut stack = vec![a];
-            seen[a] = true;
-            let mut found = false;
-            while let Some(x) = stack.pop() {
-                for &(y, _) in &m.nb[x] {
-                    if x == a && y == b || seen[y] {
-                        continue;
-                    }
-                    if y == b {
-                        found = true;
-                        break;
-                    }
-                    seen[y] = true;
-                    stack.push(y)
-                }
-                if found {
-                    break;
-                }
-            }
-            if found {
+            if ring_size(m, a, b, n).is_some() {
                 ring[a] = true;
                 ring[b] = true
             }
@@ -464,10 +573,62 @@ fn in_ring(m: &Mol) -> Vec<bool> {
     ring
 }
 
+/// Size of the smallest ring through bond a–b (at most `limit` atoms).
+fn ring_size(m: &Mol, a: usize, b: usize, limit: usize) -> Option<usize> {
+    let n = m.n();
+    let mut dist = vec![usize::MAX; n];
+    dist[a] = 0;
+    let mut queue = std::collections::VecDeque::from([a]);
+    while let Some(x) = queue.pop_front() {
+        if dist[x] + 1 >= limit {
+            continue;
+        }
+        for &(y, _) in &m.nb[x] {
+            if x == a && y == b || dist[y] != usize::MAX {
+                continue;
+            }
+            dist[y] = dist[x] + 1;
+            if y == b {
+                return Some(dist[y] + 1);
+            }
+            queue.push_back(y)
+        }
+    }
+    None
+}
+
+/// Simple cycles of five or six atoms.
+fn small_rings(m: &Mol) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![];
+    fn walk(m: &Mol, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        let s = path[0];
+        let last = *path.last().unwrap();
+        for &(y, _) in &m.nb[last] {
+            if y == s && (path.len() == 5 || path.len() == 6) {
+                // Each cycle once: the second atom below the last.
+                if path[1] < last {
+                    out.push(path.clone())
+                }
+            } else if y > s && !path.contains(&y) && path.len() < 6 {
+                path.push(y);
+                walk(m, path, out);
+                path.pop();
+            }
+        }
+    }
+    for s in 0..m.n() {
+        walk(m, &mut vec![s], &mut out)
+    }
+    out
+}
+
 /// Mobile-hydrogen groups: sets of heteroatom endpoints that can exchange
 /// a hydrogen. A hydrogen moves X(H)–Z=Y over one centre Z (endpoints on
-/// S, P or N centres must be terminal), or between endpoints of a ring
-/// system when the ring still has valid bond orders after the move.
+/// S, P or N centres must be terminal), and further along a five- or
+/// six-membered ring whose other atoms are all unsaturated (pyrazoles,
+/// triazoles, 4-pyridones, purines) when the ring system still has valid
+/// bond orders after the move. Endpoints that can receive a hydrogen from
+/// a group in one of its tautomers join it (amidines, biguanides).
 fn tautomer_groups(m: &Mol) -> Vec<Vec<usize>> {
     let n = m.n();
     let need: Vec<i32> = (0..n).map(|i| m.pi(i)).collect();
@@ -477,6 +638,21 @@ fn tautomer_groups(m: &Mol) -> Vec<Vec<usize>> {
     };
     let acceptor = |y: usize| hetero(&m.el[y]) && m.q[y] == 0 && need[y] == 1 && terminal_ok(y);
     let ring = in_ring(m);
+    let mut rings = small_rings(m);
+    // The perimeter of two fused rings (purines, pteridines) carries the
+    // hydrogen from one ring to the other.
+    let small = rings.len();
+    for i in 0..small {
+        for j in i + 1..small {
+            let shared: Vec<usize> = rings[i].iter().copied().filter(|a| rings[j].contains(a)).collect();
+            if shared.len() == 2 && m.order(shared[0], shared[1]) > 0 {
+                let mut p: Vec<usize> = rings[i].iter().chain(&rings[j]).copied().collect();
+                p.sort_unstable();
+                p.dedup();
+                rings.push(p)
+            }
+        }
+    }
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], x: usize) -> usize {
         let mut r = x;
@@ -486,59 +662,105 @@ fn tautomer_groups(m: &Mol) -> Vec<Vec<usize>> {
         p[x] = r;
         r
     }
-    let order = |a: usize, b: usize| m.nb[a].iter().find(|e| e.0 == b).map_or(0, |e| e.1);
+    let direct = |x: usize, y: usize| {
+        m.nb[x].iter().any(|&(z, o)| {
+            o == 1
+                && m.order(z, y) == 2
+                && match m.el[z].as_str() {
+                    "C" => true,
+                    // Phosphoryl: the oxygen end must be terminal.
+                    "P" => m.nb[y].len() == 1,
+                    _ => m.nb[x].len() == 1 && m.nb[y].len() == 1,
+                }
+        })
+    };
+    // A ring through which the hydrogen can travel from x to y.
+    let via_ring = |x: usize, y: usize| {
+        rings.iter().any(|r| {
+            let inside = |a: usize| r.contains(&a);
+            let attached = |a: usize| inside(a) || m.nb[a].iter().filter(|e| inside(e.0)).count() == 1;
+            if !attached(x) || !attached(y) {
+                return false;
+            }
+            if !(inside(x) || inside(y)) {
+                return false;
+            }
+            // Over a sulfur or phosphorus centre only the direct 1,3 shift
+            // applies.
+            let att = |a: usize| m.nb[a].iter().map(|e| e.0).find(|&z| inside(z) && m.el[z] != "C");
+            if !inside(x) && att(x).is_some_and(|z| m.order(z, y) > 0)
+                || !inside(y) && att(y).is_some_and(|z| m.order(z, x) > 0)
+            {
+                return false;
+            }
+            // Every other ring atom is unsaturated or another mobile site.
+            r.iter().all(|&a| {
+                a == x || a == y || need[a] > 0 || hetero(&m.el[a]) && m.h[a] > 0 && m.q[a] == 0
+            })
+        })
+    };
+    let ringed = |x: usize, y: usize| {
+        if !via_ring(x, y) {
+            return false;
+        }
+        let keep = |i: usize| ring[i] || i == x || i == y;
+        let mut nd: Vec<i32> = (0..n)
+            .map(|i| {
+                if !keep(i) {
+                    return 0;
+                }
+                need[i] - m.nb[i].iter().filter(|e| !keep(e.0)).map(|e| e.1 as i32 - 1).sum::<i32>()
+            })
+            .collect();
+        nd[x] += 1;
+        nd[y] -= 1;
+        let sub = Mol::bare(
+            m.el.clone(),
+            m.q.clone(),
+            m.h.clone(),
+            (0..n)
+                .map(|i| {
+                    if keep(i) {
+                        m.nb[i].iter().filter(|e| keep(e.0)).copied().collect()
+                    } else {
+                        vec![]
+                    }
+                })
+                .collect(),
+            m.src.clone(),
+        );
+        let mut budget = 20_000;
+        assignable(&sub, &mut nd, &mut budget)
+    };
     let mut member = vec![false; n];
     for x in (0..n).filter(|&x| donor(x)) {
         for y in (0..n).filter(|&y| y != x && acceptor(y)) {
-            // 1,3 shift over one centre.
-            let direct = m.nb[x].iter().any(|&(z, o)| {
-                o == 1
-                    && order(z, y) == 2
-                    && (m.el[z] == "C" || m.nb[x].len() == 1 && m.nb[y].len() == 1)
-            });
-            // Longer shifts stay inside ring systems.
-            let ringed = !direct && {
-                let keep = |i: usize| ring[i] || i == x || i == y;
-                let mut nd: Vec<i32> = (0..n)
-                    .map(|i| {
-                        if !keep(i) {
-                            return 0;
-                        }
-                        need[i]
-                            - m.nb[i]
-                                .iter()
-                                .filter(|e| !keep(e.0))
-                                .map(|e| e.1 as i32 - 1)
-                                .sum::<i32>()
-                    })
-                    .collect();
-                nd[x] += 1;
-                nd[y] -= 1;
-                let sub = Mol {
-                    el: m.el.clone(),
-                    q: m.q.clone(),
-                    h: m.h.clone(),
-                    nb: (0..n)
-                        .map(|i| {
-                            if keep(i) {
-                                m.nb[i].iter().filter(|e| keep(e.0)).copied().collect()
-                            } else {
-                                vec![]
-                            }
-                        })
-                        .collect(),
-                    src: m.src.clone(),
-                };
-                let mut budget = 20_000;
-                (ring[x] || ring[y] || m.nb[x].iter().any(|e| ring[e.0]))
-                    && assignable(&sub, &mut nd, &mut budget)
-            };
-            if direct || ringed {
+            if direct(x, y) || ringed(x, y) {
                 member[x] = true;
                 member[y] = true;
                 let (a, b) = (find(&mut parent, x), find(&mut parent, y));
                 parent[a] = b;
             }
+        }
+    }
+    // A group member can hold the group's hydrogen in some tautomer, so it
+    // is a donor for the 1,3 shift as well.
+    loop {
+        let mut joins = vec![];
+        for x in (0..n).filter(|&x| member[x] && hetero(&m.el[x]) && m.q[x] == 0) {
+            for y in (0..n).filter(|&y| y != x && !member[y] && acceptor(y)) {
+                if direct(x, y) {
+                    joins.push((x, y))
+                }
+            }
+        }
+        if joins.is_empty() {
+            break;
+        }
+        for (x, y) in joins {
+            member[y] = true;
+            let (a, b) = (find(&mut parent, x), find(&mut parent, y));
+            parent[a] = b;
         }
     }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -558,6 +780,8 @@ struct Canon {
     order: Vec<usize>,
     /// Other numberings with the same connection table and hydrogen layer.
     equivalent: Vec<Vec<usize>>,
+    /// False when the search stopped before it saw every equivalent numbering.
+    complete: bool,
 }
 
 /// Simultaneous refinement: new rank from (old rank, sorted neighbour ranks).
@@ -610,7 +834,13 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
     // Hydrogen stage: fixed H (fewer first), then mobile-group membership,
     // then charge. Mobile groups join as extra vertices.
     let endpoint_group = |i: usize| groups.iter().position(|g| g.contains(&i));
-    let fixed_h = |i: usize| if endpoint_group(i).is_some() { 0 } else { m.h[i] };
+    // Hydrogens decide between numberings with the same connection table:
+    // fewer first, an atom without hydrogen after any count.
+    let fixed_h = |i: usize| match (endpoint_group(i), m.h[i]) {
+        (Some(_), _) => 0,
+        (None, 0) => i32::MAX,
+        (None, h) => h,
+    };
     let gn = groups.len();
     let mut nb2 = nb.clone();
     for (g, list) in groups.iter().enumerate() {
@@ -623,7 +853,7 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
     let keys: Vec<(u32, i32, i32, i32)> = (0..n + gn)
         .map(|i| {
             if i < n {
-                (rank[i], fixed_h(i), m.q[i], 0)
+                (rank[i], 0, m.q[i], 0)
             } else {
                 (n as u32 + 1, 0, 0, group_h[i - n])
             }
@@ -715,7 +945,32 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
     Canon {
         order,
         equivalent: list,
+        complete: budget > 0,
     }
+}
+
+/// Orbit of every atom under the symmetries found by [`canonicalize`].
+fn orbits(n: usize, all: &[Vec<usize>]) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], x: usize) -> usize {
+        let mut r = x;
+        while p[r] != r {
+            r = p[r]
+        }
+        p[x] = r;
+        r
+    }
+    for o in &all[1..] {
+        // The atom numbered k by `o` plays the role of the atom numbered k
+        // by the first numbering.
+        for k in 0..n {
+            let (a, b) = (find(&mut parent, all[0][k]), find(&mut parent, o[k]));
+            if a != b {
+                parent[a] = b
+            }
+        }
+    }
+    (0..n).map(|i| find(&mut parent, i)).collect()
 }
 
 // ---------------------------------------------------------------- layer strings
@@ -738,25 +993,63 @@ fn ranges(v: &[u32]) -> String {
     out.join(",")
 }
 
-fn formula(m: &Mol) -> String {
+/// Element counts in Hill order (hydrogen excluded) and the hydrogen count.
+type FormulaKey = (Vec<((u8, String), i32)>, i32);
+
+fn formula_key(m: &Mol) -> FormulaKey {
     let mut counts: BTreeMap<(u8, String), i32> = BTreeMap::new();
     let mut h = 0;
     for i in 0..m.n() {
-        *counts.entry(hill_rank(&m.el[i])).or_default() += 1;
+        if m.el[i] == "H" {
+            h += 1
+        } else {
+            *counts.entry(hill_rank(&m.el[i])).or_default() += 1;
+        }
         h += m.h[i]
     }
-    let carbon = counts.contains_key(&(0, "C".to_string()));
+    (counts.into_iter().collect(), h)
+}
+
+fn formula(m: &Mol) -> String {
+    let (heavy, h) = formula_key(m);
+    let carbon = heavy.first().is_some_and(|x| x.0 .1 == "C");
+    let mut items: Vec<(String, i32)> = heavy.into_iter().map(|((_, e), c)| (e, c)).collect();
     if h > 0 {
-        counts.insert(if carbon { (0, "H".into()) } else { (1, "H".into()) }, h);
+        if carbon {
+            items.insert(1, ("H".into(), h))
+        } else {
+            items.push(("H".into(), h));
+            items.sort_by(|a, b| a.0.cmp(&b.0))
+        }
     }
     let mut out = String::new();
-    for ((_, e), c) in counts {
+    for (e, c) in items {
         out += &e;
         if c > 1 {
             out += &c.to_string()
         }
     }
     out
+}
+
+/// Component order of standard InChI: element by element in Hill order
+/// (an element present first, then the larger count), then more hydrogens.
+fn cmp_formula(a: &FormulaKey, b: &FormulaKey) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    for k in 0.. {
+        match (a.0.get(k), b.0.get(k)) {
+            (Some(x), Some(y)) => {
+                let o = x.0.cmp(&y.0).then(y.1.cmp(&x.1));
+                if o != Equal {
+                    return o;
+                }
+            }
+            (Some(_), None) => return Less,
+            (None, Some(_)) => return Greater,
+            (None, None) => break,
+        }
+    }
+    b.1.cmp(&a.1)
 }
 
 /// Connection table string (without the `c` tag) in canonical numbers.
@@ -810,7 +1103,44 @@ fn connections(m: &Mol, num: &[u32]) -> String {
         }
         (s, size)
     }
-    visit(m, num, start, None, &mut seen).0
+    // Disconnected atoms (a lone metal) have no connections.
+    let mut parts = vec![];
+    let mut first = Some(start);
+    while let Some(s) = first {
+        parts.push(visit(m, num, s, None, &mut seen).0);
+        first = (0..n).map(|k| by_num[k]).find(|&i| !seen[i] && !m.nb[i].is_empty());
+    }
+    parts.join(",")
+}
+
+/// The linear connection table used to order components: each atom's
+/// canonical number followed by its lower-numbered neighbours.
+fn linear_ct(m: &Mol, num: &[u32]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..m.n()).collect();
+    order.sort_by_key(|&a| num[a]);
+    let mut ct = vec![];
+    for &a in &order {
+        ct.push(num[a]);
+        let mut lower: Vec<u32> = m.nb[a].iter().map(|e| num[e.0]).filter(|&x| x < num[a]).collect();
+        lower.sort_unstable();
+        ct.extend(lower)
+    }
+    ct
+}
+
+/// Mobile groups in InChI order: fewer endpoints first, then by atom
+/// numbers.
+fn sorted_groups(m: &Mol, num: &[u32], groups: &[Vec<usize>]) -> Vec<(Vec<u32>, i32)> {
+    let mut gs: Vec<(Vec<u32>, i32)> = groups
+        .iter()
+        .map(|g| {
+            let mut v: Vec<u32> = g.iter().map(|&a| num[a]).collect();
+            v.sort_unstable();
+            (v, g.iter().map(|&a| m.h[a]).sum())
+        })
+        .collect();
+    gs.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
+    gs
 }
 
 fn hydrogens(m: &Mol, num: &[u32], groups: &[Vec<usize>]) -> String {
@@ -831,15 +1161,7 @@ fn hydrogens(m: &Mol, num: &[u32], groups: &[Vec<usize>]) -> String {
         ))
     }
     let mut out = parts.join(",");
-    let mut gs: Vec<(Vec<u32>, i32)> = groups
-        .iter()
-        .map(|g| {
-            let mut v: Vec<u32> = g.iter().map(|&a| num[a]).collect();
-            v.sort_unstable();
-            (v, g.iter().map(|&a| m.h[a]).sum())
-        })
-        .collect();
-    gs.sort();
+    let gs = sorted_groups(m, num, groups);
     if !gs.is_empty() && !out.is_empty() {
         out.push(',')
     }
@@ -853,6 +1175,75 @@ fn hydrogens(m: &Mol, num: &[u32], groups: &[Vec<usize>]) -> String {
     out
 }
 
+// ---------------------------------------------------------------- isotopes
+
+/// Mass number of the most common isotope as InChI counts it: the atomic
+/// weight rounded to an integer.
+fn nominal_mass(e: &str) -> i32 {
+    element(e).map_or(0, |i| ELEMENTS[i].3.round() as i32)
+}
+
+/// Whether an isotopic hydrogen on atom `a` is exchangeable (InChI writes
+/// those as a count in `/i/h` rather than on the atom): H on nitrogen
+/// (except next to O, Si or B), on S, Se and Te, on halogens, and on
+/// oxygen bound to an unsaturated atom, a chalcogen or nothing.
+fn exchangeable(m: &Mol, a: usize) -> bool {
+    match m.el[a].as_str() {
+        "N" => !m.nb[a].iter().any(|e| matches!(m.el[e.0].as_str(), "O" | "Si" | "B")),
+        "S" | "Se" | "Te" | "F" | "Cl" | "Br" | "I" => true,
+        "O" => m.nb[a].iter().all(|&(z, _)| {
+            matches!(m.el[z].as_str(), "O" | "S" | "Se" | "Te")
+                || m.pi(z) > 0 && matches!(m.el[z].as_str(), "C" | "N" | "P" | "S")
+        }),
+        _ => false,
+    }
+}
+
+/// Isotopic layer items of one numbering: (number, mass shift, T, D) for
+/// atoms with a mass number or non-exchangeable isotopic hydrogens.
+fn isotope_items(m: &Mol, num: &[u32]) -> Vec<(u32, Option<i32>, i32, i32)> {
+    let mut v: Vec<(u32, Option<i32>, i32, i32)> = (0..m.n())
+        .filter_map(|a| {
+            let (d, t) = if exchangeable(m, a) { (0, 0) } else { (m.hiso[a][0], m.hiso[a][1]) };
+            let shift = (m.iso[a] != 0).then(|| m.iso[a] as i32 - nominal_mass(&m.el[a]));
+            (shift.is_some() || d > 0 || t > 0).then_some((num[a], shift, t, d))
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+fn isotope_text(m: &Mol, items: &[(u32, Option<i32>, i32, i32)]) -> String {
+    let count = |c: &str, k: i32| match k {
+        0 => String::new(),
+        1 => c.to_string(),
+        k => format!("{c}{k}"),
+    };
+    let mut s = items
+        .iter()
+        .map(|&(n, shift, t, d)| {
+            format!(
+                "{n}{}{}{}",
+                shift.map_or(String::new(), |x| format!("{x:+}")),
+                count("T", t),
+                count("D", d)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let (mut xd, mut xt) = (0, 0);
+    for a in 0..m.n() {
+        if exchangeable(m, a) {
+            xd += m.hiso[a][0];
+            xt += m.hiso[a][1];
+        }
+    }
+    if xd + xt > 0 {
+        s += &format!("/h{}{}", count("T", xt), count("D", xd))
+    }
+    s
+}
+
 // ---------------------------------------------------------------- stereo
 
 fn det(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
@@ -860,7 +1251,7 @@ fn det(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
         + a[2] * (b[0] * c[1] - b[1] * c[0])
 }
 /// Unit 3D direction from atom i to j (x right, y up, z toward the viewer).
-fn direction(d: &Doc, i: usize, j: usize) -> [f32; 3] {
+fn direction(d: &Doc, i: usize, j: usize, lift: Option<usize>) -> [f32; 3] {
     let v = (d.atoms[j].p - d.atoms[i].p).normalized();
     let z = d
         .bonds
@@ -871,13 +1262,18 @@ fn direction(d: &Doc, i: usize, j: usize) -> [f32; 3] {
             5 => -1.,
             _ => 0.,
         });
+    let z = if lift == Some(j) { 1. } else { z };
     let n = (1. + z * z).sqrt();
     [v.x / n, -v.y / n, z / n]
 }
 /// 'R'-like (+) or 'S'-like (-) handedness of centre `i` with neighbours in
 /// decreasing priority (`None` = implicit hydrogen, always last).
 pub(crate) fn handedness(d: &Doc, i: usize, order: &[Option<usize>]) -> Option<bool> {
-    let explicit: Vec<[f32; 3]> = order.iter().flatten().map(|&j| direction(d, i, j)).collect();
+    lifted_handedness(d, i, order, None)
+}
+/// [`handedness`] with the bond to `lift` treated as a wedge.
+fn lifted_handedness(d: &Doc, i: usize, order: &[Option<usize>], lift: Option<usize>) -> Option<bool> {
+    let explicit: Vec<[f32; 3]> = order.iter().flatten().map(|&j| direction(d, i, j, lift)).collect();
     let sum = explicit
         .iter()
         .fold([0.; 3], |s, v| [s[0] + v[0], s[1] + v[1], s[2] + v[2]]);
@@ -885,7 +1281,7 @@ pub(crate) fn handedness(d: &Doc, i: usize, order: &[Option<usize>]) -> Option<b
     let hydrogen = [-sum[0] / len, -sum[1] / len, -sum[2] / len];
     let v: Vec<[f32; 3]> = order
         .iter()
-        .map(|s| s.map_or(hydrogen, |j| direction(d, i, j)))
+        .map(|s| s.map_or(hydrogen, |j| direction(d, i, j, lift)))
         .collect();
     if v.len() != 4 {
         return None;
@@ -895,109 +1291,338 @@ pub(crate) fn handedness(d: &Doc, i: usize, order: &[Option<usize>]) -> Option<b
     (vol.abs() >= 1e-3).then_some(vol < 0.)
 }
 
+/// Stereo elements of a component (atom indices of the component) and
+/// whether the drawing defines their configuration. Centres are
+/// [`DEFINED`], undefined, or [`TRIAL`]: undefined centres with two
+/// equivalent ligands, given a trial configuration to test whether the
+/// other centres make them stereogenic.
+#[derive(Clone, Default)]
+struct StereoSet {
+    centres: Vec<(usize, u8)>,
+    bonds: Vec<(usize, usize, bool)>,
+}
+
+/// Parity 3 means undefined ('?').
+const UNDEFINED: u8 = 3;
+const DEFINED: u8 = 1;
+const TRIAL: u8 = 2;
+
 /// Stereo parities of one numbering: (double bonds, centres), each as
-/// (sort key, text, parity 1 = '-', 2 = '+').
+/// (sort key, parity 1 = '-', 2 = '+', 3 = '?').
 type Parities = (Vec<(u32, u32, u8)>, Vec<(u32, u8)>);
-fn parities(d: &Doc, m: &Mol, num: &[u32], st: &crate::stereo::Stereo, invert: bool) -> Parities {
-    let local: BTreeMap<usize, usize> = m.src.iter().enumerate().map(|(k, &s)| (s, k)).collect();
+fn parities(d: &Doc, m: &Mol, num: &[u32], st: &StereoSet, invert: bool) -> Parities {
     let mut centres = vec![];
-    for &(a, c) in &st.centres {
-        let (Some(_), Some(&k)) = (c, local.get(&a)) else { continue };
-        let mut nbs: Vec<usize> = m.nb[k].iter().map(|e| e.0).collect();
-        nbs.sort_by_key(|&j| std::cmp::Reverse(num[j]));
-        let mut order: Vec<Option<usize>> = nbs.iter().map(|&j| Some(m.src[j])).collect();
-        // Explicit hydrogen atoms in the drawing count as the implicit one.
-        let drawn_h: Vec<usize> = d
-            .bonds
-            .iter()
-            .filter(|b| (b.0 == a || b.1 == a) && d.atoms[b.0 + b.1 - a].e == "H")
-            .map(|b| b.0 + b.1 - a)
-            .collect();
-        if order.len() == 3 {
-            order.push(drawn_h.first().copied())
-        }
-        if let Some(r) = handedness(d, a, &order) {
-            let minus = !r ^ invert;
-            centres.push((num[k], if minus { 1 } else { 2 }))
-        }
+    for &(k, state) in &st.centres {
+        let parity = match state {
+            DEFINED => centre_handedness(d, m, k, num, None),
+            TRIAL => {
+                let lift = m.nb[k].iter().map(|e| m.src[e.0]).max();
+                centre_handedness(d, m, k, num, lift)
+            }
+            _ => None,
+        };
+        centres.push((
+            num[k],
+            match parity {
+                Some(r) if !r ^ invert => 1,
+                Some(_) => 2,
+                None => UNDEFINED,
+            },
+        ));
     }
     let mut bonds = vec![];
-    for &(bi, _) in &st.bonds {
-        let b = &d.bonds[bi];
-        let (Some(&x), Some(&y)) = (local.get(&b.0), local.get(&b.1)) else { continue };
-        // Highest-numbered neighbour on each end decides cis/trans.
-        let top = |e: usize, other: usize| {
-            m.nb[e]
-                .iter()
-                .map(|n| n.0)
-                .filter(|&j| j != other)
-                .max_by_key(|&j| num[j])
-        };
-        let (Some(tx), Some(ty)) = (top(x, y), top(y, x)) else { continue };
-        let axis = d.atoms[m.src[y]].p - d.atoms[m.src[x]].p;
-        let side = |e: usize, t: usize| {
-            let v = d.atoms[m.src[t]].p - d.atoms[m.src[e]].p;
-            axis.x * v.y - axis.y * v.x
-        };
-        let trans = side(x, tx) * side(y, ty) < 0.;
+    for &(x, y, defined) in &st.bonds {
         let (hi, lo) = if num[x] > num[y] { (num[x], num[y]) } else { (num[y], num[x]) };
-        bonds.push((hi, lo, if trans { 2 } else { 1 }))
+        let p = if defined { bond_trans(d, m, x, y, num) } else { None };
+        bonds.push((hi, lo, p.map_or(UNDEFINED, |t| if t { 2 } else { 1 })))
     }
     bonds.sort_unstable();
     centres.sort_unstable();
     (bonds, centres)
 }
+
+/// Handedness of centre k with its neighbours in decreasing canonical
+/// number, a hydrogen (drawn or implicit) last.
+fn centre_handedness(d: &Doc, m: &Mol, k: usize, num: &[u32], lift: Option<usize>) -> Option<bool> {
+    let a = m.src[k];
+    let mut nbs: Vec<usize> = m.nb[k].iter().map(|e| e.0).collect();
+    nbs.sort_by_key(|&j| std::cmp::Reverse(num[j]));
+    let mut order: Vec<Option<usize>> = nbs.iter().map(|&j| Some(m.src[j])).collect();
+    // Explicit hydrogen atoms in the drawing count as the implicit one.
+    let drawn_h: Vec<usize> = d
+        .bonds
+        .iter()
+        .filter(|b| (b.0 == a || b.1 == a) && d.atoms[b.0 + b.1 - a].e == "H")
+        .map(|b| b.0 + b.1 - a)
+        .collect();
+    if order.len() == 3 {
+        order.push(drawn_h.first().copied())
+    }
+    lifted_handedness(d, a, &order, lift)
+}
+
+/// Whether the highest-numbered neighbours of double bond x=y are trans.
+fn bond_trans(d: &Doc, m: &Mol, x: usize, y: usize, num: &[u32]) -> Option<bool> {
+    let top = |e: usize, other: usize| {
+        m.nb[e]
+            .iter()
+            .map(|n| n.0)
+            .filter(|&j| j != other)
+            .max_by_key(|&j| num[j])
+    };
+    let (tx, ty) = (top(x, y)?, top(y, x)?);
+    let p = |i: usize| d.atoms[m.src[i]].p;
+    let axis = (p(y) - p(x)).normalized();
+    let side = |e: usize, t: usize| {
+        let v = (p(t) - p(e)).normalized();
+        axis.x * v.y - axis.y * v.x
+    };
+    let (sx, sy) = (side(x, tx), side(y, ty));
+    if sx.abs() < 0.05 || sy.abs() < 0.05 {
+        return None;
+    }
+    Some(sx * sy < 0.)
+}
 fn parity_key(p: &Parities) -> Vec<u8> {
     p.0.iter().map(|b| b.2).chain(p.1.iter().map(|c| c.1)).collect()
+}
+
+/// Candidate stereo elements of a component: tetrahedral atoms with
+/// constitutionally different neighbours (or with a wedge, to be checked
+/// for pseudo-asymmetry), and double bonds outside rings of fewer than
+/// eight atoms whose ends carry different substituents.
+fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], notes: &mut Vec<String>) -> StereoSet {
+    let n = m.n();
+    let mut st = StereoSet::default();
+    let kind_at = |a: usize, b: usize| {
+        let (x, y) = (m.src[a], m.src[b]);
+        d.bonds.iter().find(|k| k.0 == x && k.1 == y || k.0 == y && k.1 == x).map(|k| k.2)
+    };
+    let wavy = |a: usize| {
+        let s = m.src[a];
+        d.bonds.iter().any(|b| b.2 == 7 && (b.0 == s || b.1 == s))
+    };
+    let in_group = |a: usize| groups.iter().any(|g| g.contains(&a));
+    for k in 0..n {
+        let subs = m.nb[k].len() as i32 + m.h[k];
+        let tetra = subs == 4
+            && m.h[k] <= 1
+            && m.nb[k].iter().all(|e| e.1 == 1)
+            && match (m.el[k].as_str(), m.q[k]) {
+                ("C" | "Si" | "Ge" | "Sn", 0) => true,
+                ("N" | "P" | "As", 1) | ("B", -1) => m.h[k] == 0,
+                _ => false,
+            };
+        let s = m.src[k];
+        if !tetra {
+            let wedged = d.bonds.iter().any(|b| b.0 == s && matches!(b.2, 4 | 5 | 15 | 16));
+            if wedged && m.h[k] == 2 && m.hiso[k] != [0, 0] {
+                notes.push("isotopic stereo".into())
+            } else if wedged && m.nb[k].iter().any(|e| e.1 == 2) {
+                notes.push("allene or other axial stereo".into())
+            }
+            continue;
+        }
+        let wedged = d.bonds.iter().any(|b| b.0 == s && matches!(b.2, 4 | 5 | 15 | 16));
+        let mut seen: Vec<usize> = m.nb[k].iter().map(|e| orbit[e.0]).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        let distinct = seen.len() == m.nb[k].len();
+        if wedged && !wavy(k) {
+            if m.el[k] != "C" {
+                notes.push(format!("{} stereocentres", m.el[k]))
+            }
+            st.centres.push((k, DEFINED))
+        } else if distinct {
+            st.centres.push((k, 0))
+        } else if !wavy(k) {
+            st.centres.push((k, TRIAL))
+        }
+    }
+    for x in 0..n {
+        for &(y, o) in &m.nb[x] {
+            if y < x || o != 2 || in_group(x) || in_group(y) {
+                continue;
+            }
+            let end_ok = |e: usize, other: usize| {
+                let others: Vec<usize> = m.nb[e].iter().map(|z| z.0).filter(|&z| z != other).collect();
+                let cumulated = m.nb[e].iter().any(|z| z.0 != other && z.1 >= 2);
+                let count = others.len() as i32 + m.h[e];
+                let shape = match (m.el[e].as_str(), m.q[e]) {
+                    ("C" | "Si", 0) => count == 2,
+                    ("N", 0) => count == 1,
+                    ("N", 1) => count == 2,
+                    _ => false,
+                };
+                let distinct = match others[..] {
+                    [_] => true,
+                    [a, b] => orbit[a] != orbit[b],
+                    _ => false,
+                };
+                shape && !cumulated && !others.is_empty() && distinct
+            };
+            if !end_ok(x, y) || !end_ok(y, x) || ring_size(m, x, y, 7).is_some() {
+                continue;
+            }
+            let defined = kind_at(x, y) != Some(18) && !wavy(x) && !wavy(y);
+            st.bonds.push((x, y, defined))
+        }
+    }
+    st
+}
+
+/// Removes defined elements that are not stereogenic: inverting one gives
+/// the same structure as a symmetry of the drawing (two equivalent
+/// ligands, or a meso partner swap).
+fn prune_stereo(d: &Doc, m: &Mol, nums: &[Vec<u32>], st: &mut StereoSet) {
+    loop {
+        let all: Vec<Parities> = nums.iter().map(|num| parities(d, m, num, st, false)).collect();
+        let base = &all[0];
+        let flip = |p: u8| match p {
+            1 => 2,
+            2 => 1,
+            x => x,
+        };
+        let num0 = &nums[0];
+        let mut drop_c = vec![];
+        for (i, &(k, state)) in st.centres.iter().enumerate() {
+            if state == 0 {
+                continue;
+            }
+            let mut inv = base.clone();
+            for c in inv.1.iter_mut() {
+                if c.0 == num0[k] {
+                    c.1 = flip(c.1)
+                }
+            }
+            if inv == *base || all.contains(&inv) {
+                drop_c.push(i)
+            }
+        }
+        let mut drop_b = vec![];
+        for (i, &(x, y, defined)) in st.bonds.iter().enumerate() {
+            if !defined {
+                continue;
+            }
+            let (hi, lo) = if num0[x] > num0[y] { (num0[x], num0[y]) } else { (num0[y], num0[x]) };
+            let mut inv = base.clone();
+            for b in inv.0.iter_mut() {
+                if b.0 == hi && b.1 == lo {
+                    b.2 = flip(b.2)
+                }
+            }
+            if inv == *base || all.contains(&inv) {
+                drop_b.push(i)
+            }
+        }
+        if drop_c.is_empty() && drop_b.is_empty() {
+            return;
+        }
+        for i in drop_c.into_iter().rev() {
+            st.centres.remove(i);
+        }
+        for i in drop_b.into_iter().rev() {
+            st.bonds.remove(i);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- InChI
 
 struct Part {
     formula: String,
-    heavy: usize,
+    fkey: FormulaKey,
+    nbonds: usize,
+    ct: Vec<u32>,
+    hv: Vec<i32>,
     c: String,
     h: String,
     q: i32,
     b: String,
     t: String,
+    /// `/m` flag: Some(0|1) for a chiral component.
     m: Option<u8>,
+    i: String,
 }
 
-fn part(d: &Doc, mut m: Mol, st: &crate::stereo::Stereo, protons: &mut i32) -> Part {
+fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part {
     *protons += normalize_charges(&mut m);
     let groups = tautomer_groups(&m);
     let canon = canonicalize(&m, &groups);
+    let n = m.n();
     let numbering = |order: &[usize]| {
-        let mut num = vec![0u32; m.n()];
+        let mut num = vec![0u32; n];
         for (k, &a) in order.iter().enumerate() {
             num[a] = k as u32 + 1
         }
         num
     };
-    let num = numbering(&canon.order);
-    // Stereo: the smallest parity string over equivalent numberings, for
-    // the structure and its mirror image.
     let mut all = vec![canon.order.clone()];
     all.extend(canon.equivalent.iter().cloned());
+    let nums: Vec<Vec<u32>> = all.iter().map(|o| numbering(o)).collect();
+    let num = nums[0].clone();
+    let orbit = orbits(n, &all);
+    let mut st = stereo_elements(d, &m, &groups, &orbit, notes);
+    prune_stereo(d, &m, &nums, &mut st);
+    for c in st.centres.iter_mut() {
+        if c.1 == TRIAL {
+            c.1 = 0
+        }
+    }
+    // Undefined elements are shown only next to a defined one of the same layer.
+    if !st.centres.iter().any(|c| c.1 == DEFINED) {
+        st.centres.clear()
+    }
+    if !st.bonds.iter().any(|b| b.2) {
+        st.bonds.clear()
+    }
+    let plain = st.centres.is_empty() && st.bonds.is_empty() && m.iso.iter().all(|&x| x == 0);
+    if !canon.complete && !plain {
+        notes.push("highly symmetric stereo or isotope structures".into())
+    }
+    // Stereo: the smallest parity string over equivalent numberings, for
+    // the structure and its mirror image.
     let pick = |invert: bool| {
-        all.iter()
-            .map(|o| parities(d, &m, &numbering(o), st, invert))
+        nums.iter()
+            .map(|num| parities(d, &m, num, &st, invert))
             .min_by_key(parity_key)
             .unwrap()
     };
     let (actual, mirror) = (pick(false), pick(true));
-    let (shown, flag) = if actual.1.is_empty() || parity_key(&actual) == parity_key(&mirror) {
+    let chiral_centres = actual.1.iter().any(|c| c.1 != UNDEFINED);
+    let (shown, flag) = if !chiral_centres || parity_key(&actual) == parity_key(&mirror) {
         (actual, None)
     } else if parity_key(&actual) < parity_key(&mirror) {
         (actual, Some(0))
     } else {
         (mirror, Some(1))
     };
-    let sign = |p: u8| if p == 1 { '-' } else { '+' };
+    // Isotopes break the remaining ties between equivalent numberings.
+    let shown_key = parity_key(&shown);
+    let iso = nums
+        .iter()
+        .filter(|num| {
+            parity_key(&parities(d, &m, num, &st, false)) == shown_key
+                || parity_key(&parities(d, &m, num, &st, true)) == shown_key
+        })
+        .map(|num| isotope_items(&m, num))
+        .min()
+        .unwrap_or_else(|| isotope_items(&m, &num));
+    let sign = |p: u8| match p {
+        1 => '-',
+        2 => '+',
+        _ => '?',
+    };
+    let mut hv = vec![0; n];
+    for a in 0..n {
+        hv[num[a] as usize - 1] = m.h[a]
+    }
     Part {
         formula: formula(&m),
-        heavy: m.n(),
+        fkey: formula_key(&m),
+        nbonds: m.nb.iter().map(Vec::len).sum::<usize>() / 2,
+        ct: linear_ct(&m, &num),
+        hv,
         c: connections(&m, &num),
         h: hydrogens(&m, &num, &groups),
         q: m.q.iter().sum(),
@@ -1014,99 +1639,132 @@ fn part(d: &Doc, mut m: Mol, st: &crate::stereo::Stereo, protons: &mut i32) -> P
             .collect::<Vec<_>>()
             .join(","),
         m: flag,
+        i: isotope_text(&m, &iso),
     }
+}
+
+/// Per-component layer text: consecutive equal non-empty entries are
+/// written once with a count ("2*1H3").
+fn join_layer(items: &[String]) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut k = 0;
+    while k < items.len() {
+        let mut e = k;
+        while !items[k].is_empty() && e + 1 < items.len() && items[e + 1] == items[k] {
+            e += 1
+        }
+        out.push(if e > k {
+            format!("{}*{}", e - k + 1, items[k])
+        } else {
+            items[k].clone()
+        });
+        k = e + 1
+    }
+    out.join(";")
+}
+
+/// Status text for a drawing whose InChI uses features outside the
+/// validated scope: "InChI: <feature> not validated". For an InChIKey the
+/// text also says the key is not fit for registry or database lookup.
+pub fn unvalidated(d: &Doc, key: bool) -> Option<String> {
+    let (_, notes) = inchi_checked(d).ok()?;
+    if notes.is_empty() {
+        return None;
+    }
+    let mut s = format!("InChI: {} not validated", notes.join(", "));
+    if key {
+        s += "; do not use this InChIKey for registry lookup"
+    }
+    Some(s)
 }
 
 /// Standard InChI of every structure in the drawing.
 pub fn inchi(d: &Doc) -> Res<String> {
+    inchi_checked(d).map(|r| r.0)
+}
+
+/// Standard InChI and the features of the drawing outside the validated
+/// scope (empty when the InChI is covered by the reference corpus tests).
+pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
+    let mut notes = vec![];
+    if d.atoms.iter().any(|a| matches!(a.stereo_group, Some(crate::enhanced::StereoGroup::Or(_) | crate::enhanced::StereoGroup::And(_)))) {
+        notes.push("relative or racemic stereo groups".into())
+    }
     // Components, stereo and coordinates all come from the same expanded
     // drawing: a nickname ("OMe", "Ph") adds atoms, so indices into the
     // drawn structure would be out of step.
     let d = &prepared(d);
-    let comps = components(d)?;
-    let st = d.stereo();
-    let mut protons = 0;
-    let mut parts: Vec<Part> = comps.into_iter().map(|m| part(d, m, &st, &mut protons)).collect();
-    // Larger components first, then by formula and connections.
-    parts.sort_by(|a, b| {
-        b.heavy
-            .cmp(&a.heavy)
-            .then_with(|| a.formula.cmp(&b.formula))
-            .then_with(|| a.c.cmp(&b.c))
-            .then_with(|| a.h.cmp(&b.h))
-    });
-    // Identical components are written once with a count.
-    let mut groups: Vec<(usize, Part)> = vec![];
-    for p in parts {
-        match groups.last_mut() {
-            Some((k, q))
-                if q.formula == p.formula && q.c == p.c && q.h == p.h && q.q == p.q && q.t == p.t && q.b == p.b =>
-            {
-                *k += 1
-            }
-            _ => groups.push((1, p)),
-        }
+    let (comps, free_protons) = components(d, &mut notes)?;
+    let mut protons = free_protons;
+    if free_protons > 0 {
+        notes.push("free H+ ions".into())
     }
-    let mult = |k: usize, s: &str, star: bool| {
-        if k > 1 && !s.is_empty() {
-            format!("{k}{}{s}", if star { "*" } else { "" })
-        } else {
-            s.to_string()
+    let mut parts: Vec<Part> = comps.into_iter().map(|m| part(d, m, &mut protons, &mut notes)).collect();
+    parts.sort_by(|a, b| {
+        cmp_formula(&a.fkey, &b.fkey)
+            .then_with(|| b.nbonds.cmp(&a.nbonds))
+            .then_with(|| b.ct.cmp(&a.ct))
+            .then_with(|| b.hv.cmp(&a.hv))
+            .then_with(|| a.h.cmp(&b.h))
+            .then_with(|| a.q.cmp(&b.q))
+            .then_with(|| a.t.cmp(&b.t))
+    });
+    let layer = |f: &dyn Fn(&Part) -> String| join_layer(&parts.iter().map(f).collect::<Vec<_>>());
+    let mut formulas: Vec<String> = vec![];
+    let mut k = 0;
+    while k < parts.len() {
+        let mut e = k;
+        while e + 1 < parts.len() && parts[e + 1].formula == parts[k].formula {
+            e += 1
         }
-    };
-    let join = |f: &dyn Fn(&Part) -> String, star: bool| -> String {
-        groups
-            .iter()
-            .map(|(k, p)| mult(*k, &f(p), star))
-            .collect::<Vec<_>>()
-            .join(";")
-    };
-    let formula = groups
-        .iter()
-        .map(|(k, p)| mult(*k, &p.formula, false))
-        .collect::<Vec<_>>()
-        .join(".");
-    let mut out = format!("InChI=1S/{formula}");
-    let c = join(&|p| p.c.clone(), true);
-    if c.chars().any(|ch| ch != ';') {
+        formulas.push(if e > k {
+            format!("{}{}", e - k + 1, parts[k].formula)
+        } else {
+            parts[k].formula.clone()
+        });
+        k = e + 1
+    }
+    let mut out = format!("InChI=1S/{}", formulas.join("."));
+    let present = |s: &str| s.chars().any(|ch| ch != ';');
+    let c = layer(&|p| p.c.clone());
+    if present(&c) {
         out += &format!("/c{c}")
     }
-    let h = join(&|p| p.h.clone(), true);
-    if h.chars().any(|ch| ch != ';') {
+    let h = layer(&|p| p.h.clone());
+    if present(&h) {
         out += &format!("/h{h}")
     }
-    let q = join(
-        &|p| match p.q {
-            0 => String::new(),
-            x if x > 0 => format!("+{x}"),
-            x => x.to_string(),
-        },
-        false,
-    );
-    if q.chars().any(|ch| ch != ';') {
+    let q = layer(&|p| match p.q {
+        0 => String::new(),
+        x if x > 0 => format!("+{x}"),
+        x => x.to_string(),
+    });
+    if present(&q) {
         out += &format!("/q{q}")
     }
     if protons != 0 {
         out += &format!("/p{}{}", if protons > 0 { "+" } else { "" }, protons)
     }
-    let b = join(&|p| p.b.clone(), true);
-    if b.chars().any(|ch| ch != ';') {
+    let b = layer(&|p| p.b.clone());
+    if present(&b) {
         out += &format!("/b{b}")
     }
-    let t = join(&|p| p.t.clone(), true);
-    if t.chars().any(|ch| ch != ';') {
+    let t = layer(&|p| p.t.clone());
+    if present(&t) {
         out += &format!("/t{t}");
-        let flags: Vec<String> = groups
-            .iter()
-            .filter(|(_, p)| !p.t.is_empty())
-            .map(|(_, p)| p.m.map_or(String::new(), |x| x.to_string()))
-            .collect();
         // /m and /s1 only for chiral structures (not meso forms).
-        if flags.iter().any(|f| !f.is_empty()) {
-            out += &format!("/m{}/s1", flags.join("."))
+        if parts.iter().any(|p| p.m.is_some()) {
+            let flags: String = parts.iter().map(|p| p.m.map_or('.', |x| char::from(b'0' + x))).collect();
+            out += &format!("/m{flags}/s1")
         }
     }
-    Ok(out)
+    let i = layer(&|p| p.i.clone());
+    if present(&i) {
+        out += &format!("/i{i}")
+    }
+    notes.sort();
+    notes.dedup();
+    Ok((out, notes))
 }
 
 // ---------------------------------------------------------------- InChI to structure
@@ -1281,13 +1939,7 @@ fn valences(e: &str, q: i32) -> &'static [i32] {
 /// Bond orders for a parsed connection table with known H counts.
 fn bond_orders(p: &Parsed) -> Option<Vec<u8>> {
     let n = p.el.len();
-    let mut m = Mol {
-        el: p.el.clone(),
-        q: p.q.clone(),
-        h: p.h.clone(),
-        nb: vec![vec![]; n],
-        src: (0..n).collect(),
-    };
+    let mut m = Mol::bare(p.el.clone(), p.q.clone(), p.h.clone(), vec![vec![]; n], (0..n).collect());
     for &(a, b) in &p.bonds {
         m.nb[a].push((b, 1));
         m.nb[b].push((a, 1));

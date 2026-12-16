@@ -255,6 +255,17 @@ pub enum Cmd {
     // Queries (R4-5)
     ExpandGeneric,
     ExpandGenericSdf,
+    // 2.5D (R5-4, `crate::perspective`)
+    Flatten,
+    StructurePerspective,
+    CleanUp3D,
+    // Shell leftovers and ChemDraw migration (R5-5, `crate::migrate`).
+    ToolbarCurves,
+    DocumentProperties,
+    ImportStyleSheet,
+    ImportTemplates,
+    GettingStarted,
+    Welcome,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -527,6 +538,15 @@ pub const TABLE: &[Row] = {
         (AnalyzeStoichiometry, M::Structure, "Analyze Stoichiometry", None),
         (ExpandGeneric, M::Structure, "Expand Generic Structure", None),
         (ExpandGenericSdf, M::Structure, "Expand Generic Structure to SDF…", None),
+        (Flatten, M::Object, "Flatten", None),
+        (StructurePerspective, M::Structure, "Structure Perspective", k(N, N, C, K::D)),
+        (CleanUp3D, M::Structure, "3D Clean Up", k(C, C, N, K::D)),
+        (ToolbarCurves, M::View, "Curves", None),
+        (DocumentProperties, M::File, "Document Properties…", None),
+        (ImportStyleSheet, M::File, "Import ChemDraw Style Sheet…", None),
+        (ImportTemplates, M::File, "Import ChemDraw Templates…", None),
+        (GettingStarted, M::Help, "Getting Started", None),
+        (Welcome, M::Help, "Welcome Panel", None),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -699,6 +719,7 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Symbol(_) => "Chemical Symbol",
         Tool::Tlc => "TLC Plate",
         Tool::Gel => "Gel Plate",
+        Tool::Perspective => "3D Rotate",
         Tool::Pen(_) => "Curve",
         Tool::AtomMap => "Reaction Map",
         Tool::Table => "Table",
@@ -842,6 +863,7 @@ impl Editor {
             }
         }
         if keep_stereo {
+            crate::perspective::turn_over(&mut d, &ids.atom_set(&self.doc));
             for b in &mut d.bonds {
                 if ids.atoms.contains(&b.0) && ids.atoms.contains(&b.1) {
                     b.2 = match b.2 {
@@ -865,6 +887,7 @@ impl Editor {
         let (lo, hi) = ids.crop(&d).bounds();
         let c = (lo + hi) * 0.5;
         ids.map(&mut d, |p| c + (p - c) * f);
+        crate::perspective::scale_z(&mut d, &ids.atom_set(&self.doc), f);
         for &i in &ids.arrows {
             d.arrows[i].3 *= f
         }
@@ -944,18 +967,11 @@ impl Editor {
             self.selection.crop(&self.doc)
         }
     }
-    /// Adds a structure from outside the document to the right of the drawing.
+    /// Adds a drawing from outside the document beside the drawing: every
+    /// object moves together and stays inside the coordinate limit (R5-6).
     pub fn insert_doc(&mut self, mut d: Doc) {
-        if self.has_drawing() && !d.atoms.is_empty() {
-            let delta = self.doc.bounds().1.x - d.bounds().0.x + 60.;
-            for atom in &mut d.atoms {
-                atom.p.x += delta
-            }
-            for arrow in &mut d.arrows {
-                arrow.0.x += delta;
-                arrow.1.x += delta;
-            }
-        }
+        let delta = crate::insert::placement(&self.doc, &d, crate::editor::PASTE_SHIFT);
+        crate::insert::translate(&mut d, delta);
         // Colours join this document's palette (R4-8).
         let palette = crate::colormerge::merge(&self.doc, &mut d);
         let saved = std::mem::replace(&mut self.clip, d);
@@ -993,6 +1009,11 @@ impl Editor {
                 } else {
                     format!("Copied {}", label(cmd))
                 };
+                if matches!(cmd, Cmd::CopyInchi | Cmd::CopyInchiKey) {
+                    if let Some(note) = crate::inchi::unvalidated(&d, cmd == Cmd::CopyInchiKey) {
+                        self.status += &format!(" · {note}")
+                    }
+                }
                 if matches!(cmd, Cmd::CopyMolV3000 | Cmd::CopyMolfile) {
                     if let Some(note) = crate::exchange::mol_losses(&d) {
                         self.status += &format!(" · {note}")
@@ -1084,6 +1105,8 @@ impl Editor {
             Group | IntegralGroup => objects() >= 2,
             Ungroup => self.selection_grouped(),
             Rotate180H | Rotate180V | FlipH | FlipV | Rotate | Scale => s.len() > 0,
+            Flatten => crate::perspective::has_depth(&self.doc),
+            CleanUp3D => !self.doc.bonds.is_empty(),
             AlignLeft | AlignHCenter | AlignRight | AlignTop | AlignVCenter | AlignBottom => {
                 s.len() > 1 && objects() >= 2
             }
@@ -1137,6 +1160,7 @@ impl Editor {
             FixedLengths => self.bond_tools.fixed_lengths,
             FixedAngles => self.bond_tools.fixed_angles,
             ShowStereo => self.stereo.show,
+            StructurePerspective => self.doc.depth_cue,
             ShowReactionInterpretation => self.rxn_view.show,
             ShowWarnings => p.show_warnings,
             ColorBlack | ColorRed | ColorBlue | ColorGreen | ColorOrange | ColorPurple
@@ -1157,9 +1181,10 @@ impl Editor {
             HighlightBar => self.color_ui.highlight_bar,
             RingFillBar => self.color_ui.ring_bar,
             Shortcuts => self.help,
-            ToolbarGeneral | ToolbarStyle | ToolbarObject | ToolbarStructure => {
+            ToolbarGeneral | ToolbarStyle | ToolbarObject | ToolbarStructure | ToolbarCurves => {
                 crate::toolbars::Toolbar::of(cmd).is_some_and(|t| t.shown(&p))
             }
+            Welcome => self.r55.welcome,
             CharacterMap => self.text_tools.charmap.open,
             InterpretChemically => {
                 self.selection.notes.iter().all(|&i| self.doc.notes[i].2.interpret)
@@ -1308,7 +1333,11 @@ impl Editor {
             CleanUpStructure => {
                 let mut d = self.doc.clone();
                 match d.cleanup(&self.selection.atoms) {
-                    Ok(()) => self.change(d),
+                    Ok(()) => {
+                        // Clean Up Structure lays out in 2D: depth goes (R5-4).
+                        crate::perspective::flatten(&mut d, &self.selection.atoms);
+                        self.change(d)
+                    }
                     Err(e) => self.error = Some(e),
                 }
                 repeatable = true
@@ -1352,6 +1381,12 @@ impl Editor {
             AnalyzeStoichiometry => self.analyze_stoichiometry(),
             ExpandGeneric => self.expand_generic(),
             ExpandGenericSdf => self.expand_generic_sdf(),
+            Flatten => self.flatten_selection(),
+            StructurePerspective => self.toggle_perspective(),
+            CleanUp3D => {
+                self.clean_up_3d();
+                repeatable = true
+            }
             StructureToName => {
                 let d = self.export_doc();
                 self.structure_to_name(&d)
@@ -1462,11 +1497,17 @@ impl Editor {
             }
             ContractLabel => self.labels.contract = Some(String::new()),
             DefineNickname => self.labels.define = Some((String::new(), None)),
-            ToolbarGeneral | ToolbarStyle | ToolbarObject | ToolbarStructure => {
+            ToolbarGeneral | ToolbarStyle | ToolbarObject | ToolbarStructure | ToolbarCurves => {
                 if let Some(t) = crate::toolbars::Toolbar::of(cmd) {
                     crate::prefs::set(|p| t.toggle(p))
                 }
             }
+            // R5-5 (`crate::migrate`, `crate::docprops`, `crate::welcome`).
+            DocumentProperties => self.open_doc_properties(None),
+            ImportStyleSheet => self.import_style_sheet_dialog(),
+            ImportTemplates => self.import_templates_dialog(),
+            GettingStarted => self.getting_started(ctx),
+            Welcome => self.r55.welcome = !self.r55.welcome,
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {
                     percent: (self.zoom * 100.).round(),
@@ -1756,7 +1797,7 @@ impl Editor {
         painter.line_segment([pos2(pos.x, r.top()), pos2(pos.x, r.bottom())], stroke);
     }
     pub fn dialog_open(&self) -> bool {
-        self.cmds.dialog.is_some() || self.text_tools.dialog_open()
+        self.cmds.dialog.is_some() || self.text_tools.dialog_open() || self.r55.modal()
     }
     pub fn dialogs_ui(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.cmds.dialog.clone() else {
@@ -1916,6 +1957,9 @@ mod tests {
         (Cmd::BringToFront, "F2"),
         (Cmd::SendToBack, "F3"),
         (Cmd::Rotate180H, "Ctrl+Shift+H"),
+        // 2.5D (R5-4).
+        (Cmd::StructurePerspective, "Alt+D"),
+        (Cmd::CleanUp3D, "Ctrl+Shift+D"),
         (Cmd::Rotate180V, "Ctrl+Shift+V"),
         (Cmd::Rotate, "Ctrl+R"),
         (Cmd::Scale, "Ctrl+K"),

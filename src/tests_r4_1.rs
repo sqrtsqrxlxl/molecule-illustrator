@@ -124,8 +124,11 @@ fn unsupported_structures_report_a_reason() {
         d.link(fe, c, 1)
     }
     assert_eq!(iupac::name_or_reason(&d), Err("not supported: coordination compound".into()));
+    // Salts are named since R5-2; a free metal atom still has a reason.
     let salt = Doc::from_smiles("CC(=O)[O-].[Na+]").unwrap();
-    assert!(iupac::name_or_reason(&salt).unwrap_err().starts_with("not supported: "));
+    assert_eq!(iupac::name_or_reason(&salt).as_deref(), Ok("sodium ethanoate"));
+    let odd = Doc::from_smiles("CC(=O)O.[Na]").unwrap();
+    assert!(iupac::name_or_reason(&odd).unwrap_err().starts_with("not supported: "));
     let two = Doc::from_smiles("C.C").unwrap();
     assert_eq!(iupac::name_or_reason(&two), Err("not supported: more than one fragment".into()));
 }

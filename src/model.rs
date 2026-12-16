@@ -69,6 +69,10 @@ pub struct Atom {
     /// Show Query Indicator: `None` shows it, `Some(false)` hides it (R4-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_shown: Option<bool>,
+    /// Depth (R5-4, `crate::perspective`): same units as `p`, positive away
+    /// from the viewer; 0 for a flat drawing.
+    #[serde(default, skip_serializing_if = "crate::perspective::flat")]
+    pub z: f32,
 }
 pub fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -199,6 +203,12 @@ pub struct Doc {
     /// Attach Data fields, MDL data S-groups (R4-6, `crate::annotate`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_attachments: Vec<crate::annotate::DataAttachment>,
+    /// Structure Perspective depth shading (R5-4, Alt+D).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub depth_cue: bool,
+    /// File ▸ Document Properties: typed name/value pairs (R5-5, `crate::docprops`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<crate::docprops::DocProperty>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -233,6 +243,7 @@ impl Doc {
             obj_style: None,
             link: None,
             query_shown: None,
+            z: 0.,
         });
         self.atoms.len() - 1
     }

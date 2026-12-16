@@ -90,6 +90,7 @@ pub struct Prefs {
     pub warnings: BTreeMap<String, bool>,
     /// Minutes between autosaves of unsaved drawings; 0 turns recovery off.
     pub autosave_minutes: u32,
+    /// Undo levels; 0 (the default) keeps every step (R5-1).
     pub undo_depth: usize,
     /// Object > Fixed Lengths (Ctrl+L). Fixed Angles is the `snap` setting.
     pub fixed_lengths: bool,
@@ -107,8 +108,8 @@ pub struct Prefs {
     /// File > Recent Files, most recent first (WP-D, `shell.rs`).
     #[serde(default)]
     pub recent: Vec<PathBuf>,
-    /// View > Toolbars (WP-D, `toolbars.rs`).
-    #[serde(default)]
+    /// View > Toolbars (WP-D, `toolbars.rs`). The General toolbar starts
+    /// shown (R5-1); a prefs file that has the key keeps its value.
     pub toolbar_general: bool,
     #[serde(default)]
     pub toolbar_style: bool,
@@ -129,6 +130,10 @@ pub struct Prefs {
     pub iupac_numbering: bool,
     /// Building/Display: stereo descriptors in names keep their parentheses.
     pub stereo_parens: bool,
+    /// Building/Display: Structure to Name names a drawn zwitterion as its
+    /// neutral form ("2-aminoethanoic acid", not "2-azaniumylethanoate").
+    #[serde(default)]
+    pub zwitterion_neutral: bool,
     /// Building/Display: hide the rank numbers of alternative-group
     /// attachment points.
     pub hide_alt_rank: bool,
@@ -162,6 +167,25 @@ pub struct Prefs {
     /// ChemNMR: spectrometer frequency in MHz and solvent.
     pub nmr_mhz: u32,
     pub nmr_solvent: String,
+    // ------------------------------------------------ R5-5
+    /// View ▸ Toolbars ▸ Curves.
+    #[serde(default)]
+    pub toolbar_curves: bool,
+    /// General ▸ Theme: interface scale.
+    #[serde(default)]
+    pub theme: crate::welcome::Theme,
+    /// The welcome panel was shown on first launch.
+    #[serde(default)]
+    pub welcome_seen: bool,
+    /// Show the welcome panel at every startup.
+    #[serde(default)]
+    pub welcome_at_startup: bool,
+    /// View ▸ Templates: template sets shown as strips beside the canvas.
+    #[serde(default)]
+    pub template_strips: Vec<String>,
+    /// Directories: a ChemDraw Items folder listed under File ▸ ChemDraw Items.
+    #[serde(default)]
+    pub chemdraw_items_dir: Option<PathBuf>,
 }
 /// Save formats offered by Open/Save ▸ default save format.
 pub const SAVE_FORMATS: [(&str, &str); 2] = [("bond", "Bondpaper (.bond)"), ("cdxml", "CDXML (.cdxml)")];
@@ -195,7 +219,7 @@ impl Default for Prefs {
             normalize_aromatic: false,
             warnings: BTreeMap::new(),
             autosave_minutes: 5,
-            undo_depth: 100,
+            undo_depth: 0,
             fixed_lengths: true,
             crosshair: false,
             info_window: false,
@@ -205,7 +229,7 @@ impl Default for Prefs {
             check_on_copy: false,
             palette: BTreeMap::new(),
             recent: vec![],
-            toolbar_general: false,
+            toolbar_general: true,
             toolbar_style: false,
             toolbar_object: false,
             toolbar_structure: false,
@@ -214,6 +238,7 @@ impl Default for Prefs {
             show_chiral: false,
             iupac_numbering: true,
             stereo_parens: true,
+            zwitterion_neutral: false,
             hide_alt_rank: false,
             show_atom_map: true,
             auto_reaction_map: true,
@@ -229,6 +254,12 @@ impl Default for Prefs {
             documents_dir: None,
             nmr_mhz: 300,
             nmr_solvent: "CDCl3".into(),
+            toolbar_curves: false,
+            theme: Default::default(),
+            welcome_seen: false,
+            welcome_at_startup: false,
+            template_strips: vec![],
+            chemdraw_items_dir: None,
         }
     }
 }
@@ -326,8 +357,12 @@ pub fn set(f: impl FnOnce(&mut Prefs)) {
         }
     }
 }
+/// Undo steps kept: 0 in the preferences means no limit (R5-1).
 pub fn undo_depth() -> usize {
-    get().undo_depth.clamp(1, 10_000)
+    match lookup(|p| p.undo_depth) {
+        0 => usize::MAX,
+        n => n.min(10_000),
+    }
 }
 /// Hover tolerance in screen pixels (read by `bonds::pick_atom`/`pick_bond`),
 /// without cloning the preferences.
@@ -650,11 +685,12 @@ pub fn open_filters() -> Vec<(String, Vec<&'static str>)> {
     out.push(("Chemical drawing".into(), OPENABLE.to_vec()));
     out
 }
-/// Format Save writes: a project keeps .bond; a new document uses Open/Save
+/// Format Save writes: a project keeps .bond, an opened .cdxml, .cdx, .mol,
+/// .rxn or .cml file keeps its format (R5-1); a new document uses Open/Save
 /// ▸ "Save new documents as".
 pub fn save_ext(e: &Editor) -> &'static str {
-    if e.path.is_some() {
-        return "bond";
+    if let Some(ext) = crate::savefmt::in_place_ext(e) {
+        return ext;
     }
     match lookup(|p| p.save_format.clone()).as_str() {
         "cdxml" => "cdxml",
@@ -689,7 +725,10 @@ impl Editor {
         self.save_now(save_as);
     }
     fn save_now(&mut self, save_as: bool) -> bool {
-        let ext = save_ext(self);
+        self.save_native(save_as, None)
+    }
+    /// Saves the document itself as `ext` (not an export copy).
+    pub fn write_native(&mut self, ext: &str, save_as: bool) -> bool {
         NATIVE.with(|c| c.set(true));
         let ok = self.save(ext, save_as);
         NATIVE.with(|c| c.set(false));
@@ -819,8 +858,17 @@ impl Editor {
                                 });
                             ui.end_row();
                             ui.label("Undo levels");
-                            ui.add(DragValue::new(&mut p.undo_depth).range(1..=10_000));
+                            ui.horizontal(|ui| {
+                                let mut unlimited = p.undo_depth == 0;
+                                if ui.checkbox(&mut unlimited, "Unlimited").changed() {
+                                    p.undo_depth = if unlimited { 0 } else { 100 };
+                                }
+                                if !unlimited {
+                                    ui.add(DragValue::new(&mut p.undo_depth).range(1..=10_000));
+                                }
+                            });
                             ui.end_row();
+                            crate::welcome::theme_row(ui, &mut p.theme);
                         });
                         ui.checkbox(
                             &mut p.alt_enter_newline,
@@ -838,6 +886,8 @@ impl Editor {
                         ui.strong("Names");
                         ui.checkbox(&mut p.iupac_numbering, "IUPAC locant placement (butan-2-ol, not 2-butanol)");
                         ui.checkbox(&mut p.stereo_parens, "Parentheses around stereo descriptors");
+                        ui.checkbox(&mut p.zwitterion_neutral, "Name zwitterions as the neutral compound")
+                            .on_hover_text("On: 2-aminoethanoic acid. Off: 2-azaniumylethanoate, as drawn");
                         ui.separator();
                         ui.strong("Display");
                         ui.checkbox(&mut p.hide_alt_rank, "Hide attachment-point ranks of alternative groups");
@@ -906,6 +956,7 @@ impl Editor {
                         ui.set_max_width(420.);
                         let app = app_dir().ok();
                         folder_row(ui, "Items (templates, nicknames, style sheets)", &mut p.items_dir, app.clone());
+                        folder_row(ui, "ChemDraw Items folder (listed under File ▸ ChemDraw Items)", &mut p.chemdraw_items_dir, None);
                         folder_row(
                             ui,
                             "Recovery files",
@@ -971,7 +1022,9 @@ mod tests {
         let d = scratch("roundtrip");
         let path = d.join("prefs.json");
         let mut p = Prefs::default();
-        assert_eq!(p.undo_depth, 100);
+        // Undo is limited only by memory, as in the reference program (R5-1).
+        assert_eq!(p.undo_depth, 0);
+        assert!(p.toolbar_general);
         assert!(p.fixed_lengths && p.warning("valence"));
         p.warnings.insert("valence".into(), false);
         p.autosave_minutes = 3;

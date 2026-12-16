@@ -71,6 +71,10 @@ pub struct Band {
     /// Print the band's size beside it.
     pub show_size: bool,
     pub image: Option<SpotImage>,
+    /// Shift of the size label from its place beside the band (Alt+drag
+    /// of the label with the gel tool, R5-6).
+    #[serde(default)]
+    pub label_offset: V,
 }
 impl Default for Band {
     fn default() -> Self {
@@ -82,6 +86,7 @@ impl Default for Band {
             color: None,
             show_size: false,
             image: None,
+            label_offset: V::ZERO,
         }
     }
 }
@@ -90,6 +95,10 @@ impl Default for Band {
 pub struct GelLane {
     pub label: String,
     pub bands: Vec<Band>,
+    /// Horizontal shift from the evenly spaced position (Alt+drag over the
+    /// lane with the gel tool, R5-6).
+    #[serde(default)]
+    pub offset: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -173,7 +182,7 @@ impl Gel {
             lanes: (0..n)
                 .map(|i| GelLane {
                     label: if n == 1 { "1".into() } else { lane_name(i) },
-                    bands: vec![],
+                    ..GelLane::default()
                 })
                 .collect(),
             units: Units::Mass,
@@ -301,12 +310,64 @@ impl Gel {
         self.size.x / self.lanes.len().max(1) as f32
     }
     pub fn lane_x(&self, i: usize) -> f32 {
-        self.p.x + self.pitch() * (i as f32 + 0.5)
+        let shift = self.lanes.get(i).map_or(0., |l| l.offset);
+        self.p.x + self.pitch() * (i as f32 + 0.5) + shift
     }
+    /// Lane whose centre line is nearest to `x`.
     pub fn lane_at(&self, x: f32) -> usize {
-        let n = self.lanes.len().max(1);
-        let t = ((x - self.p.x) / self.size.x.max(1e-3) * n as f32).floor();
-        (t.max(0.) as usize).min(n - 1)
+        crate::chrom_lanes::nearest((0..self.lanes.len()).map(|i| self.lane_x(i)), x)
+    }
+    /// Alt+drag over a lane: moves lane `i` sideways by `dx`, keeping it on
+    /// the gel. Bands, well and label move with it.
+    pub fn adjust_lane(&mut self, i: usize, dx: f32) {
+        if i < self.lanes.len() {
+            let even = self.lane_x(i) - self.lanes[i].offset;
+            let (lo, hi) = (self.p.x, self.p.x + self.size.x);
+            self.lanes[i].offset = crate::chrom_lanes::shifted(self.lanes[i].offset, dx, even, lo, hi)
+        }
+    }
+    /// Ctrl+drag of a lane label: inserts a copy of lane `from` and drops it
+    /// at the lane under `x`. Returns the copy's index.
+    pub fn duplicate_lane_to(&mut self, from: usize, x: f32) -> Option<usize> {
+        if from >= self.lanes.len() || self.lanes.len() >= 64 {
+            return None;
+        }
+        self.duplicate_lane(from);
+        let to = self.lane_at(x);
+        self.move_lane(from + 1, to);
+        Some(to)
+    }
+    /// Centre of the size label of band `b` in lane `l`.
+    pub fn size_label_pos(&self, l: usize, b: usize) -> V {
+        let band = &self.lanes[l].bands[b];
+        let at = self.band_pos(l, b);
+        vec2(at.x + self.half(band).x + 13., at.y) + band.label_offset
+    }
+    /// Band whose size label (marker label) lies under the point.
+    pub fn size_label_at(&self, q: V) -> Option<(usize, usize)> {
+        for (l, lane) in self.lanes.iter().enumerate().rev() {
+            for (b, band) in lane.bands.iter().enumerate().rev() {
+                if !band.show_size {
+                    continue;
+                }
+                let chars = fmt_value(self.value_of(band.t)).chars().count() as f32;
+                let d = (q - self.size_label_pos(l, b)).abs();
+                if d.x <= chars * 2.6 + 3. && d.y <= 6. {
+                    return Some((l, b));
+                }
+            }
+        }
+        None
+    }
+    /// Alt+drag of a marker label: moves the label only, at most 500 units
+    /// from its place beside the band.
+    pub fn move_size_label(&mut self, l: usize, b: usize, delta: V) {
+        if let Some(band) = self.lanes.get_mut(l).and_then(|x| x.bands.get_mut(b)) {
+            let v = band.label_offset + delta;
+            if v.is_finite() {
+                band.label_offset = v.clamp(V::splat(-500.), V::splat(500.))
+            }
+        }
     }
     pub fn band_pos(&self, l: usize, b: usize) -> V {
         vec2(self.lane_x(l), self.y_for(self.lanes[l].bands[b].t))
@@ -350,7 +411,18 @@ impl Gel {
         let left = if self.show_scale { 40. } else { 0. };
         let top = if self.lane_labels { 18. } else { 0. };
         let right = if self.lanes.iter().flat_map(|l| &l.bands).any(|b| b.show_size) { 30. } else { 0. };
-        [self.p - vec2(left, top), self.p + self.size + vec2(right, 0.)]
+        let (mut lo, mut hi) = (self.p - vec2(left, top), self.p + self.size + vec2(right, 0.));
+        // Marker labels moved away from their bands (R5-6).
+        for (l, lane) in self.lanes.iter().enumerate() {
+            for (b, band) in lane.bands.iter().enumerate() {
+                if band.show_size && band.label_offset != V::ZERO {
+                    let c = self.size_label_pos(l, b);
+                    lo = lo.min(c - vec2(20., 6.));
+                    hi = hi.max(c + vec2(20., 6.));
+                }
+            }
+        }
+        [lo, hi]
     }
     pub fn translate(&mut self, delta: V) {
         self.p += delta
@@ -363,7 +435,7 @@ impl Gel {
         let i = self.lanes.len();
         self.lanes.push(GelLane {
             label: lane_name(i),
-            bands: vec![],
+            ..GelLane::default()
         });
         self.size.x = (self.size.x + pitch).min(5000.)
     }
@@ -387,7 +459,8 @@ impl Gel {
     /// Moves lane `from` to position `to` (drag of a lane label).
     pub fn move_lane(&mut self, from: usize, to: usize) {
         if from < self.lanes.len() && to < self.lanes.len() && from != to {
-            let lane = self.lanes.remove(from);
+            let mut lane = self.lanes.remove(from);
+            lane.offset = 0.;
             self.lanes.insert(to, lane)
         }
     }
@@ -422,9 +495,13 @@ impl Gel {
             && (1..=64).contains(&self.lanes.len())
             && self.lanes.iter().all(|l| {
                 l.label.chars().count() <= 64
+                    && l.offset.is_finite()
+                    && l.offset.abs() <= 5000.
                     && l.bands.len() <= 64
                     && l.bands.iter().all(|b| {
-                        (0. ..=1.).contains(&b.t)
+                        b.label_offset.is_finite()
+                            && b.label_offset.abs().max_elem() <= 500.
+                            && (0. ..=1.).contains(&b.t)
                             && (0.1..=1.).contains(&b.width)
                             && (1. ..=30.).contains(&b.height)
                             && b.image.as_ref().is_none_or(SpotImage::valid)
@@ -478,6 +555,7 @@ impl Gel {
         let top = self.run_top();
         for (l, lane) in self.lanes.iter().enumerate() {
             let x = self.lane_x(l);
+            let x_label = |b: usize| self.size_label_pos(l, b);
             // The well the sample was loaded into.
             let mut well = pen(gray, 0.8);
             well.filled = true;
@@ -485,7 +563,7 @@ impl Gel {
             well.opacity = 100;
             let (w0, w1) = (vec2(x - pitch * 0.3, top - 6.), vec2(x + pitch * 0.3, top - 1.));
             out.push(Mark::Path(vec![w0, vec2(w1.x, w0.y), w1, vec2(w0.x, w1.y), w0], well));
-            for band in &lane.bands {
+            for (b, band) in lane.bands.iter().enumerate() {
                 let at = vec2(x, self.y_for(band.t));
                 let h = self.half(band);
                 let rgb = band.color.unwrap_or(self.band_color);
@@ -495,7 +573,7 @@ impl Gel {
                 }
                 if band.show_size {
                     out.push(Mark::Text(
-                        vec2(x + h.x + 13., at.y),
+                        x_label(b),
                         fmt_value(self.value_of(band.t)),
                         8.,
                         ink,
@@ -527,8 +605,12 @@ impl Gel {
         s.size = self.size * k;
         s.well = self.well * k;
         s.bottom = self.bottom * k;
+        for lane in &mut s.lanes {
+            lane.offset *= k
+        }
         for b in s.lanes.iter_mut().flat_map(|l| &mut l.bands) {
-            b.height = (b.height * k).clamp(1., 30.)
+            b.height = (b.height * k).clamp(1., 30.);
+            b.label_offset = (b.label_offset * k).clamp(V::splat(-500.), V::splat(500.))
         }
         if s.valid() {
             *self = s
@@ -569,11 +651,12 @@ impl Gel {
         );
         *id += 1;
         for lane in &self.lanes {
-            s += &format!(r#"<geplane id="{id}" BondpaperLabel="{}">"#, crate::files::escape(&lane.label));
+            let shift = if lane.offset == 0. { String::new() } else { format!(r#" BondpaperOffset="{}""#, num(lane.offset * k)) };
+            s += &format!(r#"<geplane id="{id}" BondpaperLabel="{}"{shift}>"#, crate::files::escape(&lane.label));
             *id += 1;
             for band in &lane.bands {
                 s += &format!(
-                    r#"<gepband id="{id}" Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}/>"#,
+                    r#"<gepband id="{id}" Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}{}/>"#,
                     band.t,
                     self.mass(band.t),
                     num(band.width),
@@ -584,7 +667,16 @@ impl Gel {
                     band.image
                         .as_ref()
                         .map(|i| format!(r#" BondpaperImage="{}""#, i.attr()))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    if band.label_offset == V::ZERO {
+                        String::new()
+                    } else {
+                        format!(
+                            r#" BondpaperLabelOffset="{} {}""#,
+                            num(band.label_offset.x * k),
+                            num(band.label_offset.y * k)
+                        )
+                    }
                 );
                 *id += 1
             }
@@ -641,6 +733,7 @@ impl Gel {
                     .attribute("BondpaperLabel")
                     .map(|s| s.chars().take(64).collect())
                     .unwrap_or_else(|| (i + 1).to_string()),
+                offset: crate::tlc::lane_offset_from(l, scale),
                 bands: l
                     .children()
                     .filter(|b| b.has_tag_name("gepband"))
@@ -659,6 +752,14 @@ impl Gel {
                         color: read_color(b, colors),
                         show_size: b.attribute("ShowSize") == Some("yes"),
                         image: b.attribute("BondpaperImage").and_then(SpotImage::from_attr),
+                        label_offset: b
+                            .attribute("BondpaperLabelOffset")
+                            .and_then(|v| {
+                                let v: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                                (v.len() == 2).then(|| vec2(v[0], v[1]) * scale)
+                            })
+                            .filter(|v| v.is_finite() && v.abs().max_elem() <= 500.)
+                            .unwrap_or(V::ZERO),
                     })
                     .collect(),
             })
@@ -693,7 +794,8 @@ pub fn rescale_all(gels: &mut [Gel], c: V, k: f32) {
 /// Band and lane-label edits shared by the Select and Gel tools.
 /// Plain drag moves a band along its lane; Ctrl+drag copies it into the lane
 /// under the release point; Shift+drag resizes it (width from the horizontal
-/// motion, height from the vertical); dragging a lane label reorders lanes.
+/// motion, height from the vertical); dragging a lane label reorders lanes,
+/// Ctrl+dragging it duplicates the lane.
 /// Returns the gel that changed.
 pub fn edit_item(d: &mut Doc, m: Modifiers, p: V, q: V) -> Option<usize> {
     let delta = q - p;
@@ -728,10 +830,40 @@ pub fn edit_item(d: &mut Doc, m: Modifiers, p: V, q: V) -> Option<usize> {
         .enumerate()
         .rev()
         .find_map(|(k, g)| g.lane_label_at(p).map(|l| (k, l)))?;
-    let to = d.gels[g].lane_at(q.x);
     if delta.length() >= 5. {
-        d.gels[g].move_lane(from, to)
+        let gel = &mut d.gels[g];
+        if m.ctrl || m.command {
+            // Ctrl+drag of a lane label duplicates the lane (R5-6).
+            gel.duplicate_lane_to(from, q.x);
+        } else {
+            let to = gel.lane_at(q.x);
+            gel.move_lane(from, to)
+        }
     }
+    Some(g)
+}
+/// Gel tool Alt+drag (R5-6): on a marker (size) label it moves the label
+/// only; elsewhere on a gel it shifts the lane under the press sideways.
+/// None for a click or a press outside every gel.
+pub fn alt_drag(d: &mut Doc, p: V, q: V) -> Option<usize> {
+    let delta = q - p;
+    if delta.length() < 5. {
+        return None;
+    }
+    if let Some((g, l, b)) = d
+        .gels
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(k, g)| g.size_label_at(p).map(|(l, b)| (k, l, b)))
+    {
+        d.gels[g].move_size_label(l, b, delta);
+        return Some(g);
+    }
+    let g = d.gel_at(p)?;
+    let gel = &mut d.gels[g];
+    let lane = gel.lane_at(p.x);
+    gel.adjust_lane(lane, delta.x);
     Some(g)
 }
 /// Select-tool drag on a gel: band and label edits, or moving the gel.
@@ -747,12 +879,18 @@ pub fn select_drag(ed: &Editor, d: &mut Doc, p: V, q: V) -> bool {
     }
     false
 }
-/// Gel tool gesture: Alt+click in a lane adds a band there; drags on a band
+/// Gel tool gesture: Alt+click in a lane adds a band there; Alt+drag moves a
+/// marker label or shifts a lane ([`alt_drag`]); drags on a band
 /// or lane label edit it; other clicks place a 4-lane gel (ladder plus three
 /// lanes) and drags fill the rectangle with one lane per [`LANE_WIDTH`].
 pub fn tool_gesture(ed: &Editor, d: &mut Doc, p: V, q: V, alt: bool) -> Option<usize> {
     let delta = q - p;
     let click = delta.length() < 5.;
+    if alt && !click {
+        if let Some(g) = alt_drag(d, p, q) {
+            return Some(g);
+        }
+    }
     if click && alt {
         if let Some(g) = d.gel_at(p) {
             let gel = &mut d.gels[g];

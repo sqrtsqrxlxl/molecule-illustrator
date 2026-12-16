@@ -124,11 +124,13 @@ impl Doc {
         // Object Settings: each bond in its own style (R4-3).
         items.extend(crate::colors::bond_marks(
             self,
-            crate::objsettings::marks_per_bond(self, &visible),
+            crate::perspective::depth_cue(self, crate::objsettings::marks_per_bond(self, &visible)),
             &visible,
         ));
         items.extend(crate::aromatic::marks(self));
         let graph = std::cell::OnceCell::new();
+        // Structure Perspective depth shading of labels (R5-4).
+        let depth = crate::perspective::depth_range(self);
         // Atom-map numbers unless Always display is off (R4-3).
         if crate::prefs::lookup(|p| p.show_atom_map) {
             items.extend(crate::objsettings::map_marks(self));
@@ -158,6 +160,7 @@ impl Doc {
             } else {
                 style.color()
             };
+            let c = crate::perspective::fade_label(depth, a.z, c);
             let first = items.len();
             items.push(Text(a.p, crate::query::label(a), 18., c));
             if a.isotope != 0 {

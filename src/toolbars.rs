@@ -1,4 +1,5 @@
-//! View ▸ Toolbars (WP-D): General, Style, Object and Structure strips.
+//! View ▸ Toolbars (WP-D): General, Style, Object and Structure strips,
+//! and the Curves strip (R5-5).
 //! Each strip is generated from a list of [`Cmd`]s; a button runs
 //! `Editor::exec` and is disabled exactly when `Editor::enabled` is false.
 //! Right-click a strip to show or hide toolbars.
@@ -11,15 +12,18 @@ pub enum Toolbar {
     Style,
     Object,
     Structure,
+    /// Curve line styles and fills (R5-5).
+    Curves,
 }
 impl Toolbar {
-    pub const ALL: [Self; 4] = [Self::General, Self::Style, Self::Object, Self::Structure];
+    pub const ALL: [Self; 5] = [Self::General, Self::Style, Self::Object, Self::Structure, Self::Curves];
     pub fn cmd(self) -> Cmd {
         match self {
             Self::General => Cmd::ToolbarGeneral,
             Self::Style => Cmd::ToolbarStyle,
             Self::Object => Cmd::ToolbarObject,
             Self::Structure => Cmd::ToolbarStructure,
+            Self::Curves => Cmd::ToolbarCurves,
         }
     }
     pub fn of(cmd: Cmd) -> Option<Self> {
@@ -31,6 +35,7 @@ impl Toolbar {
             Self::Style => p.toolbar_style,
             Self::Object => p.toolbar_object,
             Self::Structure => p.toolbar_structure,
+            Self::Curves => p.toolbar_curves,
         }
     }
     pub fn toggle(self, p: &mut Prefs) {
@@ -39,6 +44,7 @@ impl Toolbar {
             Self::Style => &mut p.toolbar_style,
             Self::Object => &mut p.toolbar_object,
             Self::Structure => &mut p.toolbar_structure,
+            Self::Curves => &mut p.toolbar_curves,
         };
         *f = !*f
     }
@@ -60,7 +66,7 @@ impl Toolbar {
                 (Magnify, "+"),
                 (Reduce, "−"),
                 (ShowDocument, "Fit"),
-                (PeriodicTable, "Table"),
+                (PeriodicTable, crate::atombar::PERIODIC),
                 (ChemicalProperties, "Props"),
             ],
             Self::Style => &[
@@ -106,6 +112,17 @@ impl Toolbar {
                 (CheckStructure, "Check"),
                 (ExpandLabel, "Expand"),
                 (ContractLabel, "Contract"),
+            ],
+            // The Curves menu styles, in the strip order of the reference.
+            Self::Curves => &[
+                (CurvePlain, "Plain"),
+                (CurveClosed, "Closed"),
+                (CurveDashed, "Dashed"),
+                (CurveBold, "Bold"),
+                (CurveDoubled, "Doubled"),
+                (CurveFaded, "Faded"),
+                (CurveShaded, "Shaded"),
+                (CurveFilled, "Filled"),
             ],
         }
     }

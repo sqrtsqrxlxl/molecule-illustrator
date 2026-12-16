@@ -7,6 +7,7 @@
 use crate::{editor::Editor, model::*};
 use eframe::egui::*;
 mod estimates;
+mod pka;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum B {
@@ -816,6 +817,12 @@ pub struct ChemProps {
     pub joback_note: String,
     /// ESOL log S in mol/L (R4-2).
     pub logs: f64,
+    /// Estimated pKa of the most acidic and the most basic site (R5-6).
+    pub pka_acid: Option<pka::Site>,
+    pub pka_base: Option<pka::Site>,
+}
+fn pka_text(s: &Option<pka::Site>) -> String {
+    s.as_ref().map_or("none found (no group in the estimate table)".into(), pka::Site::text)
 }
 fn kelvin(t: Option<f64>, note: &str) -> String {
     match t {
@@ -851,7 +858,8 @@ impl ChemProps {
             ("Boiling point (Joback)", kelvin(self.bp, &self.joback_note)),
             ("Melting point (Joback)", kelvin(self.mp, &self.joback_note)),
             ("LogS (ESOL)", format!("{:.2} (S in mol/L)", self.logs)),
-            ("pKa", "not available".into()),
+            ("pKa, most acidic site", pka_text(&self.pka_acid)),
+            ("pKa, most basic site (conjugate acid)", pka_text(&self.pka_base)),
             ("Henry's law constant", "not available".into()),
             ("Critical temperature, pressure, volume", "not available".into()),
         ];
@@ -956,6 +964,7 @@ pub fn chem_props(doc: &Doc) -> Result<ChemProps, String> {
         p.joback_note = e
     }
     p.logs = estimates::esol(p.logp, p.mw, p.rotatable, &m);
+    (p.pka_acid, p.pka_base) = pka::estimate(&m);
     p.violations = usize::from(p.mw > 500.)
         + usize::from(p.logp > 5.)
         + usize::from(p.hbd > 5)

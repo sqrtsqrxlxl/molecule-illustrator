@@ -344,7 +344,8 @@ fn corner_scale_through_the_canvas_raises_the_prompt() {
 // ------------------------------------------------------------ 6. Shift+Alt+Arrow
 
 #[test]
-fn shift_alt_arrow_with_selection_explains_itself() {
+fn shift_alt_arrow_with_selection_turns_it_in_3d() {
+    // R5-4: was a "not available" note; ChemDraw turns the selection 12°.
     let mut e = editor(benzene());
     e.select_all();
     let mods = Modifiers {
@@ -369,7 +370,8 @@ fn shift_alt_arrow_with_selection_explains_itself() {
         |c| used = crate::hotkeys::pre_dispatch(&mut e, c),
     );
     assert!(used);
-    assert!(e.status.contains("3D rotation"), "{}", e.status);
+    assert!(e.status.contains("12°"), "{}", e.status);
+    assert!(e.doc.atoms.iter().any(|a| a.z != 0.));
 }
 
 // ------------------------------------------------------------ 7. chain reversal

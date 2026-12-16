@@ -3,6 +3,9 @@ use crate::{model::*, render::*};
 use eframe::egui::*;
 use emath::Vec2 as V;
 use std::path::PathBuf;
+
+/// Offset of a pasted copy from the original (also applied to inserted drawings).
+pub const PASTE_SHIFT: V = V::new(32., 32.);
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
     Template,
@@ -47,6 +50,9 @@ pub enum Tool {
     Table,
     /// Gel electrophoresis plate (R4-7, `crate::gel`).
     Gel,
+    /// Structure Perspective (R5-4, `crate::perspective`): selects like the
+    /// Lasso; dragging inside the selection turns it in 3D.
+    Perspective,
 }
 use Tool::*;
 impl Tool {
@@ -105,6 +111,7 @@ impl Tool {
             SynthCut(true) => "Retrosynthesis",
             Table => "Table",
             Gel => "Gel plate",
+            Perspective => "Structure Perspective",
         }
     }
 }
@@ -207,6 +214,12 @@ pub struct Editor {
     pub tables_ui: crate::table::TableState,
     /// Annotate, Attach Data and Position dialogs (R4-6).
     pub annot: crate::annotate::AnnotState,
+    /// Status-bar tool help and key-miss messages (R5-1).
+    pub help_bar: crate::toolhelp::HelpBar,
+    /// Save in place: the format question and its follow-up (R5-1).
+    pub save_flow: crate::savefmt::SaveFlow,
+    /// Welcome panel and Document Properties dialog (R5-5).
+    pub r55: crate::migrate::R55Ui,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -272,6 +285,9 @@ impl Default for Editor {
             objset: Default::default(),
             tables_ui: Default::default(),
             annot: Default::default(),
+            help_bar: Default::default(),
+            save_flow: Default::default(),
+            r55: Default::default(),
         }
     }
 }
@@ -283,6 +299,22 @@ impl Editor {
         crate::attach::sync(&mut d);
         crate::colors::prune(&mut d);
         crate::annotate::sync(&mut d);
+        // An edit that moves anything past the coordinate limit would make
+        // a file that cannot be opened again: refuse it (R5 review).
+        if !d.in_range() && self.doc.in_range() {
+            self.status = "Not done: that would move objects outside the drawing area".into();
+            // The caller may already have selected objects of the refused
+            // drawing: keep only what exists.
+            let d = &self.doc;
+            let s = &mut self.selection;
+            s.atoms.retain(|&i| i < d.atoms.len());
+            s.bonds.retain(|&i| i < d.bonds.len());
+            s.notes.retain(|&i| i < d.notes.len());
+            s.figures.retain(|&i| i < d.figures.len());
+            s.arrows.retain(|&i| i < d.arrows.len());
+            s.symbols.retain(|&i| i < d.symbols.len());
+            return;
+        }
         if self.doc != d {
             // WP-B: Normalize Aromatic Display, then linked analysis captions.
             crate::textfmt::normalize_new_rings(&self.doc, &mut d);
@@ -344,7 +376,7 @@ impl Editor {
     pub fn paste(&mut self) {
         let mut d = self.doc.clone();
         let offset = d.atoms.len();
-        let delta = vec2(32., 32.);
+        let delta = PASTE_SHIFT;
         for a in &mut self.clip.atoms {
             a.p += delta;
             d.atoms.push(a.clone())
@@ -386,6 +418,7 @@ impl Editor {
         crate::symbols::pasted(&mut d, &self.clip, offset, self.doc.arrows.len());
         crate::groups::pasted(&mut d, &self.clip, &self.doc);
         let free = crate::symbols::pasted_free(&mut d, &self.clip, delta);
+        crate::insert::paste_extras(&mut d, &mut self.clip, delta, self.doc.arrows.len());
         self.selection = Default::default();
         self.selection.symbols = free;
         self.selection.atoms = (offset..d.atoms.len()).collect();
@@ -426,7 +459,10 @@ impl Editor {
                 if k == crate::figures::FigureKind::Polygon {
                     figure.vertices = crate::figures::regular(self.sides)
                 }
-                d.figures.push(figure);
+                // A drag that runs past the coordinate limit places nothing.
+                if figure.valid() {
+                    d.figures.push(figure);
+                }
             }
             Select | Lasso => return self.select_drag(p, q, false),
             Erase if crate::symbols::erase(&mut d, p, self.zoom) => {}
@@ -529,6 +565,7 @@ impl Editor {
             Gel => {
                 crate::gel::tool_gesture(self, &mut d, p, q, free);
             }
+            Perspective => return crate::perspective::gesture(self, p, q),
         }
         (d, ids)
     }
@@ -645,7 +682,8 @@ impl Editor {
         let mut preview = None;
         if let Some(p) = self.start {
             let shift = ui.input(|i| i.modifiers.shift);
-            let lasso = matches!(self.tool, Select | Lasso) && crate::transform::lasso_mode(self);
+            let lasso = matches!(self.tool, Select | Lasso) && crate::transform::lasso_mode(self)
+                || crate::perspective::lassoing(self, p);
             let (d, ids) = if lasso && matches!(hit_zoom(&self.doc, p, self.zoom), Hit::Empty) {
                 if self.lasso.is_empty() {
                     self.lasso.push(p)
@@ -715,6 +753,9 @@ impl Editor {
                         // Corner scale: ask about the settings (WP-E).
                         let prompt = crate::gestures::prompt_for(self, p, q);
                         if let Some(msg) = crate::gestures::hbond_refusal(self, p) {
+                            self.status = msg.into()
+                        }
+                        if let Some(msg) = crate::perspective::refusal(self, p) {
                             self.status = msg.into()
                         }
                         self.selection = ids;
@@ -838,13 +879,16 @@ impl Editor {
                 FontId::proportional(23.),
                 INK,
             );
-            painter.text(
-                c + vec2(0., 14.),
-                Align2::CENTER_CENTER,
-                "Click or drag to draw a bond, or choose a ring on the left.",
-                FontId::proportional(15.),
-                Color32::GRAY,
-            );
+            // The active tool's gesture help, then the labelling tip (R5-1).
+            for (k, line) in crate::toolhelp::empty_canvas(self).iter().enumerate() {
+                painter.text(
+                    c + vec2(0., 14. + 22. * k as f32),
+                    Align2::CENTER_CENTER,
+                    line,
+                    FontId::proportional(if k == 0 { 15. } else { 13.5 }),
+                    Color32::GRAY,
+                );
+            }
         }
     }
 }

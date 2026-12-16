@@ -114,6 +114,19 @@ impl Doc {
         };
         d.validate()
     }
+    /// True when every position is one `validate` accepts, so the drawing
+    /// can be saved and opened again (checked on every edit, R5 review).
+    pub fn in_range(&self) -> bool {
+        let valid = |p: V| p.is_finite() && p.abs().max_elem() < 1e6;
+        self.atoms.iter().all(|a| valid(a.p))
+            && self.notes.iter().all(|n| valid(n.0))
+            && self.arrows.iter().all(|a| valid(a.0) && valid(a.1))
+            && self.figures.iter().all(|f| f.valid())
+            && self.plates.iter().all(|p| p.valid())
+            && self.gels.iter().all(|g| g.valid())
+            && crate::symbols::valid(self)
+            && crate::annotate::valid(self)
+    }
     pub fn validate(self) -> Result<Self> {
         let mut d = self;
         for atom in &mut d.atoms {
@@ -180,6 +193,9 @@ impl Doc {
                 a.label_angle = 0.
             }
             a.label_angle %= 360.;
+            if !a.z.is_finite() || a.z.abs() >= 1e6 {
+                a.z = 0.
+            }
             a.free_sites = a.free_sites.map(|n| n.min(9));
             // Link-node ranges as the Atom Properties menu sets them (R4-5).
             a.link = a.link.map(|(lo, hi)| (lo.clamp(1, 20), hi.clamp(lo.clamp(1, 20), 20)));
@@ -188,6 +204,7 @@ impl Doc {
         crate::groups::sanitize(&mut d);
         crate::attach::sanitize(&mut d);
         crate::annotate::sync(&mut d);
+        crate::docprops::sanitize(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -310,6 +327,7 @@ impl Doc {
                     d.atoms[i].color = cdxml_color(n, &colors);
                     crate::reaction_flags::read_cdxml_atom(n, &mut d.atoms[i]);
                     crate::objsettings::read_cdxml_atom(n, &mut d.atoms[i], scale);
+                    crate::perspective::read_cdxml_atom(n, &mut d.atoms[i], scale);
                     if map
                         .insert(n.attribute("id").ok_or("Missing id")?, i)
                         .is_some()
@@ -441,6 +459,7 @@ impl Doc {
         crate::cdxml_doc::finish(root, &mut d, deferred, &map, &mut objects, scale, &colors)?;
         crate::stoich::read_cdxml(&mut d, &grids, scale);
         crate::annotate::read_cdxml(root, &mut d, &map, &objects, scale, &colors)?;
+        crate::docprops::read_cdxml(root, &mut d);
         d.style = crate::cdxml_doc::style_from(root);
         crate::objsettings::read_cdxml_root(root, &mut d);
         crate::brackets::resolve_cdxml(&mut d, &bracketed, &map)?;
@@ -557,6 +576,7 @@ impl Doc {
             let line = lines.next().ok_or("Missing atom")?;
             let p = point(line)? * vec2(32., -32.);
             let i = d.add(p, line.get(31..34).ok_or("Missing symbol")?.trim());
+            d.atoms[i].z = crate::perspective::mol_z(line);
             if !matches!(line.get(34..36).unwrap_or("").trim(), "" | "0") {
                 let diff = line
                     .get(34..36)
@@ -699,7 +719,8 @@ impl Doc {
             );
         }
         let mut s = format!(
-            "Bondpaper\n  Bondpaper          2D\n\n{:3}{:3}  0  0  0  0            999 V2000\n",
+            "Bondpaper\n  Bondpaper          {}\n\n{:3}{:3}  0  0  0  0            999 V2000\n",
+            crate::perspective::mol_dim(self),
             self.atoms.len(),
             self.bonds.len()
         );
@@ -727,7 +748,7 @@ impl Doc {
                 "{:10.4}{:10.4}{:10.4} {:3} 0  0  0  0  0{valence:3}  0  0  0{:3}{:3}{:3}\n",
                 a.p.x / 32.,
                 -a.p.y / 32.,
-                0.,
+                crate::perspective::mol_column(a),
                 a.e,
                 a.map,
                 a.rxn.stereo.mdl(),

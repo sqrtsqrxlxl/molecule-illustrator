@@ -64,6 +64,10 @@ impl Spot {
 pub struct Lane {
     pub label: String,
     pub spots: Vec<Spot>,
+    /// Horizontal shift of the lane from its evenly spaced position, in
+    /// drawing units (Alt+drag with the TLC tool, R5-6).
+    #[serde(default)]
+    pub offset: f32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,7 +122,7 @@ impl Plate {
             lanes: (0..n)
                 .map(|i| Lane {
                     label: ((b'A' + (i % 26) as u8) as char).to_string(),
-                    spots: vec![],
+                    ..Lane::default()
                 })
                 .collect(),
             rf_labels: true,
@@ -150,7 +154,8 @@ impl Plate {
         ((o - y) / (o - f).max(1e-3)).clamp(0., 1.)
     }
     pub fn lane_x(&self, i: usize) -> f32 {
-        self.p.x + self.size.x * (i as f32 + 0.5) / self.lanes.len().max(1) as f32
+        let shift = self.lanes.get(i).map_or(0., |l| l.offset);
+        self.p.x + self.size.x * (i as f32 + 0.5) / self.lanes.len().max(1) as f32 + shift
     }
     pub fn spot_pos(&self, lane: usize, spot: usize) -> Vec2 {
         vec2(self.lane_x(lane), self.y_for(self.lanes[lane].spots[spot].rf))
@@ -188,7 +193,7 @@ impl Plate {
         let i = self.lanes.len();
         self.lanes.push(Lane {
             label: ((b'A' + (i % 26) as u8) as char).to_string(),
-            spots: vec![],
+            ..Lane::default()
         });
         self.size.x = (self.size.x + pitch).min(5000.)
     }
@@ -200,11 +205,31 @@ impl Plate {
         self.lanes.remove(i);
         self.size.x = (self.size.x - pitch).max(40.)
     }
-    /// Lane whose column contains `x` (clamped to the plate).
+    /// Lane whose centre line is nearest to `x` (lanes moved with Alt+drag
+    /// included); with evenly spaced lanes this is the column containing `x`.
     pub fn lane_at(&self, x: f32) -> usize {
-        let n = self.lanes.len().max(1);
-        let t = ((x - self.p.x) / self.size.x.max(1e-3) * n as f32).floor();
-        (t.max(0.) as usize).min(n - 1)
+        crate::chrom_lanes::nearest((0..self.lanes.len()).map(|i| self.lane_x(i)), x)
+    }
+    /// Alt+drag over a lane (TLC tool): moves lane `i` sideways by `dx`,
+    /// keeping its centre inside the plate. Spots and label move with it.
+    pub fn adjust_lane(&mut self, i: usize, dx: f32) {
+        let (lo, hi) = (self.p.x, self.p.x + self.size.x);
+        if let Some(even) = self.lanes.get(i).map(|_| self.lane_x(i) - self.lanes[i].offset) {
+            let off = crate::chrom_lanes::shifted(self.lanes[i].offset, dx, even, lo, hi);
+            self.lanes[i].offset = off
+        }
+    }
+    /// Ctrl+drag of a lane label: a copy of lane `from` (label, spots and
+    /// shift) is inserted, then dropped at the lane under `x`. Returns the
+    /// copy's index.
+    pub fn duplicate_lane_to(&mut self, from: usize, x: f32) -> Option<usize> {
+        if from >= self.lanes.len() || self.lanes.len() >= 64 {
+            return None;
+        }
+        self.duplicate_lane(from);
+        let to = self.lane_at(x);
+        self.move_lane(from + 1, to);
+        Some(to)
     }
     /// Inserts a copy of lane `i` (label and spots) after it.
     pub fn duplicate_lane(&mut self, i: usize) {
@@ -219,7 +244,9 @@ impl Plate {
     /// Moves lane `from` to position `to` (drag of a lane label).
     pub fn move_lane(&mut self, from: usize, to: usize) {
         if from < self.lanes.len() && to < self.lanes.len() && from != to {
-            let lane = self.lanes.remove(from);
+            let mut lane = self.lanes.remove(from);
+            // The lane takes its new slot's even position.
+            lane.offset = 0.;
             self.lanes.insert(to, lane)
         }
     }
@@ -255,6 +282,8 @@ impl Plate {
             && self.solvent.chars().count() <= 200
             && self.lanes.iter().all(|l| {
                 l.label.chars().count() <= 64
+                    && l.offset.is_finite()
+                    && l.offset.abs() <= 5000.
                     && l.spots.len() <= 64
                     && l.spots.iter().all(|s| {
                         (0. ..=1.).contains(&s.rf)
@@ -441,7 +470,8 @@ pub fn gesture(d: &mut Doc, p: Vec2, q: Vec2) -> Option<usize> {
 /// under the release point; Shift+drag reshapes it: the horizontal motion
 /// sets the width, the vertical motion the height (upper half of the spot)
 /// or the smear toward the origin (lower half). Dragging a lane label
-/// reorders the lanes. Returns the plate that changed.
+/// reorders the lanes; Ctrl+drag of a label duplicates that lane at the
+/// release point. Returns the plate that changed.
 pub fn edit_item(d: &mut Doc, m: Modifiers, p: Vec2, q: Vec2) -> Option<usize> {
     let delta = q - p;
     if let Some((k, l, s)) = d.plate_spot_at(p) {
@@ -481,15 +511,41 @@ pub fn edit_item(d: &mut Doc, m: Modifiers, p: Vec2, q: Vec2) -> Option<usize> {
         .enumerate()
         .rev()
         .find_map(|(k, pl)| pl.lane_label_at(p).map(|l| (k, l)))?;
-    let to = d.plates[k].lane_at(q.x);
     if delta.length() >= 5. {
-        d.plates[k].move_lane(from, to)
+        let plate = &mut d.plates[k];
+        if m.ctrl || m.command {
+            // Ctrl+drag of a lane label duplicates the lane (R5-6).
+            plate.duplicate_lane_to(from, q.x);
+        } else {
+            let to = plate.lane_at(q.x);
+            plate.move_lane(from, to)
+        }
     }
     Some(k)
 }
-/// TLC tool gesture: drags on a spot or lane label edit it (see
-/// [`edit_item`]); everything else goes to [`gesture`].
+/// TLC tool Alt+drag over a lane of a plate: shifts that lane sideways
+/// (R5-6). Returns the plate, or None when the press is not on a plate or
+/// the motion is a click.
+pub fn alt_drag(d: &mut Doc, p: Vec2, q: Vec2) -> Option<usize> {
+    let delta = q - p;
+    if delta.length() < 5. {
+        return None;
+    }
+    let k = d.plate_at(p)?;
+    let plate = &mut d.plates[k];
+    let lane = plate.lane_at(p.x);
+    plate.adjust_lane(lane, delta.x);
+    Some(k)
+}
+/// TLC tool gesture: Alt+drag over a lane shifts it ([`alt_drag`]); drags
+/// on a spot or lane label edit it (see [`edit_item`]); everything else goes
+/// to [`gesture`].
 pub fn tool_gesture(ed: &Editor, d: &mut Doc, p: Vec2, q: Vec2) -> Option<usize> {
+    if ed.frame.mods.alt {
+        if let Some(k) = alt_drag(d, p, q) {
+            return Some(k);
+        }
+    }
     if d.gel_band_at(p).is_none() {
         if let Some(k) = edit_item(d, ed.frame.mods, p, q) {
             return Some(k);
@@ -797,7 +853,7 @@ impl Editor {
                         }
                     }
                 });
-                ui.small("Select tool: drag a spot to change its Rf, Ctrl+drag to copy it, Shift+drag to resize or smear it; drag a lane label to reorder lanes. Right-click for styles, colours and Set Rf.");
+                ui.small("Select tool: drag a spot to change its Rf, Ctrl+drag to copy it, Shift+drag to resize or smear it; drag a lane label to reorder lanes, Ctrl+drag it to duplicate the lane. TLC tool: Alt+drag over a lane to shift it sideways. Right-click for styles, colours and Set Rf.");
                 if delete {
                     d.plates.remove(k);
                     index = d.plates.len().checked_sub(1);
@@ -823,6 +879,22 @@ pub fn spot_xml(spot: &Spot, colors: &mut Vec<[u8; 3]>) -> String {
         s += &format!(r#" BondpaperImage="{}""#, img.attr())
     }
     s
+}
+/// Lane attributes added in R5-6 (`k`: points per drawing unit).
+pub fn lane_xml_extra(lane: &Lane, k: f32) -> String {
+    if lane.offset == 0. {
+        String::new()
+    } else {
+        format!(r#" BondpaperOffset="{}""#, crate::cdxml_doc::num(lane.offset * k))
+    }
+}
+/// Reads the R5-6 lane shift (`scale`: drawing units per point).
+pub fn lane_offset_from(n: roxmltree::Node, scale: f32) -> f32 {
+    n.attribute("BondpaperOffset")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v * scale)
+        .filter(|v| v.is_finite() && v.abs() <= 5000.)
+        .unwrap_or(0.)
 }
 /// Plate attributes added in R4-7.
 pub fn plate_xml_extra(p: &Plate) -> String {

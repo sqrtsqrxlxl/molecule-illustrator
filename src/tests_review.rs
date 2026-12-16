@@ -113,6 +113,13 @@ pub fn assert_consistent(e: &Editor, what: &str) {
     // Everything that runs on every frame or on save must cope.
     assert!(d.plates.iter().all(|p| p.valid()), "{what}: invalid TLC plate");
     assert!(d.gels.iter().all(|g| g.valid()), "{what}: invalid gel");
+    // Depth from 3D turns and 3D Clean Up stays finite and inside the range
+    // `.bond` files keep (R5-4).
+    assert!(d.atoms.iter().all(|a| a.z.is_finite() && a.z.abs() < 1e6), "{what}: atom depth");
+    // Inserted drawings never leave the coordinate range of .bond files (R5-6).
+    if let Err(err) = d.clone().validate() {
+        panic!("{what}: document no longer validates: {err}")
+    }
     let _ = d.marks(true);
     let _ = d.svg(false);
     let _ = d.summary();
@@ -185,6 +192,8 @@ const TOOLS: &[Tool] = &[
     Tool::Table,
     // Round 4 (R4-7): gel electrophoresis plates.
     Tool::Gel,
+    // Round 5 (R5-4): Structure Perspective (select, trackball, bond axis).
+    Tool::Perspective,
 ];
 const CMDS: &[Cmd] = &[
     // R4-1 commands (the dictionary command only opens its dialog).
@@ -242,6 +251,15 @@ const CMDS: &[Cmd] = &[
     Cmd::AnalyzeStoichiometry,
     // R4-5 (the SDF variant opens a file dialog and is tested directly).
     Cmd::ExpandGeneric,
+    // R5-4: 2.5D.
+    Cmd::Flatten,
+    Cmd::StructurePerspective,
+    Cmd::CleanUp3D,
+    // R5-5: Curves toolbar, Document Properties and the welcome panel
+    // (the import commands open file dialogs and are tested directly).
+    Cmd::ToolbarCurves,
+    Cmd::DocumentProperties,
+    Cmd::Welcome,
 ];
 const KEYS: &str = "chnwoqspfClbBidrxLSmeAPFNOEMZHQy!10237a456789zvuKkjJ>+-.'gDWHylrcf";
 
@@ -379,7 +397,111 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
     random_selection(r, e);
     let sel = format!("{:?}", e.selection);
     let n = e.doc.atoms.len();
-    let what = match r.below(29) {
+    let what = match r.below(33) {
+        // R5 review: Save-in-place checks, status-bar help, identifiers
+        // warnings, pKa, 3D turns about a bond axis and Flatten on whatever
+        // is drawn. Bondpaper's own CDXML never holds unread objects.
+        32 => {
+            let d = if e.selection.len() == 0 { e.doc.clone() } else { e.selection.crop(&e.doc) };
+            for ext in crate::savefmt::IN_PLACE {
+                let _ = crate::savefmt::losses(&e.doc, ext);
+            }
+            assert_eq!(crate::savefmt::unread_cdxml(&e.doc.cdxml()), None, "own CDXML reads completely");
+            let _ = crate::inchi::unvalidated(&d, r.below(2) == 0);
+            if let Ok(p) = crate::chemprops::chem_props(&d) {
+                let _ = p.rows();
+            }
+            let _ = crate::toolhelp::empty_canvas(e);
+            let _ = e.status_line();
+            if !e.doc.bonds.is_empty() {
+                // A single selected bond is a rotation axis.
+                e.selection = Default::default();
+                e.selection.bonds = vec![r.below(e.doc.bonds.len())];
+                e.tool = Tool::Perspective;
+                let b = &e.doc.bonds[e.selection.bonds[0]];
+                let p = (e.doc.atoms[b.0].p + e.doc.atoms[b.1].p) * 0.5;
+                let (d, ids) = e.gesture(Tool::Perspective, p, p + vec2(r.f(-90., 90.), r.f(-90., 90.)), false);
+                e.change(d);
+                e.selection = ids;
+            }
+            if r.below(3) == 0 {
+                e.flatten_selection()
+            }
+            "R5 save checks, help and 3D axis"
+        }
+        // R5-5: typed document properties, and a template from an
+        // imported ChemDraw template set placed with the Template tool.
+        30 => {
+            use crate::docprops::{DocProperty, PropType};
+            let kind = PropType::ALL[r.below(3)];
+            let value = match kind {
+                PropType::Text => format!("t{}", r.below(9)),
+                PropType::Number => format!("{}", r.below(500)),
+                PropType::Date => format!("2026-0{}-1{}", 1 + r.below(9), r.below(10)),
+            };
+            e.set_doc_properties(vec![DocProperty { name: format!("P{}", r.below(3)), kind, value, required: r.below(2) == 0 }]);
+            let set = crate::migrate::split(&crate::tests_r5_5::template_doc());
+            let (name, t) = set[r.below(set.len())].clone();
+            e.choose_template(name.unwrap_or_default(), t);
+            let p = point(r, e);
+            let (d, ids) = e.gesture(Tool::Template, p, p, false);
+            e.selection = ids;
+            e.change(d);
+            "R5-5 properties and imported template"
+        }
+        // R5-6: TLC/gel lane modifiers (Alt+drag a lane or a marker label,
+        // Ctrl+drag a lane label) and Insert of a drawing with plates, gels,
+        // tables and captions next to a drawing near the coordinate limit.
+        31 => {
+            if r.below(3) == 0 {
+                e.insert_plate(1 + r.below(4))
+            }
+            if r.below(3) == 0 {
+                e.insert_gel(2 + r.below(3))
+            }
+            let mut d = e.doc.clone();
+            if !d.plates.is_empty() {
+                let k = r.below(d.plates.len());
+                let pl = d.plates[k].clone();
+                let l = r.below(pl.lanes.len());
+                let p = vec2(pl.lane_x(l), pl.y_for(0.5));
+                crate::tlc::alt_drag(&mut d, p, p + vec2(r.f(-80., 80.), 3.));
+                let label = vec2(pl.lane_x(l), pl.p.y + pl.size.y + 11.);
+                let m = eframe::egui::Modifiers { ctrl: r.below(2) == 0, ..Default::default() };
+                crate::tlc::edit_item(&mut d, m, label, label + vec2(r.f(-90., 90.), 0.));
+            }
+            if !d.gels.is_empty() {
+                let g = r.below(d.gels.len());
+                let gel = d.gels[g].clone();
+                let l = r.below(gel.lanes.len());
+                let p = vec2(gel.lane_x(l), gel.y_for(0.5));
+                crate::gel::alt_drag(&mut d, p, p + vec2(r.f(-80., 80.), 0.));
+                if let Some(b) = gel.lanes[l].bands.first().filter(|b| b.show_size).map(|_| 0) {
+                    let at = gel.size_label_pos(l, b);
+                    crate::gel::alt_drag(&mut d, at, at + vec2(r.f(-900., 900.), r.f(-900., 900.)));
+                }
+                let label = vec2(gel.lane_x(l), gel.p.y - 10.);
+                let m = eframe::egui::Modifiers { ctrl: r.below(2) == 0, ..Default::default() };
+                crate::gel::edit_item(&mut d, m, label, label + vec2(r.f(-90., 90.), 0.));
+            }
+            e.change(d);
+            if r.below(3) == 0 {
+                let mut x = e.doc.clone();
+                if r.below(2) == 0 {
+                    crate::insert::translate(&mut x, vec2(990_000., -990_000.))
+                }
+                if x.clone().validate().is_ok() {
+                    e.insert_doc(x)
+                }
+            }
+            "chromatography modifiers and insert"
+        }
+        // R5-4: Shift+Alt+Arrow 3D rotation of the selection.
+        29 => {
+            let v = [vec2(0., -1.), vec2(0., 1.), vec2(-1., 0.), vec2(1., 0.)][r.below(4)];
+            crate::perspective::rotate_step(e, v);
+            "3D rotate step"
+        }
         // R4-6: attach data, annotate, position, table actions.
         21 => {
             e.open_attach_data();
@@ -627,6 +749,16 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
             if let Ok(name) = crate::iupac::name_or_reason(&d) {
                 let _ = crate::iupac::parse_doc(&name);
             }
+            // R5-2: zwitterions named as the neutral compound.
+            if r.below(4) == 0 {
+                let p = crate::prefs::Prefs {
+                    zwitterion_neutral: true,
+                    ..Default::default()
+                };
+                if let Ok(name) = crate::prefs::with_test(p, || crate::iupac::name_or_reason(&d)) {
+                    let _ = crate::iupac::parse_doc(&name);
+                }
+            }
             let _ = e.copy_as_text(Cmd::CopyHelmNatural);
             if r.below(3) == 0 {
                 e.toggle_analysis(crate::linked::Prop::Name);
@@ -751,7 +883,9 @@ fn step(r: &mut Rng, e: &mut Editor, ctx: &Context) -> String {
                 e.hotkey_delete();
                 format!("delete key on {hot:?}")
             } else {
-                e.hotkey_char(c);
+                // Typed keys go through the status-bar miss report (R5-1).
+                e.typed_key(c);
+                assert!(!matches!(e.status_line(), crate::toolhelp::Line::Help("")));
                 format!("key {c:?} on {hot:?}")
             }
         }
@@ -1196,6 +1330,8 @@ fn every_safe_command_keeps_example_drawings_consistent() {
         CopyMolfile, CopyHelm, CopyHelmNatural, CopyImage, Paste, PasteSmiles, PasteMol, PasteHelm, CopyInchi,
         CopyInchiKey, PasteInchi, PasteFastaPeptide, PasteFastaDna, PasteFastaRna, PasteBiopolymer,
         Revert, InsertFile, HelpContents, Minimize, Repeat, ExpandGenericSdf,
+        // R5-5: file dialogs and the browser.
+        ImportStyleSheet, ImportTemplates, GettingStarted,
     ];
     let ctx = Context::default();
     let mut r = Rng(0x5eed);
@@ -1269,6 +1405,10 @@ fn name_to_structure_copes_with_odd_names() {
         "naphthalen-99-ol", "1H-indol-0-yl", "4-methylbenzenesulfonamide-", "N,N,N,N-tetramethylamine",
         "cyclo", "cyclopropane-1,1,1,1-tetrol", "benzene-1,2,3,4,5,6,7-heptol", "ethan-1-ol-2-ol", "methyl", "yl",
         "tricyclo[3.3.1.1^{3,7}]decane", "tricyclo[3.3.1.13,7]decane", "dodecahydro", "hexadecahydrophenanthrene",
+        "sodium sodium sodium", "decasodium", "undecahydrate", "methane undecahydrochloride", "compound with",
+        "a compound with b and c (1:1:1)", "methane compound with methane (99:1)", " anhydride", "anhydride anhydride",
+        "methane oxime oxime", "furan-2(3H", "furan-2()-one", "furan-(3H)-one", "naphthalen-1(99H)-one", "magnesium",
+        "(²H₉₉)methane", "(¹³C₉)methane", "methyl(2H)", "oxyl", "lithiumlithium", "bis(chloride) sodium",
     ] {
         let _ = crate::iupac::parse_doc(t);
         let _ = crate::iupac::parse(t);

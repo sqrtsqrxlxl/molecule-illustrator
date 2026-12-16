@@ -990,8 +990,11 @@ pub fn place(
         f.center = c;
         f.x = x;
         f.y = y;
-        d.figures.push(f);
-        ids.figures = vec![d.figures.len() - 1];
+        // A drag that runs past the coordinate limit places nothing.
+        if f.valid() {
+            d.figures.push(f);
+            ids.figures = vec![d.figures.len() - 1];
+        }
         return true;
     }
     let f = if k.paired() {
@@ -1007,8 +1010,10 @@ pub fn place(
     } else {
         return false;
     };
-    d.figures.push(f);
-    ids.figures = vec![d.figures.len() - 1];
+    if f.valid() {
+        d.figures.push(f);
+        ids.figures = vec![d.figures.len() - 1];
+    }
     true
 }
 impl Editor {

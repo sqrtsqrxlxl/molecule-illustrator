@@ -27,3 +27,6 @@ Working notes for whoever (human or coding agent) changes the code. The top-leve
 - `hotkeys.rs`: the hotspot key tables.
 - `commands.rs`, `menus.rs` and `context_menu.rs`: the command table, menu bar and right-click menus.
 - `files.rs`, `cdx.rs`, `exchange.rs`, `clipboard.rs` and `v3000.rs`: file formats and the clipboard.
+- `savefmt.rs`: File ▸ Save in place and Save As by extension (`encode` is the one writer table). `toolhelp.rs`: one-line gesture help per tool for tooltips, the status bar and the empty canvas; give every new tool an entry there. `atombar.rs`: the element row under the menu bar.
+- `migrate.rs`: ChemDraw style sheet and template import, imported template sets, View ▸ Templates strips and File ▸ ChemDraw Items. `docprops.rs`: typed Document Properties and the required-property check in `save_native`. `welcome.rs`: the Theme preference, Help ▸ Getting Started (the "## Getting started" section of docs/guide.md, so keep that heading) and the welcome panel.
+- `insert.rs`: where an inserted or pasted foreign drawing lands (every object moves together, coordinates stay inside the ±1e6 `.bond` limit). `chrom_lanes.rs`: lane picking and shifting shared by TLC plates and gels.

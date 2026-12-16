@@ -1009,6 +1009,26 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
     *out += &format!("</{name}>");
 }
 
+/// Number of objects in a CDX document that have no CDXML name (decoding
+/// drops them with their children); 0 for unreadable data.
+pub fn unknown_objects(data: &[u8]) -> usize {
+    fn count(o: &Obj) -> usize {
+        let named = OBJECTS.iter().any(|x| x.1 == o.tag)
+            || o.tag == PRIVATE_OBJECT
+                && o.props.iter().any(|p| {
+                    p.0 == PRIVATE_NAME && std::str::from_utf8(&p.1).is_ok_and(|s| xml_name(s) && !s.starts_with('#'))
+                });
+        if named {
+            o.children.iter().map(count).sum()
+        } else {
+            1
+        }
+    }
+    let Some(mut src) = data.strip_prefix(HEADER) else { return 0 };
+    let Ok(t) = take(&mut src, 2).map(u16_of) else { return 0 };
+    read_object(&mut src, t, 0).map_or(0, |root| count(&root))
+}
+
 /// Decodes a CDX document to CDXML text.
 pub fn to_cdxml(data: &[u8]) -> Result<String> {
     let mut src = data

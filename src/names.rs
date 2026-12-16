@@ -85,6 +85,24 @@ pub fn lookup(name: &str) -> Option<&'static str> {
         .or_else(|| NAMES.iter().find(|(n, _)| norm(n) == norm(&key)))
         .map(|(_, s)| *s)
         .or_else(|| crate::iupac::parse(name).map(intern))
+        .or_else(|| salt_of_common(&key).map(intern))
+}
+/// Acid addition salts and hydrates of dictionary names: "triethylamine
+/// hydrochloride", "glycine monohydrate" (R5-2).
+fn salt_of_common(key: &str) -> Option<String> {
+    let (head, word) = key.rsplit_once(' ')?;
+    let extra = match word {
+        "hydrochloride" => "Cl",
+        "dihydrochloride" => "Cl.Cl",
+        "hydrobromide" => "Br",
+        "hydroiodide" => "I",
+        "hydrate" | "monohydrate" => "O",
+        "dihydrate" => "O.O",
+        "trihydrate" => "O.O.O",
+        _ => return None,
+    };
+    let base = user_lookup(head).or_else(|| NAMES.iter().find(|(n, _)| *n == head).map(|(_, s)| s.to_string()))?;
+    Some(format!("{base}.{extra}"))
 }
 /// Keeps SMILES generated from systematic names alive for the `&'static str` API.
 fn intern(s: String) -> &'static str {
@@ -436,6 +454,9 @@ pub fn resolve(text: &str) -> Result<Doc, String> {
     }
     if let Some(d) = crate::iupac::parse_doc(t) {
         return Ok(d);
+    }
+    if let Some(s) = salt_of_common(&key) {
+        return Doc::from_smiles(&s);
     }
     Doc::from_smiles(t).map_err(|_| format!("\"{t}\" is not a known name, a supported systematic name or SMILES"))
 }

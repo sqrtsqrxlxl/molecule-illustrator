@@ -21,6 +21,12 @@ pub enum Kind {
         ih: i32,
         /// Positions with hydro prefixes.
         hydro: Vec<i32>,
+        /// Ring ketone position and its added hydrogen ("pyridin-2(1H)-one",
+        /// "dihydrofuran-2(3H)-one"; R5-2), as locant indices.
+        added: Option<(i32, i32)>,
+        /// Positions whose exocyclic double bond replaces a ring double
+        /// bond; the name is valid only when these are the suffix sites.
+        exo: Vec<i32>,
     },
     /// Von Baeyer or spiro: name is `repl` + hydride(stem, enes, ynes).
     Bridged { stem: String, repl: String },
@@ -97,6 +103,8 @@ const TEMPLATES: &[Tpl] = &[
     // Fused heteroaromatics.
     Tpl { core: "indole", ih: "1H", atoms: "N1* C2 C3 C3a C4 C5 C6 C7 C7a", bonds: INDENE, aliases: &[] },
     Tpl { core: "1-benzofuran", ih: "", atoms: "O1* C2 C3 C3a C4 C5 C6 C7 C7a", bonds: INDENE, aliases: &["benzofuran"] },
+    Tpl { core: "isobenzofuran", ih: "", atoms: "C1 O2* C3 C3a C4 C5 C6 C7 C7a", bonds: INDENE, aliases: &["2-benzofuran"] },
+    Tpl { core: "isoindole", ih: "2H", atoms: "C1 N2* C3 C3a C4 C5 C6 C7 C7a", bonds: INDENE, aliases: &[] },
     Tpl {
         core: "1-benzothiophene",
         ih: "",
@@ -270,6 +278,7 @@ pub fn numberings(s: &System) -> Option<Vec<Numbering>> {
         for map in isomorphisms(&p, &tadj, s, &adj) {
             // map[template atom] = system index
             let mut hydro = vec![];
+            let mut exo = vec![];
             let mut ok = true;
             for (i, &a) in map.iter().enumerate() {
                 let want = u8::from(!p.star[i]);
@@ -278,20 +287,31 @@ pub fn numberings(s: &System) -> Option<Vec<Numbering>> {
                     break;
                 }
                 if dbl[a] < want {
-                    // A hydro position cannot carry an exocyclic double bond
-                    // (that needs added hydrogen).
+                    // An exocyclic double bond (ring ketone) takes the place
+                    // of a ring double bond: "furan-2,5-dione".
                     if (s.exo_double)(s.atoms[a]) {
-                        ok = false;
-                        break;
+                        exo.push(i as i32 + 1)
+                    } else {
+                        hydro.push(i as i32 + 1)
                     }
-                    hydro.push(i as i32 + 1)
                 }
             }
-            if !ok || hydro.len() % 2 == 1 {
+            if !ok || (hydro.len() + exo.len()) % 2 == 1 {
                 continue;
             }
+            // An odd number of them needs added hydrogen at the lowest
+            // saturated position: "pyridin-2(1H)-one".
+            let added = if exo.len() % 2 == 1 {
+                if hydro.is_empty() {
+                    continue;
+                }
+                Some((exo[0], hydro.remove(0)))
+            } else {
+                None
+            };
             let hydrogenatable = p.star.iter().filter(|x| !**x).count();
-            let hp = hydro_prefix(&hydro, &p.labels, hydro.len() == hydrogenatable);
+            let all = hydro.len() + exo.len() + usize::from(added.is_some()) == hydrogenatable;
+            let hp = hydro_prefix(&hydro, &p.labels, all && !hydro.is_empty());
             let ih = if t.ih.is_empty() {
                 0
             } else {
@@ -307,7 +327,7 @@ pub fn numberings(s: &System) -> Option<Vec<Numbering>> {
             out.push(Numbering {
                 atoms: (0..n).map(|i| s.atoms[map[i]]).collect(),
                 labels: p.labels.clone(),
-                kind: Kind::Named { hyd, ih, hydro },
+                kind: Kind::Named { hyd, ih, hydro, added, exo },
             })
         }
     }
@@ -315,10 +335,10 @@ pub fn numberings(s: &System) -> Option<Vec<Numbering>> {
         // Parents needing the fewest hydro prefixes (piperidine, not
         // hexahydropyridine).
         let fewest = out.iter().map(|x| match &x.kind {
-            Kind::Named { hydro, .. } => hydro.len(),
-            Kind::Bridged { .. } => 0,
+            Kind::Named { hydro, added, .. } => (added.is_some(), hydro.len()),
+            Kind::Bridged { .. } => (false, 0),
         });
-        let min = fewest.clone().min().unwrap_or(0);
+        let min = fewest.clone().min().unwrap_or((false, 0));
         let keep: Vec<bool> = fewest.map(|h| h == min).collect();
         let mut k = 0;
         out.retain(|_| {
@@ -732,7 +752,15 @@ pub struct Skeleton {
 
 /// Parses a fixed-numbering parent with optional hydro prefixes and
 /// indicated hydrogen: "2,3-dihydro-1H-indene", "pyridine", "tetrahydrofuran".
+#[cfg(test)]
 pub fn build_named(name: &str) -> Option<Skeleton> {
+    build_named_sat(name, &[])
+}
+
+/// As [`build_named`], with ring ketone and added-hydrogen positions `sat`
+/// (labels) that carry no ring double bond: "dihydrofuran-2(3H)-one" is
+/// "dihydrofuran" with 2 and 3 saturated.
+pub fn build_named_sat(name: &str, sat: &[String]) -> Option<Skeleton> {
     // Split off hydro prefix: "<locs>-<mult>hydro" or "<mult>hydro".
     let (hydro, rest) = split_hydro(name);
     let (ih, core) = match rest.split_once('-') {
@@ -755,7 +783,11 @@ pub fn build_named(name: &str) -> Option<Skeleton> {
         let p = parse_tpl(t);
         let n = p.el.len();
         // Positions that get hydrogens.
-        let hydrogenatable: Vec<usize> = (0..n).filter(|&i| !p.star[i]).collect();
+        let mut satd = vec![];
+        for l in sat {
+            satd.push(p.labels.iter().position(|x| x == l)?)
+        }
+        let hydrogenatable: Vec<usize> = (0..n).filter(|&i| !p.star[i] && !satd.contains(&i)).collect();
         let hyd: Vec<usize> = match &hydro {
             None => vec![],
             Some((None, k)) => {
@@ -775,7 +807,7 @@ pub fn build_named(name: &str) -> Option<Skeleton> {
                 v
             }
         };
-        let need: Vec<bool> = (0..n).map(|i| !p.star[i] && !hyd.contains(&i)).collect();
+        let need: Vec<bool> = (0..n).map(|i| !p.star[i] && !hyd.contains(&i) && !satd.contains(&i)).collect();
         let dbl = kekule(n, &p.bonds, &need)?;
         let bonds = p
             .bonds

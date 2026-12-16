@@ -133,6 +133,9 @@ pub enum Act {
     Query(crate::query_ext::QAct),
     /// Tables, annotations and attached data (R4-6, `crate::annotate`).
     Annot(crate::annotate::AnnotAct),
+    /// Template strips, ChemDraw items and Document Properties (R5-5,
+    /// `crate::migrate`).
+    Migrate(crate::migrate::MAct),
 }
 /// The object a context menu's Object Settings acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,6 +333,8 @@ fn object_settings_items(e: &Editor, pick: Pick) -> Vec<Item> {
 pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
     let mut v = menu_items(e, menu);
     crate::annotate::menu_extras(e, menu, &mut v);
+    crate::perspective::menu_extras(menu, &mut v);
+    crate::migrate::menu_extras(e, menu, &mut v);
     v
 }
 fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
@@ -549,7 +554,8 @@ fn context_items(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(Item::Sep);
             v.extend(cmds(&[Cmd::NameToStructure, Cmd::InsertFile]));
             v.push(Item::Sep);
-            v.push(act("Document Properties…", Act::DocumentSettings));
+            v.push(act("Document Settings…", Act::DocumentSettings));
+            v.push(act("Document Properties…", Act::Migrate(crate::migrate::MAct::DocProperties)));
             v
         }
         Target::Selection => {
@@ -971,6 +977,7 @@ impl Editor {
                 return self.apply_object_settings_from(src);
             }
             Act::Annot(x) => return self.annot_act(x),
+            Act::Migrate(x) => return self.migrate_act(x),
             Act::RLogic => {
                 self.query_search.dialogs.rlogic = true;
                 return;
@@ -1205,7 +1212,9 @@ mod tests {
         assert!(submenu(&menu_layout(&e, Menu::Structure), "Query").is_some());
         let tb = menu_layout(&e, Menu::View);
         let bars = flat_cmds(submenu(&tb, "Toolbars").unwrap());
-        assert_eq!(bars.len(), 6);
+        // General, Style, Object, Structure and Curves (R5-5) plus the
+        // palette and atom bar.
+        assert_eq!(bars.len(), 7);
     }
 
     fn molecules(n: usize) -> Editor {

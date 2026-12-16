@@ -67,11 +67,15 @@ impl Workspace {
             }
         }
     }
-    /// Shows the keyboard cheat sheet once, on the first launch.
+    /// Shows the welcome panel on the first launch (and at every startup
+    /// when chosen); the panel links the keyboard cheat sheet (R5-5).
     pub fn first_launch(&mut self) {
-        if crate::prefs::initialized() && !crate::prefs::get().cheat_sheet_seen {
-            self.tabs[self.current].help = true;
-            crate::prefs::set(|p| p.cheat_sheet_seen = true)
+        if crate::welcome::show_at_startup() {
+            self.tabs[self.current].r55.welcome = true;
+            crate::prefs::set(|p| {
+                p.welcome_seen = true;
+                p.cheat_sheet_seen = true
+            })
         }
     }
     /// Reopens drawings autosaved by a session that ended without saving.

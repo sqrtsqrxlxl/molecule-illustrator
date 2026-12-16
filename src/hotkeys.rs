@@ -2,8 +2,9 @@
 //! under the pointer or the keyboard hotspot.
 //!
 //! The hotspot is an atom, a bond or nothing. Each has its own table (Atom,
-//! Bond, Generic). A key without an entry in the hotspot's table does nothing;
-//! it never falls back to tool switching. Only the Generic dialog keys (`=`,
+//! Bond, Generic). A key without an entry in the hotspot's table changes
+//! nothing and never falls back to tool switching; over empty canvas the
+//! status bar says so (`crate::toolhelp`). Only the Generic dialog keys (`=`,
 //! `/`, `?`) also work over atoms and bonds.
 //!
 //! The default tables follow the reference program's default hotkey file.
@@ -455,6 +456,7 @@ pub fn tool_mode(v: &str) -> Option<ToolMode> {
     use Tool::*;
     Some(ToolMode::Tool(match v {
         "LASSO" => Lasso,
+        "3DTRACKBALL" => Perspective,
         "MARQUEE" => Select,
         "ERASER" => Erase,
         "TEXT" => Text,
@@ -1134,10 +1136,12 @@ pub fn pre_dispatch(ed: &mut Editor, c: &Context) -> bool {
                     ed.jump_fragment(v);
                     used = true
                 }
-            } else if m.alt && m.shift && !ctrl && arrow(key).is_some() {
-                // 3D rotation of a selection is not available (WP-E).
-                ed.status = "3D rotation (Shift+Alt+Arrow) is not available; Alt+Arrow rotates in the plane".into();
-                used = true
+            } else if m.alt && m.shift && !ctrl {
+                // 3D rotation of the selection, 12° per press (R5-4).
+                if let Some(v) = arrow(key) {
+                    crate::perspective::rotate_step(ed, v);
+                    used = true
+                }
             }
         }
     }
@@ -1161,7 +1165,8 @@ pub fn handle_keys(ed: &mut Editor, c: &Context) {
         match e {
             Event::Text(t) => {
                 for ch in t.chars().filter(|ch| !ch.is_whitespace() && !ch.is_control()) {
-                    ed.hotkey_char(ch);
+                    // An unbound key over empty canvas says so (R5-1).
+                    ed.typed_key(ch);
                 }
             }
             Event::Key {
@@ -1229,7 +1234,7 @@ pub fn help_grid(ed: &Editor, ui: &mut Ui) {
         for (k, v) in [
             ("Arrows", "Walk the hotspot atom → bond → atom (nudge a selection)"),
             ("Shift+Arrows", "Jump about three bonds (nudge 10 with a selection)"),
-            ("Shift+Alt+Arrows", "Jump to the nearest other structure"),
+            ("Shift+Alt+Arrows", "Jump to the nearest other structure; with a selection, turn it 12° in 3D"),
             ("Enter", "Edit the atom label; with a whole molecule selected, place the hotspot"),
             ("Backspace / Delete", "Remove the label, then the atom; delete the bond"),
             ("Space (tap)", "Marquee selection tool; hold and drag to pan"),

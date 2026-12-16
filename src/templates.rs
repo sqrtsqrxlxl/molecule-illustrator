@@ -80,6 +80,11 @@ pub struct Library {
     pub torn: Vec<usize>,
 }
 impl Library {
+    /// Templates in the loaded user catalog.
+    #[cfg(test)]
+    pub fn catalog_len(&self) -> usize {
+        self.catalog.fragments.len()
+    }
     pub fn builtin(name: &str) -> Result<Doc> {
         let s = BUILTINS
             .iter()
@@ -272,6 +277,7 @@ impl Editor {
             return;
         }
         let mut open = true;
+        let mut import_chemdraw = false;
         Window::new("Structure templates")
             .open(&mut open)
             .default_width(390.)
@@ -324,6 +330,14 @@ impl Editor {
                     }
                     if ui.small_button("Reload").clicked() {
                         action = Some(Action::Reload)
+                    }
+                    // ChemDraw template documents become sets (R5-5).
+                    if ui
+                        .small_button("Import ChemDraw…")
+                        .on_hover_text("Import a ChemDraw template document (.ctp, .ctr, .cts) as a template set")
+                        .clicked()
+                    {
+                        import_chemdraw = true
                     }
                 });
                 if let Some(w) = &lib.warning {
@@ -422,6 +436,9 @@ impl Editor {
                             }
                         });
                     }
+                    if let Some(c) = Editor::library_sets_ui(ui, &query) {
+                        choice = Some((c.0, Ok(c.1)))
+                    }
                     ui.strong("Functional groups and ring systems");
                     ui.horizontal_wrapped(|ui| {
                         for &(name, _) in BUILTINS {
@@ -469,7 +486,10 @@ impl Editor {
                     }
                 }
             });
-        self.library.open &= open
+        self.library.open &= open;
+        if import_chemdraw {
+            self.import_templates_dialog()
+        }
     }
 }
 #[cfg(test)]
@@ -497,7 +517,7 @@ mod tests {
 pub struct TemplateDrag(pub String, pub Doc);
 
 /// Buttons of one palette; returns the clicked template.
-fn palette_buttons(ui: &mut Ui, k: usize, entries: &[(String, Doc)], query: &str) -> Option<(String, Doc)> {
+pub(crate) fn palette_buttons(ui: &mut Ui, k: usize, entries: &[(String, Doc)], query: &str) -> Option<(String, Doc)> {
     let mut out = None;
     ui.horizontal_wrapped(|ui| {
         for (j, (name, d)) in entries.iter().enumerate() {

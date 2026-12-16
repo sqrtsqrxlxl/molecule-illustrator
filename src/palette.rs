@@ -1,9 +1,10 @@
 //! Tool palette with flyouts (WP-D).
 //!
-//! Twenty-two primary buttons, each standing for a group of related tools. A
+//! Twenty-three primary buttons, each standing for a group of related tools. A
 //! button shows the group's last-used variant (persisted in `prefs.json`).
 //! Press and hold a button for 300 ms, or click its corner triangle, to open
-//! the group's flyout; a flyout can be torn off into a floating window.
+//! the group's flyout (R5-1: tooltips and the status bar give each tool's
+//! gesture help from `toolhelp`); a flyout can be torn off into a floating window.
 //! Alt+click on the selection button swaps it between Marquee and Lasso,
 //! and the swap persists until the next Alt+click.
 use crate::{
@@ -34,6 +35,34 @@ pub struct Group {
 }
 /// Hold time before a flyout opens.
 pub const HOLD_SECONDS: f64 = 0.3;
+/// Size of a primary palette button.
+pub const BUTTON: Vec2 = vec2(48., 42.);
+/// Caption font size (shrunk to fit long names, never below `MIN_CAPTION`).
+pub const CAPTION: f32 = 10.5;
+pub const MIN_CAPTION: f32 = 8.5;
+/// Side of the flyout corner triangle; its click target is `CORNER` wide.
+pub const TRIANGLE: f32 = 9.;
+pub const CORNER: f32 = 15.;
+
+/// The corner of button `r` that opens its flyout on a click.
+pub fn corner_rect(r: Rect) -> Rect {
+    Rect::from_min_max(r.right_bottom() - Vec2::splat(CORNER), r.right_bottom())
+}
+/// Font size for a caption of `width_at_one` points per font point in a
+/// button `room` wide.
+pub fn caption_size(width_at_one: f32, room: f32) -> f32 {
+    (room / width_at_one.max(1e-3)).clamp(MIN_CAPTION, CAPTION)
+}
+/// A button caption, as large as fits.
+fn caption(p: &Painter, r: Rect, at: Pos2, text: &str, color: Color32) {
+    let room = r.width() - 4.;
+    let w = p.layout_no_wrap(text.into(), FontId::proportional(10.), color).size().x / 10.;
+    let size = caption_size(w, room);
+    let galley = p.layout_no_wrap(text.into(), FontId::proportional(size), color);
+    let at = at - galley.size() * 0.5;
+    // Still too long at the smallest size: clip to the button.
+    p.with_clip_rect(r).galley(at, galley, color);
+}
 
 fn tools(list: &[Tool]) -> Vec<Choice> {
     list.iter().map(|&t| Choice::Tool(t)).collect()
@@ -63,7 +92,7 @@ pub fn groups() -> Vec<Group> {
     ]);
     drawing.extend(tools(&[Pen(false), Pen(true)]));
     vec![
-        g("select", "Selection", tools(&[Select, Lasso])),
+        g("select", "Selection", tools(&[Select, Lasso, Perspective])),
         g("erase", "Eraser", tools(&[Erase])),
         g("pan", "Pan", tools(&[Pan])),
         g("text", "Text", tools(&[Text])),
@@ -126,14 +155,16 @@ pub fn groups() -> Vec<Group> {
         g("template", "Templates", vec![Choice::Library]),
         // Mass Fragmentation, Synthesis and Retrosynthesis cuts (R4-2).
         g("fragment", "Fragmentation", tools(&[MassFrag, SynthCut(false), SynthCut(true)])),
-        // Query Tools flyout (R4-5).
+        // Query Tools flyout (R4-5); the reaction map lives only here (R5-1).
         g("query", "Query tools", {
             let mut v: Vec<Choice> =
                 crate::enhanced::QueryTool::ALL.iter().map(|&t| Choice::Tool(Query(t))).collect();
             v.push(Choice::Tool(AtomMap));
             v
         }),
-        g("tlc", "Chromatography, reaction map and table", tools(&[Tlc, Gel, AtomMap, Table])),
+        g("tlc", "Chromatography", tools(&[Tlc, Gel])),
+        // The Table tool has its own button (R5-1).
+        g("table", "Table", tools(&[Table])),
     ]
 }
 /// Index of the variant a group button shows.
@@ -397,6 +428,22 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
                 p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(0.8, color));
             }
         }
+        Perspective => {
+            // A ring seen at a tilt around a vertical axis, with a turn arrow.
+            let pts: Vec<_> = (0..=6)
+                .map(|i| {
+                    let t = i as f32 * std::f32::consts::TAU / 6.;
+                    o + vec2(10. * t.cos(), 4. * t.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, Stroke::new(1.3, color)));
+            p.line_segment([o + vec2(0., -10.), o + vec2(0., 10.)], Stroke::new(1., color));
+            p.add(Shape::convex_polygon(
+                vec![o + vec2(3., 6.5), o + vec2(-2., 4.), o + vec2(3., 1.5)],
+                color,
+                Stroke::NONE,
+            ));
+        }
         Gel => {
             let r = Rect::from_center_size(o, vec2(22., 20.));
             p.rect_stroke(r, 1., Stroke::new(1.2, color), StrokeKind::Inside);
@@ -470,19 +517,17 @@ fn choice_button(ed: &mut Editor, ui: &mut Ui, c: Choice, size: Vec2) -> Respons
         },
     );
     paint_choice(p, r.center() - vec2(0., 5.), c, active);
-    p.text(
-        r.center() + vec2(0., size.y * 0.33),
-        Align2::CENTER_CENTER,
-        c.short(),
-        FontId::proportional(8.5),
-        if active { BLUE } else { INK },
-    );
+    caption(p, r, r.center() + vec2(0., size.y * 0.33), c.short(), if active { BLUE } else { INK });
     let key = c.hint().trim_matches(|ch| ch == '(' || ch == ')');
-    resp.on_hover_text(if key.is_empty() {
+    if resp.hovered() {
+        ed.cmds.hint = Some(crate::toolhelp::palette_hint(c, key));
+    }
+    let tip = if key.is_empty() {
         c.name().to_string()
     } else {
         format!("{}   [{key}]", c.name())
-    })
+    };
+    resp.on_hover_text(format!("{tip}\n{}", crate::toolhelp::help(c)))
 }
 /// The flyout grid for one group; returns the variant clicked.
 fn flyout_grid(ed: &mut Editor, ui: &mut Ui, g: &Group) -> Option<usize> {
@@ -520,7 +565,7 @@ pub fn show(ed: &mut Editor, ui: &mut Ui) {
                 let active_member = g.choices.iter().copied().find(|&c| ed.is_choice(c));
                 let c = active_member.unwrap_or_else(|| shown(&map, g));
                 let active = active_member.is_some();
-                let (r, resp) = ui.allocate_exact_size(vec2(48., 40.), Sense::click_and_drag());
+                let (r, resp) = ui.allocate_exact_size(BUTTON, Sense::click_and_drag());
                 let p = ui.painter();
                 p.rect_filled(
                     r,
@@ -536,22 +581,17 @@ pub fn show(ed: &mut Editor, ui: &mut Ui) {
                 if active {
                     p.rect_stroke(r, 4., Stroke::new(1., BLUE), StrokeKind::Inside);
                 }
-                paint_choice(p, r.center() - vec2(0., 6.), c, active);
-                p.text(
-                    r.center() + vec2(0., 13.),
-                    Align2::CENTER_CENTER,
-                    c.short(),
-                    FontId::proportional(9.),
-                    if active { BLUE } else { INK },
-                );
-                let corner = Rect::from_min_max(r.right_bottom() - vec2(9., 9.), r.right_bottom());
+                paint_choice(p, r.center() - vec2(0., 7.), c, active);
+                caption(p, r, r.center() + vec2(0., 14.), c.short(), if active { BLUE } else { INK });
+                let corner = corner_rect(r);
                 if g.choices.len() > 1 {
-                    let ink = if active { BLUE } else { Color32::from_gray(120) };
+                    let ink = if active { BLUE } else { Color32::from_gray(100) };
+                    let t = TRIANGLE;
                     p.add(Shape::convex_polygon(
                         vec![
                             r.right_bottom() - vec2(2., 2.),
-                            r.right_bottom() - vec2(7., 2.),
-                            r.right_bottom() - vec2(2., 7.),
+                            r.right_bottom() - vec2(2. + t, 2.),
+                            r.right_bottom() - vec2(2., 2. + t),
                         ],
                         ink,
                         Stroke::NONE,
@@ -579,24 +619,12 @@ pub fn show(ed: &mut Editor, ui: &mut Ui) {
                 } else if st.press.is_some_and(|(pg, _)| pg == gi) {
                     st.press = None
                 }
-                let tip = format!(
-                    "{}: {}{}",
-                    g.name,
-                    c.name(),
-                    if g.choices.len() > 1 {
-                        "\nHold or click the corner for more"
-                    } else {
-                        ""
-                    }
-                );
+                // Name, key and gesture help (R5-1, `toolhelp`).
+                let key = c.hint().trim_matches(|ch| ch == '(' || ch == ')');
+                let tip = crate::toolhelp::palette_tooltip(g.name, c, key, g.choices.len() > 1);
                 let resp = resp.on_hover_text(tip);
                 if resp.hovered() {
-                    let key = c.hint().trim_matches(|ch| ch == '(' || ch == ')');
-                    ed.cmds.hint = Some(if key.is_empty() {
-                        c.name().to_string()
-                    } else {
-                        format!("{} [{key}]", c.name())
-                    });
+                    ed.cmds.hint = Some(crate::toolhelp::palette_hint(c, key));
                 }
                 if resp.clicked() {
                     let at = resp.interact_pointer_pos().unwrap_or(r.center());

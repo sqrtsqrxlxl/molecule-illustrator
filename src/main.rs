@@ -27,6 +27,8 @@ mod figure_xml;
 mod print;
 mod pagedef;
 mod pagesize;
+mod perspective;
+mod embed3d;
 mod docsettings;
 mod stylesheets;
 mod printing;
@@ -49,7 +51,9 @@ mod isotopes;
 mod labels;
 mod linked;
 mod iupac;
+mod iupac_ext;
 mod inchi;
+mod insert;
 mod ringsys;
 mod layout;
 mod mapping;
@@ -89,6 +93,7 @@ mod template_sets;
 mod textfmt;
 mod tlc;
 mod chrom;
+mod chrom_lanes;
 mod gel;
 mod transform;
 mod warnings;
@@ -111,6 +116,16 @@ mod fragment;
 mod tests_r4_2;
 mod table;
 mod annotate;
+mod toolhelp;
+mod savefmt;
+mod atombar;
+mod migrate;
+mod docprops;
+mod welcome;
+#[cfg(test)]
+mod tests_r5_1;
+#[cfg(test)]
+mod tests_r5_5;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::ELEMENTS;
@@ -178,7 +193,13 @@ impl Editor {
             doc: d,
             fit: true,
             source: Some(path.clone()),
-            path: (ext == "bond").then_some(path),
+            path: (ext == "bond").then_some(path.clone()),
+            // Objects Bondpaper drops on reading make Save ask before
+            // writing over the file (R5-1 review).
+            save_flow: savefmt::SaveFlow {
+                unread: savefmt::unread_in(&path),
+                ..Default::default()
+            },
             status: if ext == "sdf" {
                 "2D only • SDF metadata omitted".into()
             } else if ext == "bond" {
@@ -191,65 +212,20 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
-        let image = imgexport::ImageFormat::from_ext(ext);
-        if image.is_none() {
-            files::check_plates(&self.doc, ext)?;
-        }
-        let bytes = if ext == "pdf" {
-            print::pdf(&self.doc, self.colors, &self.file_label())?
-        } else if let Some(f) = image {
-            // PNG, BMP, TIF, JPG, GIF, EMF and EPS (WP-G).
-            imgexport::export(&self.doc, f, self.colors, imgexport::ImageOptions::saved())?
-        } else if ext == "cdx" {
-            self.doc.to_cdx()?
-        } else {
-            match ext {
-                "svg" => self.doc.svg(self.colors),
-                // Stereo flag options may ask for V3000 (R4-3).
-                "mol" => prefs::molfile(&self.doc)?,
-                "rxn" => self.doc.to_rxn()?,
-                "sdf" => self.doc.to_sdf()?,
-                "rdf" => rdf::write(&self.doc)?,
-                "rgf" => rdf::rgfile(&self.doc)?,
-                "smi" => self.doc.smiles()?,
-                "cml" => cml::write(&self.doc)?,
-                "cdxml" => {
-                    self.doc.check_unmapped()?;
-                    self.doc.cdxml()
-                }
-                _ => serde_json::to_string_pretty(&self.doc).map_err(|e| e.to_string())?,
-            }
-            .into_bytes()
-        };
-        // A CDXML save from File ▸ Save (Open/Save ▸ save format) becomes
-        // the document's file (R4-3).
-        let native_cdxml = ext == "cdxml" && prefs::native_save();
-        let old = if !save_as && ext == "bond" {
-            self.path.clone()
-        } else if !save_as && native_cdxml {
-            self.source
-                .clone()
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cdxml")))
-        } else {
-            None
-        };
-        let Some(mut p) = old.or_else(|| {
-            docstyle::dialog()
-                .add_filter(ext, &[ext])
-                .set_file_name(format!("Structure.{ext}"))
-                .save_file()
-        }) else {
+        // File ▸ Save / Save As (Open/Save ▸ save format) saves the document
+        // itself; Export writes a copy (R4-3, R5-1).
+        let native = prefs::native_save();
+        let old = if save_as || !native { None } else { savefmt::target(self, ext) };
+        let Some(p) = old.or_else(|| savefmt::dialog(self, ext, native)) else {
             return Ok(false);
         };
-        if p.extension().is_none() {
-            p.set_extension(ext);
-            if p.exists() {
-                return Err("File exists. Select it explicitly to overwrite.".into());
-            }
-        }
-        if !p.extension().unwrap_or_default().eq_ignore_ascii_case(ext) {
-            return Err(format!("Choose a .{ext} filename"));
-        }
+        self.write_to(p, ext, native)
+    }
+    /// Writes to `p`; its extension selects the writer (R5-1).
+    fn write_to(&mut self, p: PathBuf, ext: &str, native: bool) -> files::Result<bool> {
+        let (p, ext) = savefmt::resolve(p, ext);
+        let ext = ext.as_str();
+        let bytes = savefmt::encode(&self.doc, ext, self.colors, &self.file_label())?;
         atomic_save(&p, &bytes)?;
         docstyle::remember(&p);
         self.status = format!("Saved {}", p.file_name().unwrap().to_string_lossy());
@@ -270,14 +246,19 @@ impl Editor {
                 self.status += &format!(" · {note}");
             }
         }
-        if ext == "bond" {
+        // A saved document follows its file: .bond becomes the project path,
+        // the other writable formats the file Save writes back to.
+        if native && savefmt::IN_PLACE.contains(&ext) {
             shell::remember_recent(&p);
-            self.source = None;
-            self.path = Some(p);
-            self.saved = self.doc.clone()
-        } else if native_cdxml {
-            shell::remember_recent(&p);
-            self.source = Some(p);
+            // The file now holds only what Bondpaper wrote.
+            self.save_flow.unread = None;
+            if ext == "bond" {
+                self.source = None;
+                self.path = Some(p);
+            } else {
+                self.path = None;
+                self.source = Some(p);
+            }
             self.saved = self.doc.clone()
         }
         Ok(true)
@@ -374,6 +355,7 @@ impl Editor {
         self.help = open;
     }
     fn draw_ui(&mut self, ctx: &Context) {
+        welcome::apply_theme(ctx);
         let dirty = self.doc != self.saved;
         if self.pending.is_none()
             && self.error.is_none()
@@ -383,6 +365,7 @@ impl Editor {
             && !self.sequence.open
             && !self.labels.modal_open()
             && !self.dialog_open()
+            && self.save_flow.question.is_none()
         {
             self.keys(ctx)
         }
@@ -401,72 +384,8 @@ impl Editor {
             }
             ui.add_space(4.);
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Bondpaper").strong().color(BLUE));
-                ui.separator();
-                ui.strong("Atoms");
-                for (i, e) in ELEMENTS.iter().take(18).enumerate() {
-                    if ui
-                        .add_sized(
-                            [32., 26.],
-                            Button::new(RichText::new(e.0).color(color(e.0)).strong())
-                                .selected(self.tool == Atom(i)),
-                        )
-                        .clicked()
-                    {
-                        self.tool = Atom(i);
-                        self.selection = Default::default()
-                    }
-                }
-                if ui
-                    .button("Table")
-                    .on_hover_text("Periodic table (Ctrl+Shift+T)")
-                    .clicked()
-                {
-                    self.open_table()
-                }
-                ui.menu_button("Atom", |ui| self.atom_menu(ui));
-                ui.menu_button("Label", |ui| self.label_menu(ui));
-                ui.menu_button("Isotope", |ui| self.isotope_menu(ui));
-                if ui
-                    .selectable_label(self.tool == Number, "Numbers")
-                    .clicked()
-                {
-                    self.start_numbering()
-                }
-                ui.menu_button("Map", |ui| self.map_menu(ui));
-                ui.menu_button("Query", |ui| self.query_menu(ui));
-                ui.menu_button("More", |ui| {
-                    for (i, e) in ELEMENTS.iter().enumerate().skip(18).take(3) {
-                        if ui.button(e.0).clicked() {
-                            self.tool = Atom(i);
-                            self.selection = Default::default();
-                            ui.close_menu()
-                        }
-                    }
-                });
-                if ui.button("Templates").clicked() {
-                    self.library.open = true;
-                    self.library.reload()
-                }
-                if self.tool == Template {
-                    ui.label(&self.library.name);
-                }
-                if self.tool == Text {
-                    ui.small("Click to add or edit a caption");
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .toggle_value(&mut self.analysis_open, "Analyze")
-                        .changed()
-                        && !self.doc.atoms.is_empty()
-                    {
-                        self.fit = true
-                    }
-                    ui.checkbox(&mut self.colors, "Color");
-                    ui.checkbox(&mut self.grid, "Grid");
-                });
-            });
+            // Compact atom bar that fits a 1366 px window (R5-1, atombar.rs).
+            self.atom_bar(ui);
             ui.add_space(4.);
         });
         self.toolbars_ui(ctx);
@@ -501,9 +420,18 @@ impl Editor {
                     self.selection.len()
                 ));
                 ui.separator();
-                match &self.cmds.hint {
-                    Some(h) => ui.colored_label(BLUE, h),
-                    None => ui.label(&self.status),
+                // Hover hint, key miss, last message or the tool's gesture
+                // help (R5-1, toolhelp.rs).
+                match self.status_line() {
+                    toolhelp::Line::Hint(h) => ui.colored_label(BLUE, h),
+                    toolhelp::Line::Miss(m) => {
+                        // Repaint when the message is due to go, even
+                        // without input (R5 review).
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f32(toolhelp::MISS_SECONDS));
+                        ui.colored_label(Color32::from_rgb(170, 90, 0), m)
+                    }
+                    toolhelp::Line::Status(m) => ui.label(m),
+                    toolhelp::Line::Help(h) => ui.label(RichText::new(h).color(Color32::from_gray(90))),
                 };
                 if !self.doc.atoms.is_empty() {
                     let (f, m) = self.doc.summary();
@@ -519,7 +447,7 @@ impl Editor {
         // sets the next one.
         self.cmds.hint = None;
         if prefs::get().show_palette {
-            SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Alt   Free angle & length\nSpace   Marquee (hold: pan)\nRight click   Context menu\nEsc   Deselect\nF6   Whole drawing\nF1   Help contents");});});
+            SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Hover + type O   Label an atom\nAlt   Free angle & length\nSpace   Marquee (hold: pan)\nRight click   Context menu\nEsc   Deselect\nF6   Whole drawing\nF1   Help contents");});});
         }
         if self.analysis_open {
             SidePanel::right("analysis")
@@ -529,6 +457,8 @@ impl Editor {
                     ScrollArea::vertical().show(ui, |ui| self.inspect(ui));
                 });
         }
+        // View ▸ Templates strips beside the canvas (R5-5).
+        self.template_strips_ui(ctx);
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| self.canvas(ui));
@@ -557,6 +487,8 @@ impl Editor {
         self.text_ui(ctx);
         self.dialogs_ui(ctx);
         self.name_dialogs_ui(ctx);
+        self.doc_properties_ui(ctx);
+        self.welcome_ui(ctx);
         if let Some(e) = self.error.clone() {
             Modal::new(Id::new("error")).show(ctx, |ui| {
                 ui.heading("File error");
@@ -565,12 +497,15 @@ impl Editor {
                     self.error = None
                 }
             });
+        } else if self.save_flow.question.is_some() {
+            self.save_question_ui(ctx)
         } else if let Some(cmd) = self.pending {
             Modal::new(Id::new("save")).show(ctx, |ui| {
                 ui.heading(format!("Save changes to {}?", self.filename()));
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() && self.save("bond", false) {
-                        self.run(cmd, ctx)
+                    if ui.button("Save").clicked() {
+                        // Saves in the document's own format (R5-1).
+                        self.save_native(false, Some(cmd));
                     }
                     if ui.button("Discard").clicked() {
                         self.run(cmd, ctx)
@@ -590,6 +525,8 @@ mod tests_review;
 #[cfg(test)]
 mod tests_r4_4;
 #[cfg(test)]
+mod tests_r5_3;
+#[cfg(test)]
 mod tests_wpb;
 #[cfg(test)]
 mod tests_wpa;
@@ -600,8 +537,16 @@ mod tests_r43;
 #[cfg(test)]
 mod tests_r4_8;
 #[cfg(test)]
+mod tests_r5_4;
+#[cfg(test)]
 mod tests_r4_5;
 #[cfg(test)]
 mod tests_r4_6;
 #[cfg(test)]
 mod tests_r4_7;
+#[cfg(test)]
+mod tests_r5_2;
+#[cfg(test)]
+mod tests_r5_6;
+#[cfg(test)]
+mod tests_r5_review;

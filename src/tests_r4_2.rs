@@ -332,7 +332,8 @@ fn chemical_properties_report_and_rows() {
     assert!(get("Boiling point (Joback)").starts_with("337.3 K"));
     assert!(get("Melting point (Joback)").starts_with("173.1 K"));
     assert!(get("LogS (ESOL)").contains("mol/L"));
-    assert_eq!(get("pKa"), "not available");
+    // R5-6: pKa is now estimated by functional class (was "not available").
+    assert_eq!(get("pKa, most acidic site"), "≈ 16.0 (alcohol, estimate)");
     e.properties_report(&p);
     let c = e.doc.notes.last().unwrap();
     assert!(c.1.contains("Formula: C2H6O") && c.1.contains("Boiling point (Joback): 337.3 K"));

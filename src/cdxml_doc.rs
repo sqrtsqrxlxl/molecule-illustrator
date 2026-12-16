@@ -108,7 +108,7 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
     );
     *id += 1;
     for lane in &p.lanes {
-        s += &format!(r#"<tlclane id="{id}" BondpaperLabel="{}">"#, escape(&lane.label));
+        s += &format!(r#"<tlclane id="{id}" BondpaperLabel="{}"{}>"#, escape(&lane.label), crate::tlc::lane_xml_extra(lane, k));
         *id += 1;
         for spot in &lane.spots {
             s += &format!(
@@ -185,9 +185,10 @@ pub fn write(d: &Doc) -> String {
                 continue;
             }
             x += &format!(
-                r#"<n id="{}" p="{}" {}{}{}/>"#,
+                r#"<n id="{}" p="{}"{} {}{}{}/>"#,
                 j + 2,
                 pos(d.atoms[j].p),
+                crate::perspective::cdxml_xyz(d, j, &pos(d.atoms[j].p), k),
                 crate::attach::cdxml_attributes(d, j)
                     .unwrap_or_else(|| atom_attributes(&d.atoms[j])),
                 color_attribute(d.atoms[j].color, &mut colors),
@@ -400,7 +401,7 @@ pub fn write(d: &Doc) -> String {
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
-    s + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>"
+    s + &crate::docprops::cdxml(d, &mut next) + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>"
 }
 
 // ------------------------------------------------------------------ reading
@@ -493,6 +494,7 @@ pub fn plate_from(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Result<
                 .attribute("BondpaperLabel")
                 .map(|s| s.chars().take(64).collect())
                 .unwrap_or_else(|| ((b'A' + (i % 26) as u8) as char).to_string()),
+            offset: crate::tlc::lane_offset_from(l, scale),
             spots: l
                 .children()
                 .filter(|s| s.has_tag_name("tlcspot"))

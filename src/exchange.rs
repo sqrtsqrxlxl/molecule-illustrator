@@ -244,6 +244,16 @@ pub fn autoscale(d: &mut Doc, target: f32) -> f32 {
     }
     let c = (lo + hi) * 0.5;
     crate::selection::Selection::all(d).map(d, |v: V| c + (v - c) * k);
+    // Shrinking must not leave a figure axis under the 1-unit minimum that
+    // `Figure::valid` (and so `.bond` loading) requires.
+    for f in &mut d.figures {
+        for axis in [&mut f.x, &mut f.y] {
+            let len = axis.length();
+            if len > 0. && len < 1. {
+                *axis /= len
+            }
+        }
+    }
     for note in &mut d.notes {
         for (_, face) in &mut note.2.runs {
             if let Some(s) = &mut face.size {

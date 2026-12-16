@@ -2535,11 +2535,12 @@ fn iupac_structure_to_name() {
     // Atom order and Kekule form do not matter.
     assert_eq!(iupac_name("C1=CC(=CC=C1C)Cl"), "1-chloro-4-methylbenzene");
     assert_eq!(iupac_name("CCC(C)(C)CC"), "3,3-dimethylpentane");
-    // Unsupported: no carbon, anhydrides, lactams. (Fused rings,
-    // heterocycles and phosphanes are named since R4-1.)
-    for smi in ["O", "CC(=O)OC(C)=O", "O=C1CCCN1"] {
-        assert_eq!(iupac::name(&Doc::from_smiles(smi).unwrap()), None, "{smi}");
-    }
+    // Unsupported: no carbon. (Fused rings, heterocycles and phosphanes
+    // are named since R4-1; anhydrides and lactams since R5-2, as the
+    // reference program names them.)
+    assert_eq!(iupac::name(&Doc::from_smiles("O").unwrap()), None);
+    assert_eq!(iupac_name("CC(=O)OC(C)=O"), "ethanoic anhydride");
+    assert_eq!(iupac_name("O=C1CCCN1"), "pyrrolidin-2-one");
 }
 #[test]
 fn iupac_name_to_structure() {

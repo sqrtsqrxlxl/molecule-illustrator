@@ -236,6 +236,8 @@ pub fn scale_doc(d: &mut Doc, s: &Selection, anchor: V, sx: f32, sy: f32) {
     for &i in &s.arrows {
         d.arrows[i].3 *= (sx * sy).sqrt()
     }
+    let atoms = s.atom_set(d);
+    crate::perspective::scale_z(d, &atoms, (sx * sy).abs().sqrt());
 }
 
 /// Result of dragging handle `h` from `p` to `q`.

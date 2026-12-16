@@ -88,17 +88,23 @@ pub fn read_doc(path: &Path) -> Result<Doc> {
 
 /// Help ▸ Contents: docs/guide.md as a standalone HTML page.
 pub fn help_html() -> String {
+    render_html("Bondpaper Help", include_str!("../docs/guide.md"))
+}
+/// The guide's Markdown subset (headings, paragraphs, `- ` lists, fenced
+/// code) as a standalone HTML page called `title`.
+pub fn render_html(title: &str, md: &str) -> String {
     fn esc(s: &str) -> String {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     }
-    let mut out = String::from(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Bondpaper Help</title>\
-         <style>body{font-family:Segoe UI,sans-serif;max-width:52em;margin:2em auto;line-height:1.5;color:#18243a}\
-         code,pre{background:#eef2f7;border-radius:3px}pre{padding:.6em}h2,h3{color:#1a5fcd}</style></head><body>\n",
+    let mut out = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{}</title>\
+         <style>body{{font-family:Segoe UI,sans-serif;max-width:52em;margin:2em auto;line-height:1.5;color:#18243a}}\
+         code,pre{{background:#eef2f7;border-radius:3px}}pre{{padding:.6em}}h2,h3{{color:#1a5fcd}}</style></head><body>\n",
+        esc(title)
     );
     let mut in_list = false;
     let mut in_code = false;
-    for line in include_str!("../docs/guide.md").lines() {
+    for line in md.lines() {
         if line.starts_with("```") {
             if in_list {
                 out += "</ul>\n";

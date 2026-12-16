@@ -4,9 +4,11 @@
 //!
 //! Implemented rules: 1a (atomic number) and 2 (mass number); ties between
 //! two constitutionally identical ligands are then broken by rule 3 (a Z
-//! double bond precedes E) and rule 5 (R precedes S), the latter giving
-//! pseudo-asymmetric centres the lowercase descriptors r/s (WP-I). Rule 4
-//! (like/unlike descriptor pairs) is not implemented.
+//! double bond precedes E), rule 4 (4a: chirality centres before
+//! pseudo-asymmetric ones in the same sphere; 4b: like
+//! descriptor pairs before unlike ones; 4c: r before s; R5-2) and rule 5
+//! (R precedes S), the last giving pseudo-asymmetric centres the lowercase
+//! descriptors r/s (WP-I) when the two branches are mirror images.
 //!
 //! Show Stereochemistry is per object (WP-I): `Atom::stereo_shown` and
 //! `BondMeta::stereo_shown` override the view toggle; forced indicators are
@@ -202,7 +204,7 @@ impl Graph {
         let mut out = vec![];
         while let Some((x, depth)) = queue.pop_front() {
             if let Some(c) = centre[x] {
-                out.push((depth, c.to_ascii_uppercase()))
+                out.push((depth, c))
             }
             for &(y, _) in &self.adj[x] {
                 if let Some(&(_, _, c)) = bond.iter().find(|b| (b.0 == x && b.1 == y) || (b.0 == y && b.1 == x)) {
@@ -248,6 +250,65 @@ impl Graph {
         }
         None
     }
+}
+
+/// Ranks two constitutionally identical branches by their stereo
+/// descriptors ((sphere, descriptor) lists, nearest first): Some((x
+/// first, pseudo-asymmetric)) or None when the rules cannot decide.
+pub(crate) fn rules_3_to_5(sx: &[(usize, char)], sy: &[(usize, char)]) -> Option<(bool, bool)> {
+    let part = |s: &[(usize, char)], ez: bool| -> Vec<(usize, char)> {
+        s.iter().copied().filter(|e| matches!(e.1, 'E' | 'Z') == ez).collect()
+    };
+    // Rule 3: Z precedes E.
+    let (ex, ey) = (part(sx, true), part(sy, true));
+    if let Some((a, b)) = ex.iter().zip(&ey).find(|(a, b)| a != b) {
+        if a.0 != b.0 {
+            return None;
+        }
+        return match (a.1, b.1) {
+            ('Z', 'E') => Some((true, false)),
+            ('E', 'Z') => Some((false, false)),
+            _ => None,
+        };
+    }
+    if ex.len() != ey.len() {
+        return None;
+    }
+    let (cx, cy) = (part(sx, false), part(sy, false));
+    // Constitutionally identical branches have their stereogenic units in
+    // the same spheres; anything else is an undefined centre in the drawing.
+    if cx.len() != cy.len() || cx.iter().zip(&cy).any(|(a, b)| a.0 != b.0) {
+        return None;
+    }
+    // Rule 4a: at the same sphere a chirality centre (R/S) precedes a
+    // pseudo-asymmetric one (r/s).
+    for (a, b) in cx.iter().zip(&cy) {
+        let (ua, ub) = (a.1.is_ascii_uppercase(), b.1.is_ascii_uppercase());
+        if ua != ub {
+            return Some((ua, false));
+        }
+    }
+    // Rule 4b: like pairs (relative to the first descriptor) before unlike.
+    let rel = |c: &[(usize, char)]| -> Vec<bool> {
+        let r = c.iter().find(|e| e.1.is_ascii_uppercase()).map(|e| e.1);
+        c.iter().filter(|e| e.1.is_ascii_uppercase()).map(|e| Some(e.1) == r).collect()
+    };
+    if let Some((a, _)) = rel(&cx).iter().zip(&rel(&cy)).find(|(a, b)| a != b) {
+        return Some((*a, false));
+    }
+    // Rule 4c: r precedes s.
+    let low = |c: &[(usize, char)]| -> Vec<char> { c.iter().map(|e| e.1).filter(char::is_ascii_lowercase).collect() };
+    if let Some((a, _)) = low(&cx).iter().zip(&low(&cy)).find(|(a, b)| a != b) {
+        return Some((*a == 'r', false));
+    }
+    // Rule 5: R precedes S; mirror-image branches make the centre pseudo-asymmetric.
+    let (a, _) = cx.iter().zip(&cy).find(|(a, b)| a.1 != b.1)?;
+    let mirror = cx.iter().zip(&cy).all(|(a, b)| match a.1 {
+        'R' => b.1 == 'S',
+        'S' => b.1 == 'R',
+        c => b.1 == c,
+    });
+    Some((a.1 == 'R', mirror))
 }
 
 fn det(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
@@ -400,8 +461,8 @@ impl Doc {
                     .push((k, if sides[0] * sides[1] > 0. { 'Z' } else { 'E' }));
             }
         }
-        // Rules 3 and 5 for centres with two constitutionally identical
-        // ligands: Z before E (true centre, R/S), R before S (r/s).
+        // Rules 3 to 5 for centres with two constitutionally identical
+        // ligands (see `rules_3_to_5`).
         let mut centre = vec![None; self.atoms.len()];
         for &(i, c) in &out.centres {
             centre[i] = c
@@ -419,18 +480,8 @@ impl Doc {
                 continue;
             };
             let (sx, sy) = (g.signature(i, x, &centre, &bond), g.signature(i, y, &centre, &bond));
-            let Some((a, b)) = sx.iter().zip(&sy).find(|(a, b)| a != b) else {
+            let Some((first_x, pseudo)) = rules_3_to_5(&sx, &sy) else {
                 continue;
-            };
-            if a.0 != b.0 {
-                continue;
-            }
-            let (first_x, pseudo) = match (a.1, b.1) {
-                ('Z', 'E') => (true, false),
-                ('E', 'Z') => (false, false),
-                ('R', 'S') => (true, true),
-                ('S', 'R') => (false, true),
-                _ => continue,
             };
             if !first_x {
                 order.swap(k, k + 1)
@@ -712,7 +763,7 @@ impl Editor {
                     self.selection.atoms = ids;
                     self.tool = Tool::Select
                 }
-                ui.small("CIP rules 1, 2, 3 (Z before E) and 5 (R before S: pseudo-asymmetric r/s); rule 4 is not applied.");
+                ui.small("CIP rules 1, 2, 3 (Z before E), 4 (like before unlike, r before s) and 5 (R before S: pseudo-asymmetric r/s).");
             },
         );
     }

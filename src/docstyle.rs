@@ -388,6 +388,9 @@ pub fn apply_preset(d: &mut Doc, p: &Preset) {
                 scaled.size = plate.size * k;
                 scaled.base = plate.base * k;
                 scaled.front = plate.front * k;
+                for lane in &mut scaled.lanes {
+                    lane.offset *= k
+                }
                 for spot in scaled.lanes.iter_mut().flat_map(|l| &mut l.spots) {
                     spot.size = (spot.size * k).clamp(1., 60.)
                 }
