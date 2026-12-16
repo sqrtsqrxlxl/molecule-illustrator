@@ -228,6 +228,10 @@ pub struct Figure {
     /// Repeat count or label of a paired bracket.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// Query semantics: polymer bracket usage or alternative group (WP-I,
+    /// `crate::brackets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Box<crate::brackets::Semantic>>,
 }
 
 pub fn regular(n: usize) -> Vec<Vec2> {
@@ -412,6 +416,7 @@ impl Figure {
             vertices: if kind == Polygon { regular(6) } else { vec![] },
             shadow: false,
             label: String::new(),
+            semantic: None,
         }
     }
     pub fn valid(&self) -> bool {
@@ -428,6 +433,7 @@ impl Figure {
             }
             && (0.25..=16.).contains(&self.pen.width)
             && self.label.chars().count() <= 64
+            && self.semantic.as_ref().is_none_or(|s| s.valid())
             && self.x.length() >= 1.
             && if self.kind.linear() {
                 self.y == Vec2::ZERO

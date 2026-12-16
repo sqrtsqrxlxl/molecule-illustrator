@@ -34,6 +34,10 @@ pub enum Tool {
     Tlc,
     /// Pen tools (WP-C): Draw Curve (`false`) and Edit Curve (`true`).
     Pen(bool),
+    /// Reaction atom-to-atom map tool (WP-F, `crate::reaction_map`).
+    AtomMap,
+    /// Query tools (WP-I): Free Site, Alternative Group, stereo flags.
+    Query(crate::enhanced::QueryTool),
 }
 use Tool::*;
 impl Tool {
@@ -84,6 +88,8 @@ impl Tool {
             Tlc => "TLC plate",
             Pen(false) => "Draw curve",
             Pen(true) => "Edit curve",
+            AtomMap => "Reaction map",
+            Query(t) => t.name(),
         }
     }
 }
@@ -176,6 +182,10 @@ pub struct Editor {
     pub color_ui: crate::colors::ColorUi,
     /// Character Map, text dialogs and analysis decimals (WP-B).
     pub text_tools: crate::textfmt::TextTools,
+    /// Pasted ChemDraw drawing waiting on the Change Settings question (WP-A).
+    pub paste_settings: Option<Box<Doc>>,
+    /// View ▸ Show Reaction Interpretation (WP-F).
+    pub rxn_view: crate::reaction_view::ViewState,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -236,6 +246,8 @@ impl Default for Editor {
             warn: Default::default(),
             color_ui: Default::default(),
             text_tools: Default::default(),
+            paste_settings: None,
+            rxn_view: Default::default(),
         }
     }
 }
@@ -326,10 +338,14 @@ impl Editor {
                 rgb: f.rgb,
             })
         }
+        let first_note = d.notes.len();
         for note in &mut self.clip.notes {
             note.0 += delta;
             d.notes.push(note.clone())
         }
+        // Linked captions describe the pasted molecules, not the originals.
+        crate::linked::remap(&mut d.notes[first_note..], |a| Some(a + offset));
+        crate::linked::copy_flags(&self.clip, &mut d, |a| Some(a + offset));
         for f in &mut self.clip.figures {
             f.center += delta;
             d.figures.push(f.clone())
@@ -384,6 +400,7 @@ impl Editor {
             }
             Select | Lasso => return self.select_drag(p, q, false),
             Erase if crate::symbols::erase(&mut d, p, self.zoom) => {}
+            Erase if crate::enhanced::erase(&mut d, p, self.zoom, self.stereo.show) => {}
             Erase => match h {
                 Hit::Graphic(i) => {
                     crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, i)
@@ -404,6 +421,10 @@ impl Editor {
                         d.click_bond(i, k);
                         return (d, ids);
                     }
+                }
+                // A hydrogen bond starts at an explicit H (WP-E).
+                if k == 17 && !crate::gestures::hbond_start(&d, p, self.zoom) {
+                    return (d, ids);
                 }
                 if click {
                     let i = d.vertex(a);
@@ -466,7 +487,9 @@ impl Editor {
                     self.tlc.active.set(Some(k))
                 }
             }
+            Query(t) => crate::enhanced::gesture(self, t, &mut d, &mut ids, p, q, free),
             Pan => {}
+            AtomMap => crate::reaction_map::gesture(self, &mut d, p, q),
         }
         (d, ids)
     }
@@ -527,7 +550,7 @@ impl Editor {
         let q = (pos - o) / z;
         crate::hotkeys::track_pointer(self, response.hovered(), q, pos);
         crate::rings::track(self, ui, q);
-        painter.rect_filled(r, 0., Color32::WHITE);
+        painter.rect_filled(r, 0., crate::docsettings::canvas_background(&self.doc));
         if self.grid {
             let mut gap = 24. * z;
             while gap < 15. {
@@ -648,8 +671,17 @@ impl Editor {
                         });
                         self.begin_caption(p, index);
                     } else {
+                        // Corner scale: ask about the settings (WP-E).
+                        let prompt = crate::gestures::prompt_for(self, p, q);
+                        if let Some(msg) = crate::gestures::hbond_refusal(self, p) {
+                            self.status = msg.into()
+                        }
                         self.selection = ids;
-                        self.change(d)
+                        let changed = d != self.doc;
+                        self.change(d);
+                        if changed {
+                            self.frame.prompt = prompt
+                        }
                     }
                 }
                 self.start = None
@@ -742,6 +774,7 @@ impl Editor {
             }
         }
         crate::warnings::paint(self, d, &painter, o, z);
+        crate::reaction_view::paint(self, d, &painter, o, z, q, response.hovered());
         crate::chains::overlay(self, &painter, o, z, q, free);
         crate::templates::drop_payload(self, &response, q);
         crate::labels::inline_editor(self, ui, &response, o, z);

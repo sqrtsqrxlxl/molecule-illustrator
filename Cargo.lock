@@ -348,6 +348,7 @@ dependencies = [
  "clipboard-win",
  "eframe",
  "emath",
+ "image",
  "pdf-writer",
  "resvg",
  "rfd",
@@ -356,6 +357,8 @@ dependencies = [
  "serde_json",
  "svg2pdf",
  "ttf-parser",
+ "weezl",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1262,6 +1265,8 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

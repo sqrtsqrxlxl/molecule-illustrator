@@ -19,6 +19,13 @@ pub struct PrintSetup {
     /// &l / &c / &r left / centre / right section, && a literal ampersand.
     pub header: String,
     pub footer: String,
+    /// Document type Poster: one large drawing tiled over the pages with
+    /// `overlap` points shared between neighbours and registration marks.
+    pub poster: bool,
+    pub overlap: f32,
+    pub marks: bool,
+    /// File ▸ Page Definition (crate::pagedef).
+    pub page_def: crate::pagedef::PageDef,
 }
 impl Default for PrintSetup {
     fn default() -> Self {
@@ -27,6 +34,10 @@ impl Default for PrintSetup {
             down: 1,
             header: String::new(),
             footer: String::new(),
+            poster: false,
+            overlap: 18.,
+            marks: true,
+            page_def: Default::default(),
         }
     }
 }
@@ -39,6 +50,7 @@ impl PrintSetup {
             && (1..=10).contains(&self.down)
             && self.header.chars().count() <= 256
             && self.footer.chars().count() <= 256
+            && (0.0..=144.).contains(&self.overlap)
             && !self
                 .header
                 .chars()
@@ -146,42 +158,147 @@ fn paper(s: &DrawingStyle) -> Vec2 {
 }
 
 /// Placement of the drawing over the page grid: page size, printable area of
-/// one page, points per drawing unit and the offset of the SVG origin within
-/// the whole printable area.
+/// one page, points per drawing unit, the offset of the SVG origin within
+/// the whole printable area, and the distance between neighbouring pages'
+/// printable areas (the area less the poster overlap).
 pub struct Layout {
     pub page: Vec2,
     pub area: Vec2,
     pub scale: f32,
     pub offset: Vec2,
+    pub step: Vec2,
+}
+impl Layout {
+    /// Printable area covered by the whole page grid.
+    pub fn total(&self, d: &Doc) -> Vec2 {
+        let n = vec2(d.print.across.max(1) as f32, d.print.down.max(1) as f32);
+        self.step * (n - Vec2::splat(1.)) + self.area
+    }
+    /// Page margin (the printable area is centred on the page).
+    pub fn margin(&self) -> f32 {
+        (self.page.x - self.area.x) * 0.5
+    }
 }
 pub fn layout(d: &Doc) -> Layout {
+    layout_at(d, None)
+}
+/// Like [`layout`]; `zoom` (Print ▸ Scaling) prints at that multiple of the
+/// document scale instead of fitting the drawing to the pages.
+pub fn layout_at(d: &Doc, zoom: Option<f32>) -> Layout {
     let s = d.style;
     let page = paper(&s);
     let m = s.margin.min(page.min_elem() * 0.4);
     let area = (page - Vec2::splat(2. * m)).max(Vec2::splat(1.));
-    let total = area * vec2(d.print.across.max(1) as f32, d.print.down.max(1) as f32);
+    let overlap = if d.print.poster {
+        d.print.overlap.clamp(0., area.min_elem() * 0.5)
+    } else {
+        0.
+    };
+    let step = area - Vec2::splat(overlap);
+    let n = vec2(d.print.across.max(1) as f32, d.print.down.max(1) as f32);
+    let total = step * (n - Vec2::splat(1.)) + area;
     let (lo, hi) = d.drawing_bounds();
     let size = if lo.x.is_finite() && hi.x >= lo.x {
         hi - lo + Vec2::splat(120.)
     } else {
         Vec2::splat(120.)
     };
-    let k = (total.x / size.x)
-        .min(total.y / size.y)
-        .min(s.scale)
-        .max(1e-4);
+    let rules = d.print.page_def.params();
+    let mut k = match zoom {
+        Some(z) => s.scale * z,
+        None => (total.x / size.x).min(total.y / size.y).min(s.scale),
+    };
+    if let Some(w) = rules.max_width {
+        k = k.min(w / size.x)
+    }
+    let k = k.max(1e-4);
+    let free = total - size * k;
+    use crate::pagedef::HAlign;
+    let x = match rules.h {
+        HAlign::Left => rules.indent.min(free.x.max(0.)),
+        HAlign::Center => free.x * 0.5,
+        HAlign::Right => free.x,
+    };
+    let y = if rules.top { 0. } else { free.y * 0.5 };
     Layout {
         page,
         area,
         scale: k,
-        offset: (total - size * k) * 0.5,
+        offset: vec2(x, y),
+        step,
     }
+}
+
+/// Registration and crop marks of one poster page, in page points: short
+/// trim ticks in the margins on every cut line that crosses the page (the
+/// middle of each overlap strip and the outer edges of the poster) and a
+/// target on the cut lines shared with a neighbour. Empty unless the
+/// document is a poster with marks on.
+pub fn poster_marks(d: &Doc, l: &Layout, col: usize, row: usize) -> Vec<(Vec2, Vec2)> {
+    if !d.print.poster || !d.print.marks {
+        return vec![];
+    }
+    let m = l.margin();
+    let total = l.total(d);
+    let overlap = l.area - l.step;
+    let cuts = |n: u8, step: f32, total: f32, overlap: f32| {
+        let mut v = vec![0.];
+        v.extend((1..n.max(1) as usize).map(|c| c as f32 * step + overlap * 0.5));
+        v.push(total);
+        v
+    };
+    let xs = cuts(d.print.across, l.step.x, total.x, overlap.x);
+    let ys = cuts(d.print.down, l.step.y, total.y, overlap.y);
+    let origin = vec2(col as f32 * l.step.x, row as f32 * l.step.y);
+    let inside = |v: f32, lo: f32, len: f32| v >= lo - 1e-3 && v <= lo + len + 1e-3;
+    // Tick length within the margin (or a short inward tick without margins).
+    let (a, b) = if m >= 6. { (m * 0.15, m * 0.85) } else { (0., 6.) };
+    let mut out = vec![];
+    let (w, h) = (l.page.x, l.page.y);
+    for &x in xs.iter().filter(|x| inside(**x, origin.x, l.area.x)) {
+        let px = m + x - origin.x;
+        out.push((vec2(px, a), vec2(px, b)));
+        out.push((vec2(px, h - a), vec2(px, h - b)));
+    }
+    for &y in ys.iter().filter(|y| inside(**y, origin.y, l.area.y)) {
+        let py = m + y - origin.y;
+        out.push((vec2(a, py), vec2(b, py)));
+        out.push((vec2(w - a, py), vec2(w - b, py)));
+    }
+    out
+}
+
+fn marks_svg(d: &Doc, l: &Layout, col: usize, row: usize) -> String {
+    let mut out = String::new();
+    let m = l.margin();
+    for (a, b) in poster_marks(d, l, col, row) {
+        out += &format!(
+            r##"<line x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}" stroke="#000000" stroke-width="0.4"/>"##,
+            a.x, a.y, b.x, b.y
+        );
+        // A registration target on interior cut lines.
+        let c = (a + b) * 0.5;
+        let interior = |v: f32, page: f32| v > m + 1e-3 && v < page - m - 1e-3;
+        if m >= 6. && (interior(a.x, l.page.x) && a.x == b.x || interior(a.y, l.page.y) && a.y == b.y)
+        {
+            let r = (m * 0.18).min(5.);
+            out += &format!(
+                r##"<circle cx="{:.3}" cy="{:.3}" r="{r:.3}" fill="none" stroke="#000000" stroke-width="0.4"/>"##,
+                c.x, c.y
+            );
+        }
+    }
+    out
 }
 
 /// One SVG per printed page, in reading order (left to right, top to bottom).
 pub fn page_svgs(d: &Doc, colored: bool, file: &str) -> Vec<String> {
+    page_svgs_at(d, colored, file, None)
+}
+/// [`page_svgs`] at a Print ▸ Scaling factor (see [`layout_at`]).
+pub fn page_svgs_at(d: &Doc, colored: bool, file: &str, zoom: Option<f32>) -> Vec<String> {
     let s = d.style;
-    let l = layout(d);
+    let l = layout_at(d, zoom);
     let m = (l.page.x - l.area.x) * 0.5;
     let svg = d.svg(colored);
     let when = now();
@@ -208,13 +325,14 @@ pub fn page_svgs(d: &Doc, colored: bool, file: &str) -> Vec<String> {
     for row in 0..d.print.down.max(1) as usize {
         for col in 0..d.print.across.max(1) as usize {
             let n = pages.len() + 1;
-            let x = m - col as f32 * l.area.x + l.offset.x;
-            let y = m - row as f32 * l.area.y + l.offset.y;
+            let x = m - col as f32 * l.step.x + l.offset.x;
+            let y = m - row as f32 * l.step.y + l.offset.y;
             pages.push(format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs><clipPath id="area"><rect x="{m}" y="{m}" width="{}" height="{}"/></clipPath></defs><g clip-path="url(#area)"><g transform="translate({x} {y}) scale({})">{svg}</g></g>{}{}</svg>"#,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs><clipPath id="area"><rect x="{m}" y="{m}" width="{}" height="{}"/></clipPath></defs><g clip-path="url(#area)"><g transform="translate({x} {y}) scale({})">{svg}</g></g>{}{}{}</svg>"#,
                 l.area.x,
                 l.area.y,
                 l.scale,
+                marks_svg(d, &l, col, row),
                 text(&d.print.header, (m * 0.5).max(10.), n),
                 text(&d.print.footer, h - (m * 0.5).max(10.), n),
             ))
@@ -229,18 +347,25 @@ pub fn page_svgs(d: &Doc, colored: bool, file: &str) -> Vec<String> {
 pub fn pdf(d: &Doc, colored: bool, file: &str) -> Result<Vec<u8>> {
     let p = &d.print;
     if d.style.paper == Paper::Drawing
-        || (p.pages() == 1 && p.header.trim().is_empty() && p.footer.trim().is_empty())
+        || (p.pages() == 1
+            && !(p.poster && p.marks)
+            && p.header.trim().is_empty()
+            && p.footer.trim().is_empty())
     {
         return d.pdf(colored);
     }
     let pages = page_svgs(d, colored, file);
-    let size = layout(d).page;
+    pdf_pages(&pages, layout(d).page)
+}
+
+/// A PDF with one page of `size` points per SVG.
+pub fn pdf_pages(pages: &[String], size: Vec2) -> Result<Vec<u8>> {
     let mut alloc = pdf_writer::Ref::new(1);
     let catalog = alloc.bump();
     let tree = alloc.bump();
     let mut out = pdf_writer::Pdf::new();
     let mut parts = vec![];
-    for svg in &pages {
+    for svg in pages {
         let t = crate::style::parse_svg(svg)?;
         let (chunk, root) = svg2pdf::to_chunk(&t, Default::default()).map_err(|e| e.to_string())?;
         let mut map = std::collections::HashMap::new();
@@ -285,7 +410,7 @@ pub fn tiles(d: &Doc) -> Vec<egui::Rect> {
     for row in 0..d.print.down.max(1) {
         for col in 0..d.print.across.max(1) {
             // Page corner in printable-area coordinates, mapped to drawing units.
-            let corner = vec2(col as f32 * l.area.x, row as f32 * l.area.y) - m;
+            let corner = vec2(col as f32 * l.step.x, row as f32 * l.step.y) - m;
             let min = origin + (corner - l.offset) / l.scale;
             out.push(egui::Rect::from_min_size(min.to_pos2(), l.page / l.scale))
         }
@@ -357,6 +482,38 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
             );
         });
         ui.horizontal(|ui| {
+            ui.selectable_value(&mut setup.poster, false, "Pages")
+                .on_hover_text("Separate pages that abut");
+            ui.selectable_value(&mut setup.poster, true, "Poster")
+                .on_hover_text("One large drawing tiled with overlap and registration marks");
+        });
+        if setup.poster {
+            ui.horizontal(|ui| {
+                let mut inches = setup.overlap / 72.;
+                ui.add(
+                    egui::DragValue::new(&mut inches)
+                        .range(0.0..=2.0)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .prefix("Overlap ")
+                        .suffix(" in"),
+                );
+                setup.overlap = (inches * 72.).clamp(0., 144.);
+                ui.checkbox(&mut setup.marks, "Registration marks");
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Page definition");
+            egui::ComboBox::from_id_salt("page_def")
+                .selected_text(setup.page_def.name())
+                .show_ui(ui, |ui| {
+                    for def in crate::pagedef::PageDef::ALL {
+                        ui.selectable_value(&mut setup.page_def, def, def.name())
+                            .on_hover_text(def.hint());
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
             ui.label("Header");
             ui.add(egui::TextEdit::singleline(&mut setup.header).desired_width(220.));
         });
@@ -381,7 +538,12 @@ pub fn page_setup_apply(ctx: &egui::Context, d: &Doc) -> Option<Doc> {
     }
     let mut out = d.clone();
     out.style = draft.0;
+    let def = setup.page_def;
     out.print = setup;
+    if def != d.print.page_def {
+        // Multi-column definitions also flow the objects into rows.
+        crate::pagedef::apply(&mut out, def)
+    }
     (out != *d && out.style.valid()).then_some(out)
 }
 /// Discards the Page Setup draft (Cancel).
@@ -417,6 +579,53 @@ mod tests {
         // A plain one-page document keeps the single-page writer.
         d.print = PrintSetup::default();
         assert_eq!(count_pages(&pdf(&d, false, "x").unwrap()), 1);
+    }
+
+    #[test]
+    fn poster_pages_overlap_and_their_crop_marks_align() {
+        let mut d = Doc::from_smiles("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCC").unwrap();
+        d.print.across = 2;
+        d.print.down = 2;
+        d.print.poster = true;
+        d.print.overlap = 0.25 * 72.;
+        let l = layout(&d);
+        assert_eq!(l.area - l.step, Vec2::splat(18.));
+        let pages = page_svgs(&d, false, "p");
+        assert_eq!(pages.len(), 4);
+        assert_eq!(count_pages(&pdf(&d, false, "p").unwrap()), 4);
+        assert!(pages.iter().all(|p| p.contains("<circle") && p.contains("<line")));
+        let m = l.margin();
+        // Cut lines of each page in poster coordinates (hundredths of a point).
+        let cuts = |col: usize, row: usize, vertical: bool| -> std::collections::BTreeSet<i64> {
+            poster_marks(&d, &l, col, row)
+                .iter()
+                .filter(|(a, b)| if vertical { a.x == b.x } else { a.y == b.y })
+                .map(|(a, _)| {
+                    let v = if vertical {
+                        a.x - m + col as f32 * l.step.x
+                    } else {
+                        a.y - m + row as f32 * l.step.y
+                    };
+                    (v * 100.).round() as i64
+                })
+                .collect()
+        };
+        let shared_x = ((l.step.x + 9.) * 100.).round() as i64;
+        let shared_y = ((l.step.y + 9.) * 100.).round() as i64;
+        for k in 0..2 {
+            assert!(cuts(0, k, true).contains(&shared_x) && cuts(1, k, true).contains(&shared_x));
+            assert!(cuts(k, 0, false).contains(&shared_y) && cuts(k, 1, false).contains(&shared_y));
+        }
+        // Page 1 shows the left poster edge, page 2 the right one; never both.
+        assert!(cuts(0, 0, true).contains(&0) && !cuts(1, 0, true).contains(&0));
+        // On the canvas neighbouring tiles share the overlap plus both margins.
+        let t = tiles(&d);
+        let shared = (t[0].max.x - t[1].min.x) * l.scale;
+        assert!((shared - (18. + 2. * m)).abs() < 0.1, "{shared}");
+        // Pages mode keeps abutting tiles and draws no marks.
+        d.print.poster = false;
+        assert!(poster_marks(&d, &layout(&d), 0, 0).is_empty());
+        assert!(!page_svgs(&d, false, "p")[0].contains("<line"));
     }
 
     #[test]

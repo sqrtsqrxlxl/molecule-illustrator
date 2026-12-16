@@ -21,6 +21,7 @@ impl Workspace {
             && e.doc
                 == Doc {
                     style: e.doc.style,
+                    doc_settings: e.doc.doc_settings.clone(),
                     ..Doc::default()
                 }
             && e.undo.is_empty()

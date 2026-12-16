@@ -249,6 +249,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             vertices: v.iter().map(|&q| (q - c) / r).collect(),
             shadow: false,
             label: String::new(),
+            semantic: None,
         };
         return if f.valid() {
             Ok(Some(f))
@@ -301,6 +302,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             vertices: vec![],
             shadow: false,
             label: String::new(),
+            semantic: None,
         }
     } else if let (Some(c), Some(x), Some(y)) = (
         point("Center3D"),
@@ -316,6 +318,7 @@ pub fn from_xml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Result<O
             vertices: vec![],
             shadow: false,
             label: String::new(),
+            semantic: None,
         }
     } else {
         Figure::new(kind, a, b, pen)

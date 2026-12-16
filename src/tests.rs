@@ -883,9 +883,13 @@ fn enclose_and_lasso() {
     assert_eq!(e.selection.figures, [0]);
     assert!(
         e.doc.to_mol().is_err()
-            && e.doc.to_cdx().is_err()
             && e.doc.smiles().is_err()
             && e.doc.to_sdf().is_err()
+    );
+    // CDX now carries graphics (WP-A): the brackets survive.
+    assert_eq!(
+        Doc::from_cdx(&e.doc.to_cdx().unwrap()).unwrap().figures.len(),
+        e.doc.figures.len()
     );
     let s = e
         .select_drag(lo - Vec2::splat(15.), hi + Vec2::splat(15.), false)
@@ -1465,7 +1469,11 @@ fn number_exchange() {
         }
     }
     d.atoms[1].number.set("3\u{2032}<&\"".into());
-    assert!(d.to_cdx().is_err());
+    // CDX strings switch to UTF-8 when Windows-1252 cannot hold them (WP-A).
+    assert_eq!(
+        Doc::from_cdx(&d.to_cdx().unwrap()).unwrap().atoms[1].number,
+        d.atoms[1].number
+    );
     assert_eq!(
         Doc::parse(&d.cdxml(), "cdxml").unwrap().atoms[1].number,
         d.atoms[1].number
@@ -1756,6 +1764,7 @@ fn docstyle_settings_round_trip() {
         rulers: true,
         show_page: true,
         unit: Unit::In,
+        ..Settings::default()
     };
     let json = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
@@ -3027,10 +3036,11 @@ mod review_tests {
         let mut d = smi("CCO");
         assert!(files::check_plates(&d, "mol").is_ok());
         d.plates.push(tlc::Plate::new(vec2(300., 0.), 2));
-        for ext in ["mol", "sdf", "smi", "cdx", "cdxml", "rxn"] {
+        for ext in ["mol", "sdf", "smi", "rxn"] {
             assert!(files::check_plates(&d, ext).is_err(), "{ext}");
         }
-        for ext in ["bond", "svg", "png", "pdf"] {
+        // CDXML and CDX write TLC plates (WP-A).
+        for ext in ["bond", "svg", "png", "pdf", "cdx", "cdxml"] {
             assert!(files::check_plates(&d, ext).is_ok(), "{ext}");
         }
         assert!(d.to_sdf().is_err());

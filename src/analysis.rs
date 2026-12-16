@@ -83,6 +83,8 @@ impl Doc {
         for (e, n) in &a.counts {
             a.mass += crate::isotopes::weight(e) * (*n as f64)
         }
+        // Multiple groups and Define Average Molecular Weight (WP-I).
+        crate::brackets::adjust(self, &mut a);
         a
     }
     pub fn groups(&self) -> Vec<Vec<usize>> {

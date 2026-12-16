@@ -133,7 +133,98 @@ pub const TOPOLOGY: [&str; 3] = ["Any", "Ring", "Chain"];
 /// True when the drawing carries atom or bond query features, which name,
 /// property and spectrum estimates cannot interpret.
 pub fn has_query(d: &Doc) -> bool {
-    d.atoms.iter().any(|a| a.query.is_some()) || d.bonds.iter().any(|b| is_query_bond(b.2))
+    d.atoms.iter().any(|a| a.query.is_some() || a.free_sites.is_some())
+        || d.bonds.iter().any(|b| is_query_bond(b.2))
+}
+
+// ---------------------------------------------------------------------------
+// Free sites and substituent counts (Free Site tool, FREE_SITE / UPTO_SITE /
+// EXACT_SITE hotkey commands) (WP-I)
+// ---------------------------------------------------------------------------
+
+/// Free Site tool step: a click raises `*0`…`*9`, Alt+click lowers it and
+/// below `*0` removes the query.
+pub fn step_free_sites(a: &mut Atom, delta: i32) {
+    a.free_sites = match (a.free_sites, delta > 0) {
+        (None, true) => Some(0),
+        (Some(n), true) => Some((n + 1).min(9)),
+        (None | Some(0), false) => None,
+        (Some(n), false) => Some(n - 1),
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteKind {
+    Free,
+    UpTo,
+    Exact,
+}
+/// A free-site / substituent hotkey command: a step (`+`, `-`) or a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteCmd {
+    pub kind: SiteKind,
+    pub step: i8,
+    pub value: Option<u8>,
+}
+impl SiteCmd {
+    /// FREE_SITE / UPTO_SITE / EXACT_SITE with value `+`, `-`, empty (`+`) or
+    /// a count (0–9 free sites, 0–12 substituents).
+    pub fn parse(command: &str, value: &str) -> Option<Self> {
+        let kind = match command {
+            "FREE_SITE" => SiteKind::Free,
+            "UPTO_SITE" => SiteKind::UpTo,
+            "EXACT_SITE" => SiteKind::Exact,
+            _ => return None,
+        };
+        let max = if kind == SiteKind::Free { 9 } else { 12 };
+        let (step, value) = match value.trim() {
+            "+" | "" => (1, None),
+            "-" => (-1, None),
+            v => (0, Some(v.parse::<u8>().ok().filter(|n| *n <= max)?)),
+        };
+        Some(Self { kind, step, value })
+    }
+    pub fn describe(&self) -> String {
+        let what = match self.kind {
+            SiteKind::Free => "free sites",
+            SiteKind::UpTo => "substituents (up to)",
+            SiteKind::Exact => "substituents (exactly)",
+        };
+        match (self.value, self.step) {
+            (Some(n), _) => format!("Set {what} to {n}"),
+            (None, s) if s < 0 => format!("Lower {what}"),
+            _ => format!("Raise {what}"),
+        }
+    }
+}
+/// Applies a site command to atom `i`.
+pub fn apply_site(d: &mut Doc, i: usize, cmd: SiteCmd) {
+    let degree = d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count() as u8;
+    let a = &mut d.atoms[i];
+    if cmd.kind == SiteKind::Free {
+        match cmd.value {
+            Some(n) => a.free_sites = Some(n.min(9)),
+            None => step_free_sites(a, cmd.step as i32),
+        }
+        return;
+    }
+    let mut q = a.query.as_deref().cloned().unwrap_or_default();
+    let cur = match q.substituents {
+        Some(Count::Exactly(n) | Count::UpTo(n)) => Some(n),
+        None => None,
+    };
+    let new = match (cmd.value, cmd.step) {
+        (Some(n), _) => Some(n),
+        (None, s) if s > 0 => Some(cur.map_or(degree, |n| n + 1).min(12)),
+        (None, _) => cur.and_then(|n| n.checked_sub(1)),
+    };
+    q.substituents = new.map(|n| {
+        if cmd.kind == SiteKind::Exact {
+            Count::Exactly(n)
+        } else {
+            Count::UpTo(n)
+        }
+    });
+    a.query = (!q.is_empty()).then(|| Box::new(q));
 }
 pub fn is_query_bond(k: u8) -> bool {
     (20..=50).contains(&k) && (k - 20) % 4 != 3
@@ -284,8 +375,14 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
         out.push(Mark::Text((a + b) * 0.5 + n * 12., note, 10., TEAL))
     }
     for a in &d.atoms {
-        if let Some(q) = a.query.as_deref() {
-            let note = atom_note(q);
+        if a.query.is_some() || a.free_sites.is_some() {
+            let mut note = a.query.as_deref().map(atom_note).unwrap_or_default();
+            if let Some(n) = a.free_sites {
+                if !note.is_empty() {
+                    note += " "
+                }
+                note += &format!("*{n}")
+            }
             if !note.is_empty() {
                 out.push(Mark::Text(
                     a.p + vec2(0., 20. * scale),
@@ -296,6 +393,11 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
             }
         }
     }
+    // WP-I: enhanced stereo labels, stereo flags, alternative group titles
+    // and Show Stereochemistry indicators kept with the drawing.
+    out.extend(crate::enhanced::marks(d));
+    out.extend(crate::brackets::marks(d));
+    out.extend(crate::stereo::doc_marks(d));
     out
 }
 
@@ -1157,6 +1259,15 @@ fn atom_token(d: &Doc, t: &Target, i: usize) -> String {
     if let Some(h) = q.hydrogens.or(if relabeled(a) { None } else { a.fixed_h }) {
         mods.push(format!("H{h}"))
     }
+    if let (Some(k), None) = (a.free_sites, q.substituents) {
+        let degree = t.adj[i].len() as u8;
+        mods.push(
+            (0..=degree + k)
+                .map(|n| format!("D{n}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
     match q.substituents {
         Some(Count::Exactly(n)) => mods.push(format!("D{n}")),
         Some(Count::UpTo(n)) => mods.push(
@@ -1358,12 +1469,152 @@ pub fn cdxml_atom(a: &Atom) -> Option<String> {
     }
 }
 
+/// CDXML attributes for free sites, substituent counts, ring bond count,
+/// unsaturation and enhanced stereochemistry (appended to the node) (WP-I).
+pub fn cdxml_atom_extra(a: &Atom) -> String {
+    let mut s = String::new();
+    if let Some(n) = a.free_sites {
+        s += &format!(r#" FreeSites="{n}""#)
+    }
+    if let Some(q) = a.query.as_deref() {
+        match q.substituents {
+            Some(Count::UpTo(n)) => s += &format!(r#" SubstituentsUpTo="{n}""#),
+            Some(Count::Exactly(n)) => s += &format!(r#" SubstituentsExactly="{n}""#),
+            None => {}
+        }
+        let rbc = match q.ring {
+            Some(RingQ::Chain | RingQ::Bonds(0)) => Some("NoRingBonds"),
+            Some(RingQ::Bonds(2)) => Some("SimpleRing"),
+            Some(RingQ::Bonds(3)) => Some("Fusion"),
+            Some(RingQ::Bonds(4..)) => Some("SpiroOrHigher"),
+            _ => None,
+        };
+        if let Some(v) = rbc {
+            s += &format!(r#" RingBondCount="{v}""#)
+        }
+        match q.unsaturated {
+            Some(true) => s += r#" UnsaturatedBonds="MustBePresent""#,
+            Some(false) => s += r#" UnsaturatedBonds="MustBeAbsent""#,
+            None => {}
+        }
+    }
+    match a.stereo_group {
+        Some(crate::enhanced::StereoGroup::Abs) => s += r#" EnhancedStereoType="Absolute""#,
+        Some(crate::enhanced::StereoGroup::Or(n)) => {
+            s += &format!(r#" EnhancedStereoType="Or" EnhancedStereoGroupNum="{n}""#)
+        }
+        Some(crate::enhanced::StereoGroup::And(n)) => {
+            s += &format!(r#" EnhancedStereoType="And" EnhancedStereoGroupNum="{n}""#)
+        }
+        None => {}
+    }
+    s
+}
+/// Element symbol for a CDXML query node (an element list other than the
+/// legacy `[N,O]`, or a generic A / Q / X node).
+pub fn cdxml_node_element(n: roxmltree::Node) -> Option<&'static str> {
+    match n.attribute("NodeType")? {
+        "ElementList" => {
+            let list = n.attribute("ElementList")?;
+            let first: usize = list.trim_start_matches("NOT").split_whitespace().next()?.parse().ok()?;
+            ELEMENTS.iter().find(|e| e.1 == first && first > 0).map(|e| e.0)
+        }
+        "GenericNickname" => matches!(n.attribute("GenericNickname")?, "A" | "Q" | "X").then_some("C"),
+        _ => None,
+    }
+}
+/// Reads the query and enhanced-stereo attributes of a CDXML node.
+pub fn read_cdxml_atom(n: roxmltree::Node, a: &mut Atom) {
+    let mut q = a.query.as_deref().cloned().unwrap_or_default();
+    match n.attribute("NodeType") {
+        Some("ElementList") if a.e != "[N,O]" => {
+            let raw = n.attribute("ElementList").unwrap_or("");
+            q.not = raw.trim_start().starts_with("NOT");
+            q.list = raw
+                .trim_start_matches(|c: char| c.is_whitespace())
+                .trim_start_matches("NOT")
+                .split_whitespace()
+                .filter_map(|z| z.parse::<usize>().ok())
+                .filter_map(|z| ELEMENTS.iter().find(|e| e.1 == z && z > 0).map(|e| e.0.to_string()))
+                .take(16)
+                .collect();
+        }
+        Some("GenericNickname") => {
+            q.generic = match n.attribute("GenericNickname") {
+                Some("A") => Generic::Any,
+                Some("Q") => Generic::Hetero,
+                Some("X") => Generic::Halogen,
+                _ => q.generic,
+            }
+        }
+        _ => {}
+    }
+    let num = |k: &str| n.attribute(k).and_then(|v| v.trim().parse::<u8>().ok());
+    if let Some(v) = num("FreeSites") {
+        a.free_sites = Some(v.min(9))
+    }
+    if let Some(v) = num("SubstituentsUpTo") {
+        q.substituents = Some(Count::UpTo(v.min(12)))
+    }
+    if let Some(v) = num("SubstituentsExactly") {
+        q.substituents = Some(Count::Exactly(v.min(12)))
+    }
+    q.ring = match n.attribute("RingBondCount") {
+        Some("NoRingBonds") => Some(RingQ::Chain),
+        Some("SimpleRing") => Some(RingQ::Bonds(2)),
+        Some("Fusion") => Some(RingQ::Bonds(3)),
+        Some("SpiroOrHigher") => Some(RingQ::Bonds(4)),
+        _ => q.ring,
+    };
+    q.unsaturated = match n.attribute("UnsaturatedBonds") {
+        Some("MustBePresent") => Some(true),
+        Some("MustBeAbsent") => Some(false),
+        _ => q.unsaturated,
+    };
+    a.query = (!q.is_empty()).then(|| Box::new(q));
+    let group = num("EnhancedStereoGroupNum").unwrap_or(1).clamp(1, 99);
+    a.stereo_group = match n.attribute("EnhancedStereoType") {
+        Some("Absolute") => Some(crate::enhanced::StereoGroup::Abs),
+        Some("Or") => Some(crate::enhanced::StereoGroup::Or(group)),
+        Some("And") => Some(crate::enhanced::StereoGroup::And(group)),
+        _ => a.stereo_group,
+    };
+}
+/// Query bond kind of a CDXML bond whose `Order` lists several orders or
+/// that carries a `Topology` (None for plain bonds).
+pub fn cdxml_bond_kind(n: roxmltree::Node) -> Option<u8> {
+    let order = n.attribute("Order").unwrap_or("1").trim();
+    let topo = match n.attribute("Topology") {
+        Some("Ring") => 1,
+        Some("Chain") => 2,
+        _ => 0,
+    };
+    if !order.contains(' ') && topo == 0 {
+        return None;
+    }
+    let mut parts: Vec<&str> = order.split_whitespace().collect();
+    parts.sort_unstable();
+    let t = match parts[..] {
+        ["1"] => 0,
+        ["2"] => 1,
+        ["3"] => 2,
+        ["1", "2"] => 4,
+        ["1", "1.5"] => 5,
+        ["1.5", "2"] => 6,
+        ["1.5"] => 7,
+        _ => 3,
+    };
+    Some(encode(t, topo))
+}
+
 // ---------------------------------------------------------------------------
 // Editor UI
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
 pub struct SearchState {
+    /// Bracket Properties, Average MW and R-Logic dialogs (WP-I).
+    pub dialogs: crate::brackets::Dialogs,
     pub open: bool,
     pub smarts: String,
     pub exclude: Vec<usize>,
@@ -1391,6 +1642,19 @@ impl Editor {
             .copied()
             .filter(|&i| i < self.doc.atoms.len())
             .collect();
+        // WP-I: Query Tools group (Free Site, Alternative Group, flags).
+        ui.strong("Query tools");
+        ui.horizontal_wrapped(|ui| {
+            for t in crate::enhanced::QueryTool::ALL {
+                if ui.selectable_label(self.tool == Tool::Query(t), t.name()).clicked() {
+                    self.start = None;
+                    self.tool = Tool::Query(t);
+                    self.selection = Default::default();
+                    ui.close_menu()
+                }
+            }
+        });
+        ui.separator();
         ui.strong("Atom query");
         if ids.is_empty() {
             ui.small("Select atoms to edit query properties.");
@@ -1605,6 +1869,23 @@ impl Editor {
             }
             ui.close_menu()
         }
+        ui.separator();
+        ui.menu_button("Enhanced Stereochemistry", |ui| self.enhanced_menu(ui));
+        if ui
+            .button("Show Stereochemistry")
+            .on_hover_text("Toggle CIP indicators for the selection (or the whole drawing)")
+            .clicked()
+        {
+            self.toggle_show_stereo();
+            ui.close_menu()
+        }
+        if ui.button("R-Logic…").clicked() {
+            self.query_search.dialogs.rlogic = true;
+            ui.close_menu()
+        }
+        if let Some(k) = self.selected_bracket() {
+            ui.menu_button("Bracket", |ui| self.bracket_context_menu(ui, k));
+        }
         ui.small("Query settings apply to the selected atoms and bonds.");
     }
     fn run_search(&mut self) {
@@ -1645,6 +1926,7 @@ impl Editor {
         self.selection.atoms = all
     }
     pub fn query_ui(&mut self, ctx: &Context) {
+        self.bracket_dialogs(ctx);
         if !self.query_search.open {
             return;
         }

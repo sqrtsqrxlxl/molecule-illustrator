@@ -124,8 +124,11 @@ pub fn to_v2000(s: &str) -> Result<String> {
                 if sym.len() > 3 || map > 999 {
                     return Err("Unsupported V3000 atom".into());
                 }
+                // Reaction stereo and exact change (WP-F).
+                let flag = |k: &str| kv(k).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                let (invret, exachg) = (flag("INVRET"), flag("EXACHG"));
                 atoms.push(format!(
-                    "{x:10.4}{y:10.4}{z:10.4} {sym:<3} 0  0  0  0  0{val:3}  0  0  0{map:3}  0  0"
+                    "{x:10.4}{y:10.4}{z:10.4} {sym:<3} 0  0  0  0  0{val:3}  0  0  0{map:3}{invret:3}{exachg:3}"
                 ));
                 for (key, tag) in [("CHG", "CHG"), ("RAD", "RAD"), ("MASS", "ISO")] {
                     if let Some(v) = kv(key) {
@@ -151,7 +154,8 @@ pub fn to_v2000(s: &str) -> Result<String> {
                 };
                 let a: usize = t[2].parse().map_err(|_| "Bad V3000 bond atom")?;
                 let b: usize = t[3].parse().map_err(|_| "Bad V3000 bond atom")?;
-                bonds.push(format!("{a:3}{b:3}{ty:3}{st:3}  0  0  0"))
+                let rxctr = kv("RXCTR").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                bonds.push(format!("{a:3}{b:3}{ty:3}{st:3}  0  0{rxctr:3}"))
             }
             "SGROUP" => {
                 if t.get(1).map(String::as_str) != Some("SUP") {
@@ -279,6 +283,12 @@ fn from_v2000(v2: &str) -> Result<String> {
         if val != 0 {
             extra.push(format!("VAL={}", if val == 15 { -1 } else { val }))
         }
+        for (key, start) in [("INVRET", 63), ("EXACHG", 66)] {
+            let v = crate::reaction_flags::mdl_column(l, start);
+            if v != 0 {
+                extra.push(format!("{key}={v}"))
+            }
+        }
         let tail: String = extra.iter().map(|e| format!(" {e}")).collect();
         s += &format!(
             "M  V30 {} {sym} {x} {y} {z} {}{tail}\n",
@@ -297,7 +307,11 @@ fn from_v2000(v2: &str) -> Result<String> {
             ("2", "3") => " CFG=2",
             _ => "",
         };
-        s += &format!("M  V30 {} {ord} {a} {b}{cfg}\n", j + 1)
+        let rxctr = match crate::reaction_flags::mdl_column(l, 18) {
+            0 => String::new(),
+            v => format!(" RXCTR={v}"),
+        };
+        s += &format!("M  V30 {} {ord} {a} {b}{cfg}{rxctr}\n", j + 1)
     }
     s += "M  V30 END BOND\n";
     if !sgroups.is_empty() {
@@ -329,6 +343,10 @@ fn from_v2000(v2: &str) -> Result<String> {
 
 /// MOL V3000 text for a structure (labels as SUP S-groups).
 pub fn write(d: &Doc) -> Result<String> {
+    // Query features, S-groups and enhanced stereo collections (WP-I).
+    if let Some(s) = crate::molquery::write_v3000(d) {
+        return s;
+    }
     crate::attach::write_v3000(d, |p| from_v2000(&p.to_mol()?))
 }
 

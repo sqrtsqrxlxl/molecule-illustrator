@@ -40,6 +40,10 @@ pub struct FrameState {
     pub center: Option<(Selection, V)>,
     pub scale_mode: ScaleMode,
     pub scale_length: f32,
+    /// Rotate… dialog: "Rotate atom labels" (WP-E).
+    pub rotate_labels: bool,
+    /// Corner scale waiting for "scale settings too?" (WP-E).
+    pub prompt: Option<crate::gestures::ScalePrompt>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,13 +109,22 @@ fn bounds_frame(ed: &Editor) -> Option<Frame> {
     }
     let (lo, hi) = s.crop(&ed.doc).bounds();
     let zoom = ed.zoom.max(1e-3);
-    let rect = Rect::from_min_max(lo.to_pos2(), hi.to_pos2()).expand(PAD / zoom);
+    let mut rect = Rect::from_min_max(lo.to_pos2(), hi.to_pos2()).expand(PAD / zoom);
+    // A pendant substituent turns about its attachment atom (WP-E); a lone
+    // pendant atom still gets a frame big enough to grab apart from it.
+    let pivot = crate::gestures::pendant_pivot(&ed.doc, s);
+    if pivot.is_some() {
+        let min = (PAD + 14.) / zoom;
+        rect = rect.union(Rect::from_center_size(rect.center(), vec2(2. * min, 2. * min)))
+    }
     let center = ed
         .frame
         .center
         .as_ref()
         .filter(|c| c.0 == *s)
-        .map_or(rect.center().to_vec2(), |c| c.1);
+        .map(|c| c.1)
+        .or_else(|| pivot.map(|i| ed.doc.atoms[i].p))
+        .unwrap_or(rect.center().to_vec2());
     Some(Frame { rect, center, zoom })
 }
 
@@ -178,7 +191,7 @@ fn rotation_angle(ed: &Editor, f: &Frame, p: V, q: V) -> f32 {
 
 /// (sx, sy, anchor) of a resize-handle drag. Corner: proportional; side or
 /// Shift+corner: distort; Ctrl: about the frame center.
-fn scale_factors(ed: &Editor, f: &Frame, h: Handle, p: V, q: V) -> (f32, f32, V) {
+pub(crate) fn scale_factors(ed: &Editor, f: &Frame, h: Handle, p: V, q: V) -> (f32, f32, V) {
     let m = ed.frame.mods;
     let anchor = if m.command || m.ctrl {
         f.rect.center().to_vec2()
@@ -231,7 +244,14 @@ pub fn drag_handle(ed: &Editor, h: Handle, p: V, q: V) -> (Doc, Selection) {
     let s = ed.selection.clone();
     if let Some(f) = frame(ed) {
         match h {
-            Handle::Rotate => rotate_doc(&mut d, &s, f.center, rotation_angle(ed, &f, p, q)),
+            Handle::Rotate => {
+                let angle = rotation_angle(ed, &f, p, q);
+                rotate_doc(&mut d, &s, f.center, angle);
+                // Ctrl+drag of the rotation handle turns the labels too.
+                if ed.frame.mods.command || ed.frame.mods.ctrl {
+                    crate::gestures::turn_labels(&mut d, &s, angle)
+                }
+            }
             Handle::Corner(_) | Handle::Side(_) => {
                 let (sx, sy, anchor) = scale_factors(ed, &f, h, p, q);
                 scale_doc(&mut d, &s, anchor, sx, sy)
@@ -349,6 +369,7 @@ pub fn duplicate(d: &Doc, ids: &Selection, delta: V) -> (Doc, Selection) {
         atoms: (base..out.atoms.len()).collect(),
         ..Default::default()
     };
+    let first_note = out.notes.len();
     for &i in &ids.notes {
         copy.notes.push(out.notes.len());
         out.notes.push(d.notes[i].clone())
@@ -357,11 +378,16 @@ pub fn duplicate(d: &Doc, ids: &Selection, delta: V) -> (Doc, Selection) {
         copy.figures.push(out.figures.len());
         out.figures.push(d.figures[i].clone())
     }
+    let first_arrow = out.arrows.len();
     for &i in &ids.arrows {
         copy.arrows.push(out.arrows.len());
         out.arrows.push(d.arrows[i].clone())
     }
+    crate::gestures::finish_duplicate(d, ids, &index, &mut out, first_arrow);
+    crate::linked::copy_flags(d, &mut out, |a| index.get(a).copied().flatten());
     copy.map(&mut out, |p| p + delta);
+    // Duplicated linked captions describe the copies (WP-B).
+    crate::linked::remap(&mut out.notes[first_note..], |a| index.get(a).copied().flatten());
     (out, copy)
 }
 
@@ -388,7 +414,19 @@ pub fn merge_atoms(d: &mut Doc, pairs: &[(usize, usize)]) -> Vec<usize> {
     for e in drop.into_iter().rev() {
         d.remove_bond(e)
     }
+    // Attachment records follow their merged atoms instead of losing them.
+    for a in &mut d.attachments {
+        for x in a.atoms.iter_mut() {
+            *x = to[*x]
+        }
+        a.atoms.sort_unstable();
+        a.atoms.dedup();
+        a.atoms.retain(|&x| x != a.node)
+    }
     let mut gone: Vec<usize> = pairs.iter().map(|p| p.1).collect();
+    // `Doc::remove` also takes attachment nodes left without atoms: count
+    // them so the returned indices stay right.
+    crate::attach::removal(d, &mut gone);
     gone.sort_unstable();
     gone.dedup();
     d.remove(gone.clone());
@@ -425,6 +463,7 @@ pub fn merge_dropped(d: &mut Doc, ids: &mut Selection, zoom: f32) {
         .iter()
         .filter(|i| !gone.contains(i))
         .map(|&i| map[i])
+        .filter(|&j| j < d.atoms.len())
         .collect();
     *ids = s
 }
@@ -596,7 +635,8 @@ fn centroid(d: &Doc, ids: &[usize]) -> V {
 /// Ctrl+J. Two atoms: the second structure moves onto the first and the
 /// atoms merge. Two bonds: the second structure is laid over the first bond
 /// (on the far side) and both atom pairs merge. Otherwise overlapping
-/// selected atoms merge.
+/// selected atoms merge; three or more apart join at the first selected
+/// (`crate::gestures::join_many`).
 pub fn join(ed: &mut Editor) {
     let mut d = ed.doc.clone();
     let s = &ed.selection;
@@ -649,6 +689,8 @@ pub fn join(ed: &mut Editor) {
             }
         }
         pairs.push((keep, gone))
+    } else if let Some(p) = crate::gestures::join_many(&mut d, &s.atoms) {
+        pairs = p
     } else {
         for (x, &i) in ids.iter().enumerate() {
             for &j in &ids[x + 1..] {
@@ -663,7 +705,7 @@ pub fn join(ed: &mut Editor) {
         }
     }
     if pairs.is_empty() {
-        ed.status = "Nothing to join: select two atoms, two bonds or overlapping atoms".into();
+        ed.status = "Nothing to join: select two or more atoms, two bonds or overlapping atoms".into();
         return;
     }
     merge_atoms(&mut d, &pairs);

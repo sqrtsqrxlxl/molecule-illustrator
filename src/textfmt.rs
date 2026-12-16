@@ -319,7 +319,8 @@ impl Editor {
     /// the atom being edited in the label editor.
     pub fn text_label_targets(&self) -> Vec<usize> {
         if let Some(edit) = &self.labels.edit {
-            return vec![edit.atom];
+            // The editor can outlive its atom (undo or delete while open).
+            return if edit.atom < self.doc.atoms.len() { vec![edit.atom] } else { vec![] };
         }
         label_atoms(self)
     }

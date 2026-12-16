@@ -160,7 +160,8 @@ impl Doc {
             }
             if (crate::labels::custom(&a.e) || crate::textfmt::plain(a)) && !crate::query::relabeled(a) {
                 let g = graph.get_or_init(|| crate::bonds::Graph::new(self));
-                let marks = crate::labels::label_marks_nb(self, i, colored, &g.adj[i]);
+                let mut marks = crate::labels::label_marks_nb(self, i, colored, &g.adj[i]);
+                crate::gestures::turn_label(a, &mut marks);
                 match a.color {
                     Some(rgb) => items.extend(
                         marks
@@ -304,6 +305,7 @@ impl Doc {
                 }
             }
             crate::textfmt::style_marks(a, style.label, &mut items[first..]);
+            crate::gestures::turn_label(a, &mut items[first..]);
         }
         items.extend(crate::query::marks(self));
         for arrow in &self.arrows {
@@ -355,18 +357,20 @@ impl Doc {
         let ink = format!("#{r:02x}{g:02x}{b:02x}");
         let width = self.style.stroke;
         let mut s = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}" height="{}" fill="{ink}" font-family="Arial,sans-serif">"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}" height="{}" fill="{ink}"{}>"##,
             lo.x - 60.,
             lo.y - 60.,
             size.x,
             size.y,
             size.x,
-            size.y
+            size.y,
+            crate::docsettings::svg_root_attrs(self)
         );
+        s += &crate::docsettings::svg_background(self, lo.x - 60., lo.y - 60., size.x, size.y);
         let mut gradients = 0;
         for mark in self.marks(colored) {
             s += &match mark {
-                Mark::CaptionSpan(span) => span.svg(),
+                Mark::CaptionSpan(span) => crate::docsettings::caption_svg(self, &span),
                 Mark::Path(path, pen) => {
                     let [r, g, b] = pen.rgb;
                     let points = path

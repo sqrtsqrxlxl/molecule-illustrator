@@ -25,6 +25,18 @@ pub struct DrawingStyle {
     pub bond_length: f32,
     /// Angle between successive bonds of chains drawn with the chain tools.
     pub chain_angle: f32,
+    /// Autonumber Reaction style and first value (WP-F).
+    #[serde(default)]
+    pub rxn_numbers: crate::autonumber::NumberStyle,
+    /// Margin Width: clearance between a bond end and an atom label, in
+    /// drawing units (Document Settings ▸ Drawing, WP-G).
+    #[serde(default = "default_margin_width")]
+    pub margin_width: f32,
+}
+/// Margin width that reproduces the clearance used before the setting existed.
+pub const MARGIN_WIDTH: f32 = 2.;
+fn default_margin_width() -> f32 {
+    MARGIN_WIDTH
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Paper {
@@ -50,6 +62,8 @@ impl Default for DrawingStyle {
             hash: 0.,
             bond_length: crate::model::L,
             chain_angle: 120.,
+            rxn_numbers: Default::default(),
+            margin_width: MARGIN_WIDTH,
         }
     }
 }
@@ -65,6 +79,7 @@ impl DrawingStyle {
             && (0.0..=100.).contains(&self.margin)
             && (1..=6).contains(&self.png_scale)
             && (10.0..=200.).contains(&self.bond_length)
+            && (0.0..=24.).contains(&self.margin_width)
     }
     pub fn color(self) -> Color32 {
         Color32::from_rgb(self.ink[0], self.ink[1], self.ink[2])
@@ -122,7 +137,15 @@ impl Editor {
         ui.add(Slider::new(&mut s.caption, 6.0..=48.).text("Text size"));
         ui.separator();
         ui.strong("Output");
-        ui.add(Slider::new(&mut s.png_scale, 1..=6).text("PNG scale"));
+        let mut o = crate::imgexport::ImageOptions::saved();
+        ui.horizontal(|ui| {
+            ui.add(DragValue::new(&mut o.dpi).range(72..=1200).suffix(" dpi"));
+            ui.label("Image resolution");
+        });
+        ui.checkbox(&mut o.transparent, "Transparent PNG/GIF");
+        if o != crate::imgexport::ImageOptions::saved() {
+            crate::docstyle::set_image_options(o.dpi, o.transparent)
+        }
         ui.horizontal(|ui| {
             ui.label("PDF");
             ui.selectable_value(&mut s.paper, Paper::A4, "A4");

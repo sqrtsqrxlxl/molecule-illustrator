@@ -1,0 +1,432 @@
+//! Biopolymer text exchange (WP-A): Copy As HELM recognises peptide and
+//! DNA/RNA structures, Paste Special reads FASTA and three-letter peptide
+//! text (`H-Ala-Gly-NH2`).
+//!
+//! Recognition cuts a structure into residues (peptide bonds, phosphodiester
+//! links) and compares each residue with the residues `crate::sequence`
+//! builds, using a graph invariant over element, charge, hydrogen count and
+//! connectivity. Kekulé placement does not matter; a drawing that is not
+//! made of standard residues is "Not a biopolymer".
+use crate::{
+    files::Result,
+    model::Doc,
+    sequence::{Kind, AMINO_ACIDS},
+};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    sync::OnceLock,
+};
+
+fn hash<T: Hash>(t: T) -> u64 {
+    let mut h = DefaultHasher::new();
+    t.hash(&mut h);
+    h.finish()
+}
+fn neighbors(d: &Doc) -> Vec<Vec<usize>> {
+    let mut adj = vec![vec![]; d.atoms.len()];
+    for b in &d.bonds {
+        adj[b.0].push(b.1);
+        adj[b.1].push(b.0)
+    }
+    adj
+}
+/// Weisfeiler-Lehman invariant of a whole drawing (sorted atom classes).
+fn invariant(d: &Doc) -> Vec<u64> {
+    let adj = neighbors(d);
+    let v = d.valences();
+    let mut label: Vec<u64> = (0..d.atoms.len())
+        .map(|i| {
+            let a = &d.atoms[i];
+            hash((&a.e, a.q, a.isotope, d.hydrogens(i, v[i]), adj[i].len()))
+        })
+        .collect();
+    for _ in 0..d.atoms.len().min(40) {
+        label = (0..label.len())
+            .map(|i| {
+                let mut around: Vec<u64> = adj[i].iter().map(|&j| label[j]).collect();
+                around.sort_unstable();
+                hash((label[i], around))
+            })
+            .collect();
+    }
+    label.sort_unstable();
+    label
+}
+
+fn carbonyl(d: &Doc, c: usize) -> bool {
+    d.atoms[c].e == "C"
+        && d.bonds.iter().any(|b| {
+            b.2 == 2 && (b.0 == c || b.1 == c) && d.atoms[b.0 + b.1 - c].e == "O"
+        })
+}
+/// Connected pieces after removing bond index set `cut`, and atom → piece.
+fn pieces(d: &Doc, cut: &[usize], skip: &[bool]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let mut of = vec![usize::MAX; d.atoms.len()];
+    let mut out: Vec<Vec<usize>> = vec![];
+    for s in 0..d.atoms.len() {
+        if of[s] != usize::MAX || skip[s] {
+            continue;
+        }
+        let k = out.len();
+        let mut stack = vec![s];
+        of[s] = k;
+        let mut members = vec![];
+        while let Some(x) = stack.pop() {
+            members.push(x);
+            for (bi, b) in d.bonds.iter().enumerate() {
+                if cut.contains(&bi) || (b.0 != x && b.1 != x) {
+                    continue;
+                }
+                let y = b.0 + b.1 - x;
+                if !skip[y] && of[y] == usize::MAX {
+                    of[y] = k;
+                    stack.push(y)
+                }
+            }
+        }
+        members.sort_unstable();
+        out.push(members)
+    }
+    (out, of)
+}
+/// Orders pieces along `links` (from → to); every piece must be on one chain.
+fn chain(n: usize, links: &[(usize, usize)]) -> Option<Vec<usize>> {
+    let mut next = vec![None; n];
+    let mut incoming = vec![0; n];
+    for &(a, b) in links {
+        if a == b || next[a].is_some() {
+            return None;
+        }
+        next[a] = Some(b);
+        incoming[b] += 1
+    }
+    let starts: Vec<usize> = (0..n).filter(|&i| incoming[i] == 0).collect();
+    if starts.len() != 1 || incoming.iter().any(|&c| c > 1) {
+        return None;
+    }
+    let mut order = vec![starts[0]];
+    while let Some(x) = next[*order.last()?] {
+        if order.contains(&x) {
+            return None;
+        }
+        order.push(x)
+    }
+    (order.len() == n).then_some(order)
+}
+/// Peptide residues in N → C order, cut at the backbone amide bonds.
+fn peptide_residues(d: &Doc) -> Option<Vec<Doc>> {
+    let adj = neighbors(d);
+    let mut cut = vec![];
+    let mut links = vec![];
+    for (bi, b) in d.bonds.iter().enumerate() {
+        if b.2 != 1 {
+            continue;
+        }
+        for (c, n) in [(b.0, b.1), (b.1, b.0)] {
+            let backbone_n = d.atoms[n].e == "N"
+                && adj[n].iter().any(|&ca| {
+                    ca != c
+                        && d.atoms[ca].e == "C"
+                        && adj[ca].iter().any(|&c2| c2 != c && c2 != n && carbonyl(d, c2))
+                });
+            if carbonyl(d, c) && backbone_n {
+                cut.push(bi);
+                links.push((c, n))
+            }
+        }
+    }
+    let (parts, of) = pieces(d, &cut, &vec![false; d.atoms.len()]);
+    let order = chain(
+        parts.len(),
+        &links.iter().map(|&(c, n)| (of[c], of[n])).collect::<Vec<_>>(),
+    )?;
+    Some(order.into_iter().map(|k| d.subset(&parts[k])).collect())
+}
+/// Nucleotides in 5′ → 3′ order, cut at the phosphates.
+fn nucleic_residues(d: &Doc) -> Option<Vec<Doc>> {
+    let adj = neighbors(d);
+    let mut skip = vec![false; d.atoms.len()];
+    let mut bridges = vec![];
+    for p in (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "P") {
+        skip[p] = true;
+        let mut ends = vec![];
+        for &o in &adj[p] {
+            if d.atoms[o].e != "O" {
+                return None;
+            }
+            if adj[o].len() == 1 {
+                skip[o] = true
+            } else {
+                ends.push(o)
+            }
+        }
+        if ends.len() != 2 {
+            return None;
+        }
+        bridges.push(ends)
+    }
+    let (parts, of) = pieces(d, &[], &skip);
+    let v = d.valences();
+    // The 5′ oxygen sits on a CH2 outside the sugar ring.
+    let five_prime = |o: usize| {
+        adj[o]
+            .iter()
+            .any(|&c| !skip[c] && d.atoms[c].e == "C" && d.hydrogens(c, v[c]) == 2)
+    };
+    let mut links = vec![];
+    for ends in bridges {
+        let (a, b) = (ends[0], ends[1]);
+        match (five_prime(a), five_prime(b)) {
+            (false, true) => links.push((of[a], of[b])),
+            (true, false) => links.push((of[b], of[a])),
+            _ => return None,
+        }
+    }
+    let order = chain(parts.len(), &links)?;
+    Some(order.into_iter().map(|k| d.subset(&parts[k])).collect())
+}
+
+struct Refs {
+    mid: Vec<(char, Vec<u64>)>,
+    end: Vec<(char, Vec<u64>)>,
+    dna: Vec<(char, Vec<u64>)>,
+    rna: Vec<(char, Vec<u64>)>,
+}
+fn refs() -> &'static Refs {
+    static R: OnceLock<Refs> = OnceLock::new();
+    R.get_or_init(|| {
+        let build = |seq: &[char], kind| crate::sequence::structure(seq, kind).ok();
+        let mut r = Refs {
+            mid: vec![],
+            end: vec![],
+            dna: vec![],
+            rna: vec![],
+        };
+        for &(c, ..) in &AMINO_ACIDS {
+            if let Some(d) = build(&[c], Kind::Peptide) {
+                r.end.push((c, invariant(&d)))
+            }
+            if let Some(parts) = build(&['G', c, 'G'], Kind::Peptide).and_then(|d| peptide_residues(&d)) {
+                if parts.len() == 3 {
+                    r.mid.push((c, invariant(&parts[1])))
+                }
+            }
+        }
+        for (kind, bases, out) in [
+            (Kind::Dna, "ACGT", &mut r.dna),
+            (Kind::Rna, "ACGU", &mut r.rna),
+        ] {
+            for c in bases.chars() {
+                if let Some(d) = build(&[c], kind) {
+                    out.push((c, invariant(&d)))
+                }
+            }
+        }
+        r
+    })
+}
+fn find(table: &[(char, Vec<u64>)], d: &Doc) -> Option<char> {
+    let inv = invariant(d);
+    table.iter().find(|r| r.1 == inv).map(|r| r.0)
+}
+
+/// The sequence of one connected structure, if it is a standard peptide,
+/// DNA or RNA strand.
+pub fn recognize(d: &Doc) -> Option<(Vec<char>, Kind)> {
+    let r = refs();
+    if d.atoms.iter().any(|a| a.e == "P") || !d.atoms.iter().any(|a| a.e == "N") {
+        let parts = nucleic_residues(d)?;
+        for (kind, table) in [(Kind::Dna, &r.dna), (Kind::Rna, &r.rna)] {
+            if let Some(seq) = parts.iter().map(|p| find(table, p)).collect::<Option<Vec<_>>>() {
+                return Some((seq, kind));
+            }
+        }
+        return None;
+    }
+    let parts = peptide_residues(d)?;
+    let last = parts.len() - 1;
+    if let Some(seq) = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| find(if i == last { &r.end } else { &r.mid }, p))
+        .collect::<Option<Vec<_>>>()
+    {
+        return Some((seq, Kind::Peptide));
+    }
+    // Single nucleosides contain N but no phosphate.
+    let parts = nucleic_residues(d)?;
+    for (kind, table) in [(Kind::Dna, &r.dna), (Kind::Rna, &r.rna)] {
+        if let Some(seq) = parts.iter().map(|p| find(table, p)).collect::<Option<Vec<_>>>() {
+            return Some((seq, kind));
+        }
+    }
+    None
+}
+
+/// HELM notation of every structure in `d` (Copy As HELM, Ctrl+Alt+E).
+pub fn helm_text(d: &Doc) -> Result<String> {
+    let groups = d.groups();
+    if groups.is_empty() {
+        return Err("Not a biopolymer".into());
+    }
+    let mut polymers = vec![];
+    let (mut peptides, mut nucleic) = (0, 0);
+    for g in groups {
+        let (seq, kind) = recognize(&d.subset(&g)).ok_or("Not a biopolymer")?;
+        let h = crate::sequence::helm(&seq, kind);
+        let body = h.split('$').next().unwrap_or("");
+        let (_, inner) = body.split_once('{').ok_or("Not a biopolymer")?;
+        polymers.push(if kind == Kind::Peptide {
+            peptides += 1;
+            format!("PEPTIDE{peptides}{{{inner}")
+        } else {
+            nucleic += 1;
+            format!("RNA{nucleic}{{{inner}")
+        })
+    }
+    Ok(polymers.join("|") + "$$$$V2.0")
+}
+
+/// Sequences of a FASTA text (`>` and `;` lines are headers; `*` ends a record).
+pub fn parse_fasta(text: &str, kind: Kind) -> Result<Vec<Vec<char>>> {
+    let mut records: Vec<String> = vec![];
+    let mut current = String::new();
+    let mut header = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('>') || l.starts_with(';') {
+            if !current.is_empty() {
+                records.push(std::mem::take(&mut current))
+            }
+            header = true;
+            continue;
+        }
+        current.extend(l.chars().filter(|c| c.is_ascii_alphabetic()));
+        if l.ends_with('*') && !current.is_empty() {
+            records.push(std::mem::take(&mut current))
+        }
+    }
+    if !current.is_empty() {
+        records.push(current)
+    }
+    if records.is_empty() {
+        return Err(if header {
+            "The FASTA record has no sequence".into()
+        } else {
+            "Expected FASTA text".into()
+        });
+    }
+    if records.len() > 50 {
+        return Err("Paste at most 50 FASTA records".into());
+    }
+    records
+        .iter()
+        .map(|r| crate::sequence::parse(r, kind))
+        .collect()
+}
+/// Full structures for FASTA text, side by side.
+pub fn from_fasta(text: &str, kind: Kind) -> Result<Doc> {
+    let mut out = Doc::default();
+    for seq in parse_fasta(text, kind)? {
+        let d = crate::sequence::structure(&seq, kind)?;
+        append(&mut out, d);
+    }
+    Ok(out)
+}
+fn append(out: &mut Doc, mut d: Doc) {
+    if !out.atoms.is_empty() {
+        let shift = emath::vec2(out.bounds().1.x - d.bounds().0.x + 2. * crate::model::L, 0.);
+        for a in &mut d.atoms {
+            a.p += shift
+        }
+    }
+    let k = out.atoms.len();
+    out.atoms.extend(d.atoms);
+    for b in d.bonds {
+        out.bonds.push(crate::model::Bond(b.0 + k, b.1 + k, b.2))
+    }
+}
+/// A peptide from biopolymer text such as `H-Ala-Gly-NH2` (one- or
+/// three-letter codes; `-OH` or no suffix gives the free acid, `-NH2` the
+/// C-terminal amide).
+pub fn from_text(text: &str) -> Result<Doc> {
+    let t = text.trim();
+    let (body, amide) = match t.strip_suffix("-NH2").or_else(|| t.strip_suffix("-NH₂")) {
+        Some(b) => (b, true),
+        None => (t, false),
+    };
+    let seq = crate::sequence::parse(body, Kind::Peptide)?;
+    let mut d = crate::sequence::structure(&seq, Kind::Peptide)?;
+    if amide {
+        // The terminal hydroxyl is the last atom the builder adds.
+        let last = d.atoms.len() - 1;
+        if d.atoms[last].e != "O" || d.bonds.iter().filter(|b| b.0 == last || b.1 == last).count() != 1 {
+            return Err("Cannot form the C-terminal amide".into());
+        }
+        d.atoms[last].e = "N".into()
+    }
+    Ok(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequences_are_recognized() {
+        for (seq, kind) in [
+            ("ACG", Kind::Peptide),
+            ("PLIKW", Kind::Peptide),
+            ("G", Kind::Peptide),
+            ("DENQRHYFMSTV", Kind::Peptide),
+            ("ACGT", Kind::Dna),
+            ("AUGC", Kind::Rna),
+            ("C", Kind::Dna),
+        ] {
+            let chars: Vec<char> = seq.chars().collect();
+            let d = crate::sequence::structure(&chars, kind).unwrap();
+            assert_eq!(recognize(&d), Some((chars.clone(), kind)), "{seq}");
+        }
+        // Leucine and isoleucine differ only in topology.
+        let d = crate::sequence::structure(&['L', 'I'], Kind::Peptide).unwrap();
+        assert_eq!(recognize(&d).unwrap().0, ['L', 'I']);
+        // A drawing parsed from SMILES (other atom order, other Kekulé form).
+        let d = Doc::from_smiles(&crate::sequence::smiles(&['F', 'Y'], Kind::Peptide)).unwrap();
+        assert_eq!(recognize(&d).unwrap().0, ['F', 'Y']);
+        for s in ["c1ccccc1", "CCO", "NCC(=O)NC"] {
+            assert!(recognize(&Doc::from_smiles(s).unwrap()).is_none(), "{s}");
+        }
+    }
+
+    #[test]
+    fn helm_for_whole_drawings() {
+        let d = crate::sequence::structure(&['A', 'C', 'G'], Kind::Peptide).unwrap();
+        assert_eq!(helm_text(&d).unwrap(), "PEPTIDE1{A.C.G}$$$$V2.0");
+        let mut two = d.clone();
+        append(&mut two, crate::sequence::structure(&['A', 'T'], Kind::Dna).unwrap());
+        assert_eq!(
+            helm_text(&two).unwrap(),
+            "PEPTIDE1{A.C.G}|RNA1{[dR](A)P.[dR](T)}$$$$V2.0"
+        );
+        assert_eq!(
+            helm_text(&Doc::from_smiles("CCO").unwrap()).unwrap_err(),
+            "Not a biopolymer"
+        );
+    }
+
+    #[test]
+    fn fasta_and_peptide_text() {
+        let recs = parse_fasta(">x\nACGT", Kind::Dna).unwrap();
+        assert_eq!(recs, [vec!['A', 'C', 'G', 'T']]);
+        let recs = parse_fasta(">a\nAC\nG*\n>b desc\nMK\n", Kind::Peptide).unwrap();
+        assert_eq!(recs.len(), 2);
+        assert!(parse_fasta(">x\nACGU", Kind::Dna).is_err());
+        assert!(parse_fasta(">only header", Kind::Dna).is_err());
+        let d = from_text("H-Ala-Gly-NH2").unwrap();
+        assert_eq!(d.summary().0, "C5H11N3O2");
+        let d = from_text("H-Ala-Gly-OH").unwrap();
+        assert_eq!(d.summary().0, "C5H10N2O3");
+        assert_eq!(recognize(&d).unwrap().0, ['A', 'G']);
+    }
+}

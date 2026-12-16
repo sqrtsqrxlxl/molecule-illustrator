@@ -41,6 +41,23 @@ pub struct Atom {
     /// Label font, style, alignment, Interpret Chemically and Atom ID (WP-B).
     #[serde(default, skip_serializing_if = "crate::textfmt::AtomText::is_default")]
     pub label_fmt: crate::textfmt::AtomText,
+    /// Reaction stereo, exact change and automatic-map flags (WP-F).
+    #[serde(default, skip_serializing_if = "crate::reaction_flags::AtomRxn::is_default")]
+    pub rxn: crate::reaction_flags::AtomRxn,
+    /// Label rotation in degrees, clockwise on screen (WP-E: Ctrl+rotate
+    /// and Rotate… with "Rotate atom labels").
+    #[serde(default, skip_serializing_if = "crate::gestures::is_upright")]
+    pub label_angle: f32,
+    /// Free sites query `*n` (WP-I, `crate::query`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_sites: Option<u8>,
+    /// Enhanced stereochemistry group: abs, orN or &N (WP-I, `crate::enhanced`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo_group: Option<crate::enhanced::StereoGroup>,
+    /// Show Stereochemistry for this atom: `None` follows the view toggle,
+    /// `Some(true)` shows the indicator, `Some(false)` erased (WP-I).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo_shown: Option<bool>,
 }
 pub fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -77,6 +94,12 @@ pub struct BondMeta {
     /// Highlight colour: a halo drawn behind the bond (WP-C).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<[u8; 3]>,
+    /// Reaction-centre mark (WP-F, `crate::reaction_flags`).
+    #[serde(default, skip_serializing_if = "crate::reaction_flags::RxnCenter::is_unspecified")]
+    pub rxn: crate::reaction_flags::RxnCenter,
+    /// Show Stereochemistry (E/Z) for this bond, as `Atom::stereo_shown` (WP-I).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stereo_shown: Option<bool>,
 }
 pub const MAX_BOND_KIND: u8 = 18;
 /// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
@@ -129,6 +152,12 @@ pub struct Doc {
     /// Filled rings (WP-C); dropped when a ring is broken.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ring_fills: Vec<crate::colors::RingFill>,
+    /// Document Settings: label/caption faces and background (WP-G).
+    #[serde(default, skip_serializing_if = "crate::docsettings::DocSettings::is_default")]
+    pub doc_settings: crate::docsettings::DocSettings,
+    /// Absolute / Racemic / Relative stereo flags (WP-I, `crate::enhanced`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stereo_flags: Vec<crate::enhanced::StereoFlag>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -155,6 +184,11 @@ impl Doc {
             color: None,
             highlight: None,
             label_fmt: Default::default(),
+            rxn: Default::default(),
+            label_angle: 0.,
+            free_sites: None,
+            stereo_group: None,
+            stereo_shown: None,
         });
         self.atoms.len() - 1
     }
@@ -195,6 +229,7 @@ impl Doc {
         ids.dedup();
         crate::groups::forget(self, crate::groups::Kind::Atom, &ids);
         for i in ids.into_iter().rev() {
+            crate::enhanced::atom_removed(self, i);
             self.atoms.remove(i);
             crate::aromatic::forget_atom(self, i);
             crate::colors::forget_atom(self, i);

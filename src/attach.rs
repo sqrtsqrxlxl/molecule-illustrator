@@ -162,6 +162,12 @@ pub fn make_node(d: &mut Doc, i: usize, atoms: Vec<usize>, kind: AttachKind) {
 }
 /// Keeps every node at the centroid of its atoms.
 pub fn sync(d: &mut Doc) {
+    // A node relabeled to an element or label (hotkey, label editor) is an
+    // ordinary atom again: forget its record, as loading a file would,
+    // instead of pinning that atom to the centroid.
+    let atoms = &d.atoms;
+    d.attachments
+        .retain(|a| atoms.get(a.node).is_some_and(|n| n.e == "*") && !a.atoms.is_empty());
     for k in 0..d.attachments.len() {
         let a = &d.attachments[k];
         if let Some(c) = centroid_of(d, &a.atoms) {

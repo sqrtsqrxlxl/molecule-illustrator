@@ -1,5 +1,5 @@
 //! Shared exchange tables: how every bond kind (contract C1) and its display
-//! data map to CDXML/CDX, MDL Molfile and SMILES, plus autoscaling of pasted
+//! data map to CDXML (and through it CDX, `crate::cdx`), MDL Molfile and SMILES, plus autoscaling of pasted
 //! or inserted drawings.
 use crate::{files::Result, model::*};
 use emath::Vec2 as V;
@@ -65,53 +65,6 @@ pub fn bond_kind(order: &str, display: &str, display2: &str) -> Result<(u8, bool
     Ok((k, reverse))
 }
 
-/// CDX binary bond order bits (kCDXProp_Bond_Order) for a CDXML order string.
-pub fn cdx_order(order: &str) -> u16 {
-    match order {
-        "2" => 0x0002,
-        "3" => 0x0004,
-        "4" => 0x0008,
-        "1.5" => 0x0080,
-        "dative" => 0x1000,
-        "hydrogen" => 0x4000,
-        _ => 0x0001,
-    }
-}
-pub fn cdx_order_name(bits: u16) -> Result<&'static str> {
-    Ok(match bits {
-        0x0001 => "1",
-        0x0002 => "2",
-        0x0004 => "3",
-        0x0008 => "4",
-        0x0040 => "0.5",
-        0x0080 => "1.5",
-        0x1000 => "dative",
-        0x4000 => "hydrogen",
-        _ => return Err("Unsupported CDX bond order".into()),
-    })
-}
-/// CDX bond display values, in enumeration order.
-pub const CDX_DISPLAY: [&str; 15] = [
-    "Solid",
-    "Dash",
-    "Hash",
-    "WedgedHashBegin",
-    "WedgedHashEnd",
-    "Bold",
-    "WedgeBegin",
-    "WedgeEnd",
-    "Wavy",
-    "HollowWedgeBegin",
-    "HollowWedgeEnd",
-    "WavyWedgeBegin",
-    "WavyWedgeEnd",
-    "Dot",
-    "DashDot",
-];
-pub fn cdx_display(name: &str) -> u16 {
-    CDX_DISPLAY.iter().position(|d| *d == name).unwrap_or(0) as u16
-}
-
 /// CDXML `DoublePosition` value for an explicit double-bond position.
 pub fn double_pos_name(p: DoublePos) -> Option<&'static str> {
     match p {
@@ -129,27 +82,6 @@ pub fn double_pos(name: &str) -> DoublePos {
         _ => DoublePos::Auto,
     }
 }
-/// CDX `DoublePosition` (user-set values carry 0x0100).
-pub fn cdx_double_pos(p: DoublePos) -> Option<u16> {
-    match p {
-        DoublePos::Auto => None,
-        DoublePos::Center => Some(0x0100),
-        DoublePos::Right => Some(0x0101),
-        DoublePos::Left => Some(0x0102),
-    }
-}
-pub fn cdx_double_pos_value(v: u16) -> DoublePos {
-    if v & 0x0100 == 0 {
-        return DoublePos::Auto;
-    }
-    match v & 0xff {
-        0 => DoublePos::Center,
-        1 => DoublePos::Right,
-        2 => DoublePos::Left,
-        _ => DoublePos::Auto,
-    }
-}
-
 /// Stacking value written as CDXML `Z` / CDX `ZOrder`: bonds drawn later sit
 /// higher, and a bond brought to the front sits above all others.
 pub fn z_order(d: &Doc, i: usize) -> usize {
@@ -354,10 +286,6 @@ mod tests {
         for k in 1..=MAX_BOND_KIND {
             let (o, d1, d2) = cdxml_bond(k);
             assert_eq!(bond_kind(o, d1, d2).unwrap(), (k, false), "kind {k}");
-            let bits = cdx_order(if o.is_empty() { "1" } else { o });
-            let name = cdx_order_name(bits).unwrap();
-            let disp = CDX_DISPLAY[cdx_display(if d1.is_empty() { "Solid" } else { d1 }) as usize];
-            assert_eq!(bond_kind(name, disp, d2).unwrap().0, k);
         }
         assert_eq!(bond_kind("1", "WedgeEnd", "").unwrap(), (4, true));
         assert_eq!(bond_kind("1", "HollowWedgeEnd", "").unwrap(), (15, true));

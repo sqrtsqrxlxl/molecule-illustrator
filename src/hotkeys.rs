@@ -87,6 +87,8 @@ pub enum Action {
     Fuse(Fuse),
     Tool(ToolMode),
     Dialog(Dialog),
+    /// FREE_SITE / UPTO_SITE / EXACT_SITE (WP-I, `crate::query`).
+    Site(crate::query::SiteCmd),
 }
 impl Action {
     pub fn describe(&self) -> String {
@@ -117,6 +119,7 @@ impl Action {
             Action::Tool(ToolMode::Tlc) => "TLC plate tool".into(),
             Action::Dialog(Dialog::ChooseNickname) => "Choose nickname".into(),
             Action::Dialog(Dialog::Properties) => "Properties".into(),
+            Action::Site(s) => s.describe(),
         }
     }
 }
@@ -387,6 +390,12 @@ fn command_action(o: Object, command: &str, value: &str) -> Result<Action, Strin
                 _ => return bad(),
             },
         },
+        (Object::Atom, "FREE_SITE" | "UPTO_SITE" | "EXACT_SITE") => {
+            match crate::query::SiteCmd::parse(command, value) {
+                Some(s) => Action::Site(s),
+                None => return bad(),
+            }
+        }
         (Object::Atom, "ATTACHMENTPOINT") => Action::AttachPoint,
         (Object::Atom, "ATOMNUMBER") => Action::AtomNumber,
         (Object::Bond, "BONDORDER") => match value {
@@ -478,6 +487,8 @@ pub fn tool_mode(v: &str) -> Option<ToolMode> {
         // Chemical symbols tool (WP8), starting with the circled plus.
         "CHEMICALSYMBOLS" => Symbol(crate::symbols::SymKind::CirclePlus),
         "TLCPLATE" => return Some(ToolMode::Tlc),
+        // Query Tools group, starting with the Free Site tool (WP-I).
+        "QUERY" => Query(crate::enhanced::QueryTool::FreeSite),
         _ => return None,
     }))
 }
@@ -720,6 +731,17 @@ impl Editor {
                     crate::symbols::attach(&mut d, i, crate::symbols::SymKind::Diamond, None);
                     "Attachment Point"
                 }
+                Action::Site(s) => {
+                    let ids = if self.selection.atoms.contains(&i) {
+                        self.selection.atoms.clone()
+                    } else {
+                        vec![i]
+                    };
+                    for j in ids {
+                        crate::query::apply_site(&mut d, j, s)
+                    }
+                    "Free Sites"
+                }
                 Action::AtomNumber => {
                     let n = &mut d.atoms[i].number;
                     if n.empty() {
@@ -769,10 +791,11 @@ impl Editor {
                     "Fuse Ring"
                 }
                 Action::Select => {
-                    let b = &d.bonds[i];
+                    // The bond itself is selected (WP-E): Delete then
+                    // removes only the bond.
                     self.tool = Tool::Select;
                     self.selection = Default::default();
-                    self.selection.atoms = vec![b.0.min(b.1), b.0.max(b.1)];
+                    self.selection.bonds = vec![i];
                     return;
                 }
                 Action::Dialog(k) => return self.open_dialog(k, target),
@@ -1106,6 +1129,10 @@ pub fn pre_dispatch(ed: &mut Editor, c: &Context) -> bool {
                     ed.jump_fragment(v);
                     used = true
                 }
+            } else if m.alt && m.shift && !ctrl && arrow(key).is_some() {
+                // 3D rotation of a selection is not available (WP-E).
+                ed.status = "3D rotation (Shift+Alt+Arrow) is not available; Alt+Arrow rotates in the plane".into();
+                used = true
             }
         }
     }
@@ -1389,7 +1416,10 @@ mod tests {
                     };
                     assert_eq!(added, want, "fuse {c}");
                 }
-                Action::Select => assert_eq!(e.selection.atoms, vec![0, 1]),
+                Action::Select => {
+                    assert_eq!(e.selection.bonds, vec![0]);
+                    assert!(e.selection.atoms.is_empty());
+                }
                 other => panic!("unexpected bond action {other:?}"),
             }
         }

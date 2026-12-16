@@ -165,6 +165,29 @@ impl Doc {
 
 impl Editor {
     pub fn map_menu(&mut self, ui: &mut Ui) {
+        if ui
+            .selectable_label(
+                self.tool == crate::editor::Tool::AtomMap,
+                "Reaction map tool",
+            )
+            .on_hover_text(
+                "Drag from a reactant atom to its product atom; drag to empty space to unmap",
+            )
+            .clicked()
+        {
+            self.tool = crate::editor::Tool::AtomMap;
+            self.selection = Default::default();
+            ui.close_menu()
+        }
+        if ui
+            .button("Map whole scheme")
+            .on_hover_text("Map Reaction Atoms: every step of the scheme at once")
+            .clicked()
+        {
+            self.map_reaction_atoms();
+            ui.close_menu()
+        }
+        ui.separator();
         let ids = &self.selection.atoms;
         let step = self.reaction_step;
         ui.strong(format!("Atom maps · Step {}", step + 1));

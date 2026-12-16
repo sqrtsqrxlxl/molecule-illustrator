@@ -113,7 +113,10 @@ fn drag_plan(e: &Editor, d: &Doc, p: V, q: V, free: bool) -> (Result<usize, V>, 
     if e.tool == Tool::Snake {
         return (start, snake_points(a, &snake_path(e, p, q), len));
     }
-    let axis = if free || !e.bond_tools.fixed_angles {
+    // Ctrl+Alt (Fixed Lengths off, Fixed Angles on) reverses the chain.
+    let reverse = crate::gestures::chain_reversed(e, free);
+    let v = if reverse { -v } else { v };
+    let axis = if !reverse && (free || !e.bond_tools.fixed_angles) {
         v.normalized()
     } else {
         let step = PI / 12.;
@@ -171,7 +174,7 @@ pub fn track(e: &mut Editor, q: V) {
     let tool = e.tool;
     let len = e.doc.bond_length();
     let start = e.start;
-    let ctrl = e.ring_tools.ctrl;
+    let ctrl = e.ring_tools.ctrl && !crate::gestures::chain_reversed(e, e.frame.mods.alt);
     let anchor = start.map(|p| match target(&e.doc, p, e.zoom) {
         Target::Atom(i) => e.doc.atoms[i].p,
         _ => p,

@@ -172,6 +172,10 @@ impl Selection {
         out.arrows = self.arrows.iter().map(|&i| d.arrows[i].clone()).collect();
         crate::symbols::crop(d, &atoms, &mut out);
         crate::groups::crop(d, self, &atoms, &mut out);
+        // Linked captions and stereo flags follow the cropped atom numbering.
+        let at = |i: usize| atoms.binary_search(&i).ok();
+        crate::linked::remap(&mut out.notes, at);
+        crate::linked::copy_flags(d, &mut out, at);
         out
     }
     pub fn delete(&self, d: &mut Doc) {
@@ -226,6 +230,8 @@ impl Selection {
                 }
             }
         }
+        // Arrow ends linked to these atoms follow them (WP-E).
+        crate::gestures::carry_links(d, &self.arrows, &atoms, &f);
         for i in atoms {
             let a = &mut d.atoms[i];
             let new = f(a.p);
@@ -396,8 +402,8 @@ impl Editor {
         if shift && (covered || !matches!(target, Hit::Node(_))) {
             delta = crate::transform::constrain(delta)
         }
-        let mods = self.frame.mods;
-        if mods.command || mods.ctrl {
+        // Ctrl+drag, or Alt+drag of the selection, duplicates (WP4, WP-E).
+        if crate::gestures::clone_drag(self, covered) {
             return crate::transform::duplicate(&d, &ids, delta);
         }
         ids.map(&mut d, |a| a + delta);

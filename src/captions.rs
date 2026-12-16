@@ -138,6 +138,9 @@ pub struct Span {
     width: f32,
     /// Font family other than the document face (Text ▸ Font).
     pub font: Option<String>,
+    /// Rotation about the span's centre in radians, clockwise on screen
+    /// (rotated atom labels, WP-E); 0 for captions.
+    pub angle: f32,
 }
 impl Span {
     /// A span whose left end is at `p.x` and vertical centre at `p.y`.
@@ -150,6 +153,7 @@ impl Span {
             rgb,
             width: 0.,
             font,
+            angle: 0.,
         };
         s.width = s.measure();
         s
@@ -230,6 +234,13 @@ impl Span {
         );
         let galley = p.layout_job(job);
         let pos = o + self.p * z - vec2(0., galley.size().y * 0.5);
+        if self.angle != 0. {
+            // Rotated atom label (WP-E): turn about the span's centre.
+            let half = galley.size() * 0.5;
+            let at = pos + half - emath::Rot2::from_angle(self.angle) * half;
+            p.add(epaint::TextShape::new(at, galley, color).with_angle(self.angle));
+            return;
+        }
         if fallback && self.flags & BOLD != 0 {
             p.galley(pos + vec2(self.size * z * 0.04, 0.), galley.clone(), color)
         }
@@ -256,6 +267,16 @@ impl Span {
             .custom_font()
             .map(|f| format!(r#" font-family="{}""#, escape(f)))
             .unwrap_or_default();
+        let family = if self.angle != 0. {
+            format!(
+                r#"{family} transform="rotate({} {} {})""#,
+                self.angle.to_degrees(),
+                self.p.x + self.width / 2.,
+                self.p.y
+            )
+        } else {
+            family
+        };
         format!(
             r##"<text x="{}" y="{}" font-size="{}"{family} fill="#{r:02x}{g:02x}{b:02x}" font-weight="{weight}" font-style="{italic}" text-decoration="{decoration}" xml:space="preserve" dominant-baseline="central">{}</text>"##,
             self.p.x,
@@ -458,7 +479,7 @@ impl Caption {
         let spacing = match self.2.spacing {
             LineSpacing::Auto => String::new(),
             LineSpacing::Variable => r#" LineHeight="variable""#.into(),
-            LineSpacing::Fixed(v) => format!(r#" LineHeight="{}""#, v * 0.625),
+            LineSpacing::Fixed(v) => format!(r#" LineHeight="{}""#, v * style.scale),
         };
         let interpret = if self.2.interpret {
             r#" InterpretChemically="yes""#
@@ -474,7 +495,7 @@ impl Caption {
                 palette.push(rgb);
                 palette.len() - 1
             }) + 2;
-            let size = face.size.unwrap_or(style.caption) * 0.625;
+            let size = face.size.unwrap_or(style.caption) * style.scale;
             xml += &format!(
                 r#"<s font="{font}" size="{size}" face="{}" color="{index}">{}</s>"#,
                 face.flags,
@@ -765,7 +786,7 @@ impl crate::editor::Editor {
     pub fn begin_caption(&mut self, at: Vec2, index: Option<usize>) {
         let caption = index
             .map(|i| self.doc.notes[i].clone())
-            .unwrap_or_else(|| Caption::plain(at, String::new()));
+            .unwrap_or_else(|| crate::docsettings::new_caption(&self.doc, at));
         let end = caption.1.chars().count();
         self.caption = Some(Draft {
             index,

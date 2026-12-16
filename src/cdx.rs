@@ -1,321 +1,1119 @@
-//! Structure-only CDX binary exchange. Unknown drawable objects are rejected.
-use crate::{files::Result, model::*};
-use emath::vec2;
-use std::collections::HashMap;
-const HEADER: &[u8] = b"VjCD0100\x04\x03\x02\x01\0\0\0\0\0\0\0\0\0\0";
-const UNIT: f32 = 65536. * 30. / L;
+//! CDX binary exchange (the "ChemDraw Interchange Format").
+//!
+//! CDX and CDXML encode the same object tree: every CDXML element is a CDX
+//! object (tag 0x8000 and up, followed by a 32-bit id) and every attribute a
+//! property (16-bit tag, 16-bit length, value). Bondpaper therefore writes
+//! CDX by encoding its own CDXML ([`Doc::cdxml`]) and reads CDX by decoding to
+//! CDXML and running the CDXML reader, so both formats carry the whole
+//! drawing: structures, captions, arrows, graphics, symbols, ring circles,
+//! groups, TLC plates, colours and document settings.
+//!
+//! Attributes with a known binary property are written in their binary form
+//! (coordinates in 1/65536 pt, enumerations as numbers, styled text as a
+//! CDXString). Attributes without one are kept in a private property
+//! (Bondpaper-only, ignored by other readers), so a CDX written by Bondpaper
+//! reads back exactly. Properties and objects this reader does not know are
+//! skipped.
+use crate::{
+    files::{escape, Result},
+    model::Doc,
+};
+
+pub const HEADER: &[u8] = b"VjCD0100\x04\x03\x02\x01\0\0\0\0\0\0\0\0\0\0";
+/// Private property: `name\0value` (UTF-8) for an attribute without a binary form.
+const PRIVATE_ATTR: u16 = 0x7bd0;
+/// Private property: element name of a private object.
+const PRIVATE_NAME: u16 = 0x7bd1;
+/// Private object for an element without a CDX object type.
+const PRIVATE_OBJECT: u16 = 0xc0bd;
+const TEXT: u16 = 0x0700;
+const REPRESENTS: u16 = 0x000e;
+const FONT_TABLE: u16 = 0x0100;
+const COLOR_TABLE: u16 = 0x0300;
+const LABEL_STYLE: u16 = 0x080a;
+const CAPTION_STYLE: u16 = 0x080b;
+const MAX_DEPTH: usize = 64;
+
+const OBJECTS: &[(&str, u16)] = &[
+    ("CDXML", 0x8000),
+    ("page", 0x8001),
+    ("group", 0x8002),
+    ("fragment", 0x8003),
+    ("n", 0x8004),
+    ("b", 0x8005),
+    ("t", 0x8006),
+    ("graphic", 0x8007),
+    ("curve", 0x8008),
+    ("embeddedobject", 0x8009),
+    ("altgroup", 0x800a),
+    ("templategrid", 0x800b),
+    ("regnum", 0x800c),
+    ("scheme", 0x800d),
+    ("step", 0x800e),
+    ("objectdefinition", 0x800f),
+    ("spectrum", 0x8010),
+    ("objecttag", 0x8011),
+    ("sequence", 0x8013),
+    ("crossreference", 0x8014),
+    ("splitter", 0x8015),
+    ("table", 0x8016),
+    ("bracketedgroup", 0x8017),
+    ("bracketattachment", 0x8018),
+    ("crossingbond", 0x8019),
+    ("border", 0x801a),
+    ("geometry", 0x801b),
+    ("constraint", 0x801c),
+    ("tlcplate", 0x801d),
+    ("tlclane", 0x801e),
+    ("tlcspot", 0x801f),
+    ("chemicalproperty", 0x8020),
+    ("arrow", 0x8021),
+];
+
+type Names = &'static [(&'static str, i32)];
+#[derive(Clone, Copy)]
+enum Ty {
+    /// "x y" as CDXPoint2D (y, x).
+    Point,
+    /// "x y z" as CDXPoint3D (z, y, x).
+    Point3,
+    /// "left top right bottom" as CDXRectangle (top, left, bottom, right).
+    Rect,
+    /// Even-length list of coordinates as a counted CDXPoint2D array.
+    Points,
+    /// One CDXCoordinate.
+    Coord,
+    I8,
+    I16,
+    U16,
+    Id,
+    /// Value × 10 as INT16.
+    Tenths,
+    /// Degrees × 65536 as INT32.
+    Angle,
+    /// "yes" / "no" as one byte.
+    Bool,
+    /// CDXString without style runs.
+    Str,
+    /// Counted INT16 list.
+    I16List,
+    Enum8(Names),
+    Enum16(Names),
+    /// Space-separated flag names, OR-ed into an UINT16.
+    Bits16(Names),
+}
+use Ty::*;
+
+const NODE_TYPES: Names = &[
+    ("Unspecified", 0),
+    ("Element", 1),
+    ("ElementList", 2),
+    ("ElementListNickname", 3),
+    ("Nickname", 4),
+    ("Fragment", 5),
+    ("Formula", 6),
+    ("GenericNickname", 7),
+    ("AnonymousAlternativeGroup", 8),
+    ("NamedAlternativeGroup", 9),
+    ("MultiAttachment", 10),
+    ("VariableAttachment", 11),
+    ("ExternalConnectionPoint", 12),
+    ("LinkNode", 13),
+];
+const RADICALS: Names = &[("None", 0), ("Singlet", 1), ("Doublet", 2), ("Triplet", 3)];
+const ORDERS: Names = &[
+    ("1", 0x1),
+    ("2", 0x2),
+    ("3", 0x4),
+    ("4", 0x8),
+    ("5", 0x10),
+    ("6", 0x20),
+    ("0.5", 0x40),
+    ("1.5", 0x80),
+    ("2.5", 0x100),
+    ("3.5", 0x200),
+    ("4.5", 0x400),
+    ("5.5", 0x800),
+    ("dative", 0x1000),
+    ("ionic", 0x2000),
+    ("hydrogen", 0x4000),
+    ("threecenter", 0x8000),
+];
+const DISPLAY: Names = &[
+    ("Solid", 0),
+    ("Dash", 1),
+    ("Hash", 2),
+    ("WedgedHashBegin", 3),
+    ("WedgedHashEnd", 4),
+    ("Bold", 5),
+    ("WedgeBegin", 6),
+    ("WedgeEnd", 7),
+    ("Wavy", 8),
+    ("HollowWedgeBegin", 9),
+    ("HollowWedgeEnd", 10),
+    ("WavyWedgeBegin", 11),
+    ("WavyWedgeEnd", 12),
+    ("Dot", 13),
+    ("DashDot", 14),
+];
+/// User-set double-bond positions carry 0x0100.
+const DOUBLE: Names = &[("Center", 0x100), ("Right", 0x101), ("Left", 0x102)];
+const JUSTIFY: Names = &[
+    ("Right", -1),
+    ("Left", 0),
+    ("Center", 1),
+    ("Full", 2),
+    ("Above", 3),
+    ("Below", 4),
+    ("Auto", 5),
+];
+const GRAPHIC: Names = &[
+    ("Undefined", 0),
+    ("Line", 1),
+    ("Arc", 2),
+    ("Rectangle", 3),
+    ("Oval", 4),
+    ("Orbital", 5),
+    ("Bracket", 6),
+    ("Symbol", 7),
+];
+const LINE: Names = &[("Solid", 0), ("Dashed", 1), ("Bold", 2), ("Wavy", 4)];
+const ARROW_TYPE: Names = &[
+    ("NoHead", 0),
+    ("HalfHead", 1),
+    ("FullHead", 2),
+    ("Resonance", 4),
+    ("Equilibrium", 8),
+    ("Hollow", 16),
+    ("RetroSynthetic", 32),
+    ("NoGo", 64),
+    ("Dipole", 128),
+];
+const RECTANGLE: Names = &[
+    ("Plain", 0),
+    ("RoundEdge", 1),
+    ("Shadow", 2),
+    ("Shaded", 4),
+    ("Filled", 8),
+    ("Dashed", 16),
+    ("Bold", 32),
+];
+const OVAL: Names = &[
+    ("Plain", 0),
+    ("Circle", 1),
+    ("Shaded", 2),
+    ("Filled", 4),
+    ("Dashed", 8),
+    ("Bold", 16),
+    ("Shadowed", 32),
+];
+const ORBITAL: Names = &[
+    ("s", 0),
+    ("oval", 1),
+    ("lobe", 2),
+    ("p", 3),
+    ("hybridPlus", 4),
+    ("hybridMinus", 5),
+    ("dz2Plus", 6),
+    ("dz2Minus", 7),
+    ("dxy", 8),
+    ("sShaded", 0x100),
+    ("ovalShaded", 0x101),
+    ("lobeShaded", 0x102),
+    ("pShaded", 0x103),
+    ("sFilled", 0x200),
+    ("ovalFilled", 0x201),
+    ("lobeFilled", 0x202),
+    ("pFilled", 0x203),
+    ("hybridPlusFilled", 0x204),
+    ("hybridMinusFilled", 0x205),
+    ("dz2PlusFilled", 0x206),
+    ("dz2MinusFilled", 0x207),
+    ("dxyFilled", 0x208),
+];
+const BRACKET: Names = &[
+    ("RoundPair", 0),
+    ("SquarePair", 1),
+    ("CurlyPair", 2),
+    ("Square", 3),
+    ("Curly", 4),
+    ("Round", 5),
+];
+const SYMBOL: Names = &[
+    ("LonePair", 0),
+    ("Electron", 1),
+    ("RadicalCation", 2),
+    ("RadicalAnion", 3),
+    ("CirclePlus", 4),
+    ("CircleMinus", 5),
+    ("Dagger", 6),
+    ("DoubleDagger", 7),
+    ("Plus", 8),
+    ("Minus", 9),
+    ("Racemic", 10),
+    ("Absolute", 11),
+    ("Relative", 12),
+];
+const HEADS: Names = &[
+    ("Unspecified", 0),
+    ("None", 1),
+    ("Full", 2),
+    ("HalfLeft", 3),
+    ("HalfRight", 4),
+];
+const HEAD_TYPE: Names = &[("Unspecified", 0), ("Solid", 1), ("Hollow", 2), ("Angle", 3)];
+
+const PROPS: &[(&str, u16, Ty)] = &[
+    ("Z", 0x000a, I16),
+    ("p", 0x0200, Point),
+    ("xyz", 0x0201, Point3),
+    ("BoundingBox", 0x0204, Rect),
+    ("Head3D", 0x0207, Point3),
+    ("Tail3D", 0x0208, Point3),
+    ("TopLeft", 0x0209, Point),
+    ("TopRight", 0x020a, Point),
+    ("BottomRight", 0x020b, Point),
+    ("BottomLeft", 0x020c, Point),
+    ("Center3D", 0x020d, Point3),
+    ("MajorAxisEnd3D", 0x020e, Point3),
+    ("MinorAxisEnd3D", 0x020f, Point3),
+    ("color", 0x0301, U16),
+    ("bgcolor", 0x0302, U16),
+    ("NodeType", 0x0400, Enum16(NODE_TYPES)),
+    ("Element", 0x0402, I16),
+    ("ElementList", 0x0403, I16List),
+    ("Isotope", 0x0420, I16),
+    ("Charge", 0x0421, I8),
+    ("Radical", 0x0422, Enum8(RADICALS)),
+    ("NumHydrogens", 0x042b, U16),
+    ("GenericNickname", 0x0433, Str),
+    ("AtomNumber", 0x0439, Str),
+    ("ShowAtomNumber", 0x043c, Bool),
+    ("Order", 0x0600, Bits16(ORDERS)),
+    ("Display", 0x0601, Enum16(DISPLAY)),
+    ("Display2", 0x0602, Enum16(DISPLAY)),
+    ("DoublePosition", 0x0603, Enum16(DOUBLE)),
+    ("B", 0x0604, Id),
+    ("E", 0x0605, Id),
+    ("Justification", 0x0701, Enum8(JUSTIFY)),
+    ("InterpretChemically", 0x0708, Bool),
+    ("ChainAngle", 0x0803, Angle),
+    ("BondSpacing", 0x0804, Tenths),
+    ("BondLength", 0x0805, Coord),
+    ("BoldWidth", 0x0806, Coord),
+    ("LineWidth", 0x0807, Coord),
+    ("MarginWidth", 0x0808, Coord),
+    ("HashSpacing", 0x0809, Coord),
+    ("GraphicType", 0x0a00, Enum16(GRAPHIC)),
+    ("LineType", 0x0a01, Bits16(LINE)),
+    ("ArrowType", 0x0a02, Bits16(ARROW_TYPE)),
+    ("RectangleType", 0x0a03, Bits16(RECTANGLE)),
+    ("OvalType", 0x0a04, Bits16(OVAL)),
+    ("OrbitalType", 0x0a05, Enum16(ORBITAL)),
+    ("BracketType", 0x0a06, Enum16(BRACKET)),
+    ("SymbolType", 0x0a07, Enum16(SYMBOL)),
+    ("HeadSize", 0x0a20, I16),
+    ("AngularSize", 0x0a21, Tenths),
+    ("CurvePoints", 0x0a23, Points),
+    ("ArrowheadHead", 0x0a2f, Enum16(HEADS)),
+    ("ArrowheadTail", 0x0a30, Enum16(HEADS)),
+    ("ArrowShaftSpacing", 0x0a35, I16),
+    ("EquilibriumRatio", 0x0a36, I16),
+    ("ArrowheadType", 0x0a37, Enum16(HEAD_TYPE)),
+];
+const CHARSETS: &[(&str, u16)] = &[
+    ("iso-8859-1", 1252),
+    ("windows-1252", 1252),
+    ("utf-8", 65001),
+    ("Symbol", 42),
+    ("x-mac-roman", 10000),
+    ("shift_jis", 932),
+    ("Unknown", 0),
+];
+
+// ------------------------------------------------------------ text encoding
+
+const CP1252: [u16; 32] = [
+    0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
+    0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
+];
+fn cp1252_byte(c: char) -> Option<u8> {
+    let u = c as u32;
+    if u < 0x80 || (0xa0..=0xff).contains(&u) {
+        return Some(u as u8);
+    }
+    CP1252
+        .iter()
+        .position(|&x| u32::from(x) == u)
+        .map(|i| 0x80 + i as u8)
+}
+fn cp1252_char(b: u8) -> char {
+    match b {
+        0x80..=0x9f => char::from_u32(u32::from(CP1252[(b - 0x80) as usize])).unwrap_or('?'),
+        b => b as char,
+    }
+}
+fn encode_text(s: &str, utf8: bool) -> Vec<u8> {
+    if utf8 {
+        s.as_bytes().to_vec()
+    } else {
+        s.chars().map(|c| cp1252_byte(c).unwrap_or(b'?')).collect()
+    }
+}
+fn decode_text(b: &[u8], utf8: bool) -> String {
+    if utf8 {
+        String::from_utf8_lossy(b).into_owned()
+    } else {
+        b.iter().map(|&x| cp1252_char(x)).collect()
+    }
+}
+
+// ------------------------------------------------------------ values
+
+fn nums(s: &str) -> Option<Vec<f64>> {
+    s.split_whitespace().map(|v| v.parse::<f64>().ok()).collect()
+}
+fn coord(v: f64) -> Option<[u8; 4]> {
+    let x = (v * 65536.).round();
+    (x.abs() < i32::MAX as f64).then(|| (x as i32).to_le_bytes())
+}
+fn number(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.into()
+    }
+}
+fn i32_at(b: &[u8], i: usize) -> Option<i32> {
+    Some(i32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?))
+}
+fn coord_at(b: &[u8], i: usize) -> Option<f64> {
+    i32_at(b, i).map(|v| v as f64 / 65536.)
+}
+fn name_value(names: Names, s: &str) -> Option<i32> {
+    names.iter().find(|n| n.0 == s).map(|n| n.1)
+}
+fn value_name(names: Names, v: i32) -> Option<&'static str> {
+    names.iter().find(|n| n.1 == v).map(|n| n.0)
+}
+
+fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
+    let int = |lo: i64, hi: i64| s.trim().parse::<i64>().ok().filter(|v| (lo..=hi).contains(v));
+    Some(match ty {
+        Point => {
+            let v = nums(s)?;
+            (v.len() == 2).then_some(())?;
+            [coord(v[1])?, coord(v[0])?].concat()
+        }
+        Point3 => {
+            let v = nums(s)?;
+            (v.len() == 3).then_some(())?;
+            [coord(v[2])?, coord(v[1])?, coord(v[0])?].concat()
+        }
+        Rect => {
+            let v = nums(s)?;
+            (v.len() == 4).then_some(())?;
+            [coord(v[1])?, coord(v[0])?, coord(v[3])?, coord(v[2])?].concat()
+        }
+        Points => {
+            let v = nums(s)?;
+            if v.len() % 2 != 0 || v.len() / 2 > 4000 {
+                return None;
+            }
+            let mut out = ((v.len() / 2) as u16).to_le_bytes().to_vec();
+            for p in v.chunks_exact(2) {
+                out.extend(coord(p[1])?);
+                out.extend(coord(p[0])?);
+            }
+            out
+        }
+        Coord => coord(s.trim().parse().ok()?)?.to_vec(),
+        I8 => vec![int(-128, 127)? as i8 as u8],
+        I16 => (int(-32768, 32767)? as i16).to_le_bytes().to_vec(),
+        U16 => (int(0, 65535)? as u16).to_le_bytes().to_vec(),
+        Id => (int(0, u32::MAX as i64)? as u32).to_le_bytes().to_vec(),
+        Tenths => {
+            let v = (s.trim().parse::<f64>().ok()? * 10.).round();
+            if v.abs() > 32767. {
+                return None;
+            }
+            (v as i16).to_le_bytes().to_vec()
+        }
+        Angle => coord(s.trim().parse().ok()?)?.to_vec(),
+        Bool => match s {
+            "yes" => vec![1],
+            "no" => vec![0],
+            _ => return None,
+        },
+        Str => [vec![0, 0], encode_text(s, utf8)].concat(),
+        I16List => {
+            let v: Vec<i16> = s
+                .split_whitespace()
+                .map(|x| x.parse().ok())
+                .collect::<Option<_>>()?;
+            let mut out = (v.len() as u16).to_le_bytes().to_vec();
+            for x in v {
+                out.extend(x.to_le_bytes())
+            }
+            out
+        }
+        Enum8(names) => vec![name_value(names, s)? as i8 as u8],
+        Enum16(names) => (name_value(names, s)? as u16).to_le_bytes().to_vec(),
+        Bits16(names) => {
+            let mut bits = 0;
+            for t in s.split_whitespace() {
+                bits |= name_value(names, t)?
+            }
+            (bits as u16).to_le_bytes().to_vec()
+        }
+    })
+}
+
+fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
+    let short = || b.get(..2).map(|x| i16::from_le_bytes([x[0], x[1]]));
+    let ushort = || b.get(..2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+    Some(match ty {
+        Point => format!("{} {}", number(coord_at(b, 1)?), number(coord_at(b, 0)?)),
+        Point3 => format!(
+            "{} {} {}",
+            number(coord_at(b, 2)?),
+            number(coord_at(b, 1)?),
+            number(coord_at(b, 0)?)
+        ),
+        Rect => format!(
+            "{} {} {} {}",
+            number(coord_at(b, 1)?),
+            number(coord_at(b, 0)?),
+            number(coord_at(b, 3)?),
+            number(coord_at(b, 2)?)
+        ),
+        Points => {
+            let n = ushort()? as usize;
+            let rest = b.get(2..2 + n * 8)?;
+            (0..n)
+                .map(|i| Some(format!("{} {}", number(coord_at(rest, 2 * i + 1)?), number(coord_at(rest, 2 * i)?))))
+                .collect::<Option<Vec<_>>>()?
+                .join(" ")
+        }
+        Coord | Angle => number(coord_at(b, 0)?),
+        I8 => (*b.first()? as i8).to_string(),
+        I16 => short()?.to_string(),
+        U16 => ushort()?.to_string(),
+        Id => (i32_at(b, 0)? as u32).to_string(),
+        Tenths => number(f64::from(short()?) / 10.),
+        Bool => match b.first() {
+            None | Some(1..) => "yes".into(),
+            Some(0) => "no".into(),
+        },
+        Str => {
+            let runs = ushort()? as usize;
+            decode_text(b.get(2 + runs * 10..)?, utf8)
+        }
+        I16List => {
+            let n = ushort()? as usize;
+            (0..n)
+                .map(|i| {
+                    let x = b.get(2 + i * 2..4 + i * 2)?;
+                    Some(i16::from_le_bytes([x[0], x[1]]).to_string())
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(" ")
+        }
+        Enum8(names) => value_name(names, i32::from(*b.first()? as i8))?.into(),
+        Enum16(names) => {
+            let v = ushort()?;
+            value_name(names, i32::from(v))
+                .or_else(|| value_name(names, i32::from(v as i16)))?
+                .into()
+        }
+        Bits16(names) => {
+            let v = i32::from(ushort()?);
+            if v == 0 {
+                return value_name(names, 0).map(Into::into);
+            }
+            let mut left = v;
+            let mut out = vec![];
+            for &(n, bit) in names {
+                if bit != 0 && v & bit == bit {
+                    out.push(n);
+                    left &= !bit
+                }
+            }
+            if left != 0 {
+                return None;
+            }
+            out.join(" ")
+        }
+    })
+}
+
+// ------------------------------------------------------------ CDXML -> CDX
+
+fn object(out: &mut Vec<u8>, tag: u16, id: u32) {
+    out.extend(tag.to_le_bytes());
+    out.extend(id.to_le_bytes())
+}
+fn prop(out: &mut Vec<u8>, tag: u16, value: &[u8]) {
+    out.extend(tag.to_le_bytes());
+    if value.len() < 0xffff {
+        out.extend((value.len() as u16).to_le_bytes());
+    } else {
+        out.extend(0xffffu16.to_le_bytes());
+        out.extend((value.len() as u32).to_le_bytes());
+    }
+    out.extend(value)
+}
+fn private(out: &mut Vec<u8>, name: &str, value: &str) {
+    prop(out, PRIVATE_ATTR, &[name.as_bytes(), &[0], value.as_bytes()].concat())
+}
+fn font_style(n: roxmltree::Node, prefix: &str) -> Option<Vec<u8>> {
+    let get = |k: &str| n.attribute(format!("{prefix}{k}").as_str());
+    if get("Font").is_none() && get("Size").is_none() && get("Face").is_none() {
+        return None;
+    }
+    let font: u16 = get("Font").map_or(Some(0), |v| v.parse().ok())?;
+    let face: u16 = get("Face").map_or(Some(0), |v| v.parse().ok())?;
+    let size = get("Size").map_or(Some(0.), |v| v.parse::<f64>().ok())?;
+    let size = (size * 20.).round();
+    if !(0. ..=65535.).contains(&size) {
+        return None;
+    }
+    Some(
+        [font, face, size as u16, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+    )
+}
+fn styled_text(n: roxmltree::Node, utf8: bool) -> Option<Vec<u8>> {
+    let runs: Vec<roxmltree::Node> = n.children().filter(|c| c.has_tag_name("s")).collect();
+    let mut text = vec![];
+    let mut styles = vec![];
+    if runs.is_empty() {
+        let s: String = n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+        if s.trim().is_empty() {
+            return None;
+        }
+        text = encode_text(&s, utf8)
+    }
+    for s in runs {
+        let start = u16::try_from(text.len()).ok()?;
+        let num = |k: &str, scale: f64| -> Option<u16> {
+            let v = s.attribute(k).map_or(Some(0.), |v| v.parse::<f64>().ok())? * scale;
+            (0. ..=65535.).contains(&v.round()).then_some(v.round() as u16)
+        };
+        for v in [
+            start,
+            num("font", 1.)?,
+            num("face", 1.)?,
+            num("size", 20.)?,
+            num("color", 1.)?,
+        ] {
+            styles.extend(v.to_le_bytes())
+        }
+        let t: String = s.children().filter_map(|c| c.text()).collect();
+        text.extend(encode_text(&t, utf8))
+    }
+    let mut out = ((styles.len() / 10) as u16).to_le_bytes().to_vec();
+    out.extend(styles);
+    out.extend(text);
+    Some(out)
+}
+fn tables(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool) {
+    let mut fonts: Vec<(u16, u16, String)> = n
+        .children()
+        .filter(|c| c.has_tag_name("fonttable"))
+        .flat_map(|t| t.children())
+        .filter(|f| f.has_tag_name("font"))
+        .filter_map(|f| {
+            let charset = f.attribute("charset").unwrap_or("Unknown");
+            let code = CHARSETS
+                .iter()
+                .find(|c| c.0.eq_ignore_ascii_case(charset))
+                .map_or(0, |c| c.1);
+            Some((f.attribute("id")?.parse().ok()?, code, f.attribute("name")?.to_string()))
+        })
+        .collect();
+    if utf8 {
+        if fonts.is_empty() {
+            fonts.push((3, 65001, "Arial".into()))
+        }
+        for f in &mut fonts {
+            if f.1 != 42 {
+                f.1 = 65001
+            }
+        }
+    }
+    if !fonts.is_empty() {
+        let mut v = 1u16.to_le_bytes().to_vec(); // Windows
+        v.extend((fonts.len() as u16).to_le_bytes());
+        for (id, charset, name) in &fonts {
+            let name = encode_text(name, utf8);
+            v.extend(id.to_le_bytes());
+            v.extend(charset.to_le_bytes());
+            v.extend((name.len() as u16).to_le_bytes());
+            v.extend(name);
+        }
+        prop(out, FONT_TABLE, &v)
+    }
+    let colors: Vec<[u16; 3]> = n
+        .children()
+        .filter(|c| c.has_tag_name("colortable"))
+        .flat_map(|t| t.children())
+        .filter(|c| c.has_tag_name("color"))
+        .map(|c| {
+            ["r", "g", "b"].map(|k| {
+                (c.attribute(k)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.)
+                    .clamp(0., 1.)
+                    * 65535.)
+                    .round() as u16
+            })
+        })
+        .collect();
+    if !colors.is_empty() {
+        let mut v = (colors.len() as u16).to_le_bytes().to_vec();
+        for c in colors {
+            for x in c {
+                v.extend(x.to_le_bytes())
+            }
+        }
+        prop(out, COLOR_TABLE, &v)
+    }
+}
+fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err("CDXML nesting is too deep".into());
+    }
+    let name = n.tag_name().name();
+    let tag = OBJECTS.iter().find(|o| o.0 == name).map(|o| o.1);
+    let id = n
+        .attribute("id")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    object(out, tag.unwrap_or(PRIVATE_OBJECT), id);
+    if tag.is_none() {
+        prop(out, PRIVATE_NAME, name.as_bytes())
+    }
+    if name == "CDXML" {
+        tables(n, out, utf8)
+    }
+    // Document label and caption font styles are one CDXFontStyle each.
+    let mut folded = vec![];
+    if name == "CDXML" {
+        for (t, p) in [(LABEL_STYLE, "Label"), (CAPTION_STYLE, "Caption")] {
+            if let Some(v) = font_style(n, p) {
+                prop(out, t, &v);
+                folded.extend(["Font", "Size", "Face"].map(|k| format!("{p}{k}")))
+            }
+        }
+    }
+    for a in n.attributes() {
+        let key = a.name();
+        if key == "id" && a.value().parse::<u32>().is_ok() || folded.iter().any(|f| f == key) {
+            continue;
+        }
+        match PROPS.iter().find(|p| p.0 == key) {
+            Some(&(_, t, ty)) => match encode(ty, a.value(), utf8) {
+                Some(v) => prop(out, t, &v),
+                None => private(out, key, a.value()),
+            },
+            None => private(out, key, a.value()),
+        }
+    }
+    if name == "t" {
+        if let Some(v) = styled_text(n, utf8) {
+            prop(out, TEXT, &v)
+        }
+    }
+    // `<represent object=… attribute=…/>` children become one property.
+    let represents: Vec<roxmltree::Node> =
+        n.children().filter(|c| c.has_tag_name("represent")).collect();
+    if !represents.is_empty() {
+        let mut v = vec![];
+        let mut text = vec![];
+        for r in &represents {
+            let object = r.attribute("object").and_then(|x| x.parse::<u32>().ok());
+            let attr = r.attribute("attribute").unwrap_or("");
+            match (object, PROPS.iter().find(|p| p.0 == attr)) {
+                (Some(o), Some(p)) => {
+                    v.extend(o.to_le_bytes());
+                    v.extend(p.1.to_le_bytes())
+                }
+                _ => text.push(format!(
+                    "{} {}",
+                    r.attribute("object").unwrap_or(""),
+                    attr
+                )),
+            }
+        }
+        if !v.is_empty() {
+            prop(out, REPRESENTS, &v)
+        }
+        if !text.is_empty() {
+            private(out, "#represent", &text.join(";"))
+        }
+    }
+    for c in n.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "fonttable" | "colortable" if name == "CDXML" => {}
+            "s" if name == "t" => {}
+            "represent" => {}
+            _ => write_element(c, out, utf8, depth + 1)?,
+        }
+    }
+    out.extend([0, 0]);
+    Ok(())
+}
+
+/// Encodes a CDXML document as CDX.
+pub fn from_cdxml(xml: &str) -> Result<Vec<u8>> {
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 1_000_000,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let root = doc.root_element();
+    if !root.has_tag_name("CDXML") {
+        return Err("Expected a CDXML document".into());
+    }
+    let utf8 = !xml.chars().all(|c| cp1252_byte(c).is_some());
+    let mut out = HEADER.to_vec();
+    write_element(root, &mut out, utf8, 0)?;
+    Ok(out)
+}
+
+// ------------------------------------------------------------ CDX -> CDXML
+
+struct Obj {
+    tag: u16,
+    id: u32,
+    props: Vec<(u16, Vec<u8>)>,
+    children: Vec<Obj>,
+}
 fn take<'a>(data: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
     let (a, b) = data.split_at_checked(n).ok_or("Truncated CDX record")?;
     *data = b;
     Ok(a)
 }
-fn short(s: &[u8]) -> Result<u16> {
-    Ok(u16::from_le_bytes(
-        s.try_into().map_err(|_| "Invalid CDX short")?,
-    ))
+fn u16_of(s: &[u8]) -> u16 {
+    u16::from_le_bytes([s[0], s[1]])
 }
-fn long(s: &[u8]) -> Result<u32> {
-    Ok(u32::from_le_bytes(
-        s.try_into().map_err(|_| "Invalid CDX integer")?,
-    ))
+fn read_object(src: &mut &[u8], tag: u16, depth: usize) -> Result<Obj> {
+    if depth > MAX_DEPTH {
+        return Err("CDX nesting is too deep".into());
+    }
+    let id = u32::from_le_bytes(take(src, 4)?.try_into().map_err(|_| "Bad CDX id")?);
+    let mut o = Obj {
+        tag,
+        id,
+        props: vec![],
+        children: vec![],
+    };
+    loop {
+        let t = u16_of(take(src, 2)?);
+        if t == 0 {
+            return Ok(o);
+        }
+        if t & 0x8000 != 0 {
+            o.children.push(read_object(src, t, depth + 1)?);
+            continue;
+        }
+        let mut n = u16_of(take(src, 2)?) as usize;
+        if n == 0xffff {
+            n = u32::from_le_bytes(take(src, 4)?.try_into().map_err(|_| "Bad CDX length")?) as usize
+        }
+        o.props.push((t, take(src, n)?.to_vec()))
+    }
 }
-fn object(out: &mut Vec<u8>, tag: u16, id: usize) {
-    out.extend(tag.to_le_bytes());
-    out.extend((id as u32).to_le_bytes())
+fn xml_name(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '#')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-')
 }
-fn prop(out: &mut Vec<u8>, tag: u16, value: &[u8]) {
-    out.extend(tag.to_le_bytes());
-    out.extend((value.len() as u16).to_le_bytes());
-    out.extend(value)
+fn find_utf8(o: &Obj) -> bool {
+    o.props.iter().any(|(t, v)| {
+        *t == FONT_TABLE
+            && v.len() >= 4
+            && (0..u16_of(&v[2..]) as usize)
+                .try_fold(4usize, |at, _| {
+                    let f = v.get(at..at + 6)?;
+                    if u16_of(&f[2..]) == 65001 {
+                        return None;
+                    }
+                    Some(at + 6 + u16_of(&f[4..]) as usize)
+                })
+                .is_none()
+    })
 }
+fn font_table(v: &[u8], utf8: bool) -> String {
+    let mut s = String::from("<fonttable>");
+    if v.len() >= 4 {
+        let mut at = 4;
+        for _ in 0..u16_of(&v[2..]) {
+            let Some(f) = v.get(at..at + 6) else { break };
+            let len = u16_of(&f[4..]) as usize;
+            let Some(name) = v.get(at + 6..at + 6 + len) else {
+                break;
+            };
+            let code = u16_of(&f[2..]);
+            let charset = CHARSETS.iter().find(|c| c.1 == code).map_or("Unknown", |c| c.0);
+            s += &format!(
+                r#"<font id="{}" charset="{charset}" name="{}"/>"#,
+                u16_of(f),
+                escape(&decode_text(name, utf8))
+            );
+            at += 6 + len
+        }
+    }
+    s + "</fonttable>"
+}
+fn color_table(v: &[u8]) -> String {
+    let mut s = String::from("<colortable>");
+    if v.len() >= 2 {
+        for c in v[2..].chunks_exact(6).take(u16_of(v) as usize) {
+            s += &format!(
+                r#"<color r="{}" g="{}" b="{}"/>"#,
+                number(f64::from(u16_of(c)) / 65535.),
+                number(f64::from(u16_of(&c[2..])) / 65535.),
+                number(f64::from(u16_of(&c[4..])) / 65535.)
+            )
+        }
+    }
+    s + "</colortable>"
+}
+fn text_runs(v: &[u8], utf8: bool) -> Option<String> {
+    let runs = u16_of(v.get(..2)?) as usize;
+    let styles = v.get(2..2 + runs * 10)?;
+    let text = v.get(2 + runs * 10..)?;
+    if runs == 0 {
+        return Some(escape(&decode_text(text, utf8)));
+    }
+    let mut out = String::new();
+    for i in 0..runs {
+        let r = &styles[i * 10..i * 10 + 10];
+        let start = u16_of(r) as usize;
+        let end = if i + 1 < runs {
+            u16_of(&styles[(i + 1) * 10..]) as usize
+        } else {
+            text.len()
+        };
+        let piece = text.get(start..end.max(start))?;
+        out += &format!(
+            r#"<s font="{}" size="{}" face="{}" color="{}">{}</s>"#,
+            u16_of(&r[2..]),
+            number(f64::from(u16_of(&r[6..])) / 20.),
+            u16_of(&r[4..]),
+            u16_of(&r[8..]),
+            escape(&decode_text(piece, utf8))
+        )
+    }
+    Some(out)
+}
+fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
+    let name = match OBJECTS.iter().find(|x| x.1 == o.tag) {
+        Some(x) => x.0.to_string(),
+        None if o.tag == PRIVATE_OBJECT => {
+            match o.props.iter().find(|p| p.0 == PRIVATE_NAME) {
+                Some((_, v)) => match std::str::from_utf8(v) {
+                    Ok(s) if xml_name(s) && !s.starts_with('#') => s.to_string(),
+                    _ => return,
+                },
+                None => return,
+            }
+        }
+        None => return,
+    };
+    let mut attrs: Vec<(String, String)> = vec![];
+    if o.tag != 0x8000 {
+        attrs.push(("id".into(), o.id.to_string()))
+    }
+    let mut inner = String::new();
+    let add = |attrs: &mut Vec<(String, String)>, k: String, v: String| {
+        if !attrs.iter().any(|a| a.0 == k) {
+            attrs.push((k, v))
+        }
+    };
+    for (t, v) in &o.props {
+        match *t {
+            PRIVATE_NAME => {}
+            PRIVATE_ATTR => {
+                if let Some(i) = v.iter().position(|&b| b == 0) {
+                    let k = String::from_utf8_lossy(&v[..i]).into_owned();
+                    let val = String::from_utf8_lossy(&v[i + 1..]).into_owned();
+                    if k == "#represent" {
+                        for r in val.split(';') {
+                            if let Some((obj, attr)) = r.split_once(' ') {
+                                inner += &format!(
+                                    r#"<represent object="{}" attribute="{}"/>"#,
+                                    escape(obj),
+                                    escape(attr)
+                                )
+                            }
+                        }
+                    } else if xml_name(&k) && !k.starts_with('#') {
+                        add(&mut attrs, k, val)
+                    }
+                }
+            }
+            TEXT => {
+                if let Some(s) = text_runs(v, utf8) {
+                    inner = s + &inner
+                }
+            }
+            REPRESENTS => {
+                for r in v.chunks_exact(6) {
+                    let id = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
+                    if let Some(p) = PROPS.iter().find(|p| p.1 == u16_of(&r[4..])) {
+                        inner += &format!(r#"<represent object="{id}" attribute="{}"/>"#, p.0)
+                    }
+                }
+            }
+            FONT_TABLE if o.tag == 0x8000 => inner = font_table(v, utf8) + &inner,
+            COLOR_TABLE if o.tag == 0x8000 => inner += &color_table(v),
+            LABEL_STYLE | CAPTION_STYLE if v.len() >= 6 => {
+                let p = if *t == LABEL_STYLE { "Label" } else { "Caption" };
+                add(&mut attrs, format!("{p}Font"), u16_of(v).to_string());
+                add(&mut attrs, format!("{p}Face"), u16_of(&v[2..]).to_string());
+                add(
+                    &mut attrs,
+                    format!("{p}Size"),
+                    number(f64::from(u16_of(&v[4..])) / 20.),
+                );
+            }
+            _ => {
+                if let Some(&(k, _, ty)) = PROPS.iter().find(|p| p.1 == *t) {
+                    if let Some(val) = decode(ty, v, utf8) {
+                        add(&mut attrs, k.into(), val)
+                    }
+                }
+            }
+        }
+    }
+    *out += &format!("<{name}");
+    for (k, v) in attrs {
+        *out += &format!(r#" {k}="{}""#, escape(&v))
+    }
+    *out += ">";
+    *out += &inner;
+    for c in &o.children {
+        write_xml(c, out, utf8)
+    }
+    *out += &format!("</{name}>");
+}
+
+/// Decodes a CDX document to CDXML text.
+pub fn to_cdxml(data: &[u8]) -> Result<String> {
+    let mut src = data
+        .strip_prefix(HEADER)
+        .ok_or("Expected a CDX binary document")?;
+    let t = u16_of(take(&mut src, 2)?);
+    if t != 0x8000 {
+        return Err("Expected a CDX document object".into());
+    }
+    let root = read_object(&mut src, t, 0)?;
+    // Trailing bytes after the document object (some writers pad) are ignored.
+    let utf8 = find_utf8(&root);
+    let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    write_xml(&root, &mut out, utf8);
+    Ok(out)
+}
+
 impl Doc {
     pub fn from_cdx(data: &[u8]) -> Result<Self> {
-        let mut src = data
-            .strip_prefix(HEADER)
-            .ok_or("Expected a CDX binary document")?;
-        let mut doc = Self::default();
-        let mut stack = vec![];
-        let mut visibility = vec![false];
-        let mut ids = HashMap::new();
-        let mut edges = vec![];
-        let mut pages = 0;
-        let mut pos = None;
-        let mut a = None;
-        let mut b = None;
-        let mut order = 1;
-        let mut display = 0;
-        let mut display2 = 0;
-        let mut double = 0;
-        let mut zorder = None;
-        while !src.is_empty() {
-            let t = short(take(&mut src, 2)?)?;
-            if t == 0 {
-                if visibility.len() > 1 {
-                    visibility.pop();
-                }
-                match stack.pop() {
-                    Some(0x8004) => {
-                        if doc.atoms.last().unwrap().number.empty() {
-                            doc.atoms.last_mut().unwrap().number.hidden = false
-                        }
-                        doc.atoms.last_mut().unwrap().p =
-                            pos.take().ok_or("Missing CDX position")?
-                    }
-                    Some(0x8005) => {
-                        let name = |v: u16| {
-                            crate::exchange::CDX_DISPLAY
-                                .get(v as usize)
-                                .copied()
-                                .ok_or("Unsupported CDX bond display")
-                        };
-                        let (style, reverse) = crate::exchange::bond_kind(
-                            crate::exchange::cdx_order_name(order)?,
-                            name(display)?,
-                            if display2 == 0 { "" } else { name(display2)? },
-                        )
-                        .map_err(|_| "Unsupported CDX bond")?;
-                        if reverse {
-                            std::mem::swap(&mut a, &mut b)
-                        }
-                        edges.push((
-                            a.take().ok_or("Missing start")?,
-                            b.take().ok_or("Missing end")?,
-                            style,
-                            crate::exchange::cdx_double_pos_value(double),
-                            zorder.take(),
-                        ));
-                        order = 1;
-                        display = 0;
-                        display2 = 0;
-                        double = 0;
-                    }
-                    None if !src.is_empty() => return Err("Unexpected CDX terminator".into()),
-                    _ => {}
-                }
-                continue;
-            }
-            if t >= 0x8000 {
-                let id = long(take(&mut src, 4)?)?;
-                let parent = stack.last().copied().unwrap_or(0);
-                match (parent, t) {
-                    (0, 0x8000) => {}
-                    (0x8000, 0x8001) => pages += 1,
-                    (0x8001 | 0x8002, 0x8002 | 0x8003) => {}
-                    (0x8003, 0x8004) => {
-                        if ids.insert(id, doc.add(emath::Vec2::ZERO, "C")).is_some() {
-                            return Err("Duplicate CDX atom".into());
-                        }
-                    }
-                    (0x8003, 0x8005) | (0x8004, 0x8006) => {}
-                    _ => return Err(format!("Unsupported CDX object 0x{t:04x}")),
-                }
-                let show = *visibility.last().unwrap();
-                visibility.push(show);
-                if t == 0x8004 {
-                    doc.atoms.last_mut().unwrap().number.hidden = !show
-                }
-                stack.push(t);
-                continue;
-            }
-            let n = short(take(&mut src, 2)?)?;
-            let n = if n == 65535 {
-                long(take(&mut src, 4)?)? as usize
-            } else {
-                n as usize
-            };
-            let s = take(&mut src, n)?;
-            if t == 0x43c {
-                if n != 1 || s[0] > 1 {
-                    return Err("Invalid atom number visibility".into());
-                }
-                *visibility.last_mut().unwrap() = s[0] == 1;
-                if stack.last() == Some(&0x8004) {
-                    doc.atoms.last_mut().unwrap().number.hidden = s[0] == 0
-                }
-                continue;
-            }
-            match stack.last() {
-                Some(0x8004) => {
-                    let atom = doc.atoms.last_mut().unwrap();
-                    match t {
-                        0x200 if n == 8 => {
-                            pos = Some(
-                                vec2(long(&s[4..])? as i32 as f32, long(&s[..4])? as i32 as f32)
-                                    / UNIT,
-                            )
-                        }
-                        0x400 => match short(s)? {
-                            0 | 1 => {}
-                            12 => atom.e = "*".into(),
-                            _ => return Err("Unsupported CDX node".into()),
-                        },
-                        0x402 => {
-                            let z = short(s)? as usize;
-                            atom.e = ELEMENTS
-                                .iter()
-                                .find(|e| e.1 == z)
-                                .ok_or("Unsupported CDX element")?
-                                .0
-                                .into()
-                        }
-                        0x439 => {
-                            let runs =
-                                short(s.get(..2).ok_or("Missing atom number header")?)? as usize;
-                            let text = s.get(2 + runs * 10..).ok_or("Truncated atom number")?;
-                            if !text.is_ascii() {
-                                return Err("Use CDXML for non-ASCII atom numbers".into());
-                            }
-                            atom.number.text = String::from_utf8_lossy(text).into_owned()
-                        }
-                        0x420 => atom.isotope = short(s)?,
-                        0x421 if n == 1 => atom.q = s[0] as i8 as i32,
-                        0x422 if n == 1 => atom.radical = Radical::decode(i32::from(s[0]))?,
-                        0x42b => {
-                            atom.fixed_h = Some(
-                                u8::try_from(short(s)?).map_err(|_| "Invalid hydrogen count")?,
-                            )
-                        }
-                        0x421..=0x422 => {
-                            return Err("Unsupported isotope, charge or radical".into())
-                        }
-                        _ => {}
-                    }
-                }
-                Some(0x8005) => match t {
-                    0x600 => order = short(s)?,
-                    0x601 => display = short(s)?,
-                    0x602 => display2 = short(s)?,
-                    0x603 => double = short(s)?,
-                    0x000a if n == 2 => zorder = Some(short(s)? as i16 as i64),
-                    0x604 => a = Some(long(s)?),
-                    0x605 => b = Some(long(s)?),
-                    _ => {}
-                },
-                None => return Err("Invalid CDX hierarchy".into()),
-                _ => {}
-            }
-        }
-        if !stack.is_empty() || pages != 1 || ids.is_empty() {
-            return Err("Expected a complete single-page structure".into());
-        }
-        let mut z = vec![];
-        for (a, b, k, pos, order) in edges {
-            doc.bonds.push(Bond(
-                *ids.get(&a).ok_or("Bad CDX bond start")?,
-                *ids.get(&b).ok_or("Bad CDX bond end")?,
-                k,
-            ));
-            if pos != DoublePos::Auto {
-                doc.set_double_pos(doc.bonds.len() - 1, pos)
-            }
-            z.push(order)
-        }
-        let mut doc = doc.validate()?;
-        crate::exchange::apply_z(&mut doc, &z);
-        Ok(doc)
+        Self::parse(&to_cdxml(data)?, "cdxml")
     }
+    /// The whole drawing as CDX (the CDXML object tree in binary form).
     pub fn to_cdx(&self) -> Result<Vec<u8>> {
-        if crate::labels::has_custom(self) {
-            return crate::labels::expanded(self).to_cdx();
-        }
         self.check_unmapped()?;
-        if self.atoms.iter().any(|a| special(&a.e)) {
-            return Err("Use CDXML for special atoms".into());
-        }
-        if self.atoms.is_empty()
-            || !self.notes.is_empty()
-            || !self.figures.is_empty()
-            || !self.arrows.is_empty()
-        {
-            return Err("CDX currently exports structures only".into());
-        }
-        let mut out = HEADER.to_vec();
-        object(&mut out, 0x8000, 0);
-        object(&mut out, 0x8001, 1);
-        let mut id = self.atoms.len() + 2;
-        let mut seen = vec![false; self.atoms.len()];
-        for i in 0..self.atoms.len() {
-            if seen[i] {
-                continue;
+        from_cdxml(&self.cdxml())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_round_trip() {
+        for (ty, s) in [
+            (Point, "12.5 -3.25"),
+            (Point3, "1 2 3"),
+            (Rect, "0 1 20.5 30"),
+            (Points, "1 2 3 4 5 6"),
+            (Coord, "14.4"),
+            (I8, "-3"),
+            (Tenths, "18"),
+            (Bool, "no"),
+            (I16List, "7 8"),
+            (Enum16(NODE_TYPES), "Nickname"),
+            (Bits16(ORDERS), "1 2 1.5"),
+            (Bits16(LINE), "Dashed Bold"),
+            (Enum8(JUSTIFY), "Right"),
+        ] {
+            let b = encode(ty, s, false).unwrap();
+            let back = decode(ty, &b, false).unwrap();
+            assert_eq!(
+                nums(&back).unwrap_or_default(),
+                nums(s).unwrap_or_default(),
+                "{s} -> {back}"
+            );
+            if nums(s).is_none() {
+                let mut a: Vec<&str> = back.split(' ').collect();
+                let mut e: Vec<&str> = s.split(' ').collect();
+                a.sort();
+                e.sort();
+                assert_eq!(a, e)
             }
-            object(&mut out, 0x8003, id);
-            id += 1;
-            let group = self.component(i);
-            for &j in &group {
-                seen[j] = true;
-                let a = &self.atoms[j];
-                object(&mut out, 0x8004, j + 2);
-                let mut coords = vec![];
-                for x in [a.p.y, a.p.x] {
-                    if (x * UNIT).abs() >= i32::MAX as f32 {
-                        return Err("CDX coordinate out of range".into());
-                    }
-                    coords.extend(((x * UNIT).round() as i32).to_le_bytes())
-                }
-                prop(&mut out, 0x200, &coords);
-                if a.e == "*" {
-                    prop(&mut out, 0x400, &12u16.to_le_bytes())
-                } else if a.e != "C" {
-                    prop(
-                        &mut out,
-                        0x402,
-                        &(ELEMENTS[element(&a.e).unwrap()].1 as u16).to_le_bytes(),
-                    )
-                }
-                if !a.number.empty() {
-                    if !a.number.text.is_ascii() {
-                        return Err("Use CDXML for non-ASCII atom numbers".into());
-                    }
-                    let mut s = vec![0, 0];
-                    s.extend(a.number.text.as_bytes());
-                    prop(&mut out, 0x439, &s);
-                    prop(&mut out, 0x43c, &[u8::from(!a.number.hidden)]);
-                }
-                if let Some(h) = a.fixed_h {
-                    prop(&mut out, 0x42b, &u16::from(h).to_le_bytes())
-                }
-                if !a.radical.absent() {
-                    prop(&mut out, 0x422, &[a.radical as u8])
-                }
-                if a.isotope != 0 {
-                    prop(&mut out, 0x420, &a.isotope.to_le_bytes())
-                }
-                if a.q != 0 {
-                    prop(&mut out, 0x421, &[a.q as u8])
-                }
-                out.extend([0, 0]);
-            }
-            for (bi, &Bond(a, b, k)) in self.bonds.iter().enumerate() {
-                if !group.contains(&a) {
-                    continue;
-                }
-                if crate::query::is_query_bond(k) {
-                    return Err("Use CDXML for query bonds".into());
-                }
-                object(&mut out, 0x8005, id);
-                id += 1;
-                let z = crate::exchange::z_order(self, bi).min(i16::MAX as usize) as u16;
-                prop(&mut out, 0x000a, &z.to_le_bytes());
-                prop(&mut out, 0x604, &((a + 2) as u32).to_le_bytes());
-                prop(&mut out, 0x605, &((b + 2) as u32).to_le_bytes());
-                let (order, display, display2) = crate::exchange::cdxml_bond(k);
-                if !order.is_empty() {
-                    prop(&mut out, 0x600, &crate::exchange::cdx_order(order).to_le_bytes())
-                }
-                if !display.is_empty() {
-                    prop(&mut out, 0x601, &crate::exchange::cdx_display(display).to_le_bytes())
-                }
-                if !display2.is_empty() {
-                    prop(&mut out, 0x602, &crate::exchange::cdx_display(display2).to_le_bytes())
-                }
-                if let Some(p) = crate::exchange::cdx_double_pos(self.meta(bi).pos) {
-                    prop(&mut out, 0x603, &p.to_le_bytes())
-                }
-                out.extend([0, 0])
-            }
-            out.extend([0, 0])
         }
-        out.extend([0; 6]);
-        Ok(out)
+        assert!(encode(Bits16(ORDERS), "7", false).is_none());
+        assert_eq!(decode_text(&encode_text("€ é —", false), false), "€ é —");
+    }
+
+    #[test]
+    fn private_attributes_and_text_survive() {
+        let xml = r#"<CDXML BondLength="14.4" LabelFont="3" LabelSize="10" Odd="x y"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable><colortable><color r="1" g="0" b="0"/></colortable><page id="1"><t id="5" p="1 2" Justification="Center"><s font="3" size="10" face="1" color="2">Hé</s><s font="3" size="7" face="32" color="2">2</s></t><graphic id="6" GraphicType="Symbol" SymbolType="CirclePlus" BoundingBox="1 1 1 1"><represent object="7" attribute="Charge"/></graphic></page></CDXML>"#;
+        let back = to_cdxml(&from_cdxml(xml).unwrap()).unwrap();
+        let a = roxmltree::Document::parse(&back).unwrap();
+        let r = a.root_element();
+        assert_eq!(r.attribute("BondLength"), Some("14.4"));
+        assert_eq!(r.attribute("LabelSize"), Some("10"));
+        assert_eq!(r.attribute("Odd"), Some("x y"));
+        let t = r.descendants().find(|n| n.has_tag_name("t")).unwrap();
+        assert_eq!(t.attribute("Justification"), Some("Center"));
+        let runs: Vec<_> = t.children().filter(|c| c.has_tag_name("s")).collect();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text(), Some("Hé"));
+        assert_eq!(runs[1].attribute("size"), Some("7"));
+        let rep = r.descendants().find(|n| n.has_tag_name("represent")).unwrap();
+        assert_eq!(rep.attribute("object"), Some("7"));
+        assert_eq!(rep.attribute("attribute"), Some("Charge"));
+        assert!(back.contains(r#"<color r="1" g="0" b="0"/>"#));
+        // Text outside Windows-1252 switches the strings to UTF-8.
+        let xml = r#"<CDXML><page id="1"><t id="2" p="0 0"><s font="3" size="10" face="0" color="0">α→β</s></t></page></CDXML>"#;
+        let back = to_cdxml(&from_cdxml(xml).unwrap()).unwrap();
+        assert!(back.contains("α→β"), "{back}");
+    }
+
+    #[test]
+    fn malformed_input_errors_without_panicking() {
+        let d = Doc::from_smiles("c1ccccc1O").unwrap();
+        let bytes = d.to_cdx().unwrap();
+        for i in 0..bytes.len() {
+            let _ = Doc::from_cdx(&bytes[..i]);
+        }
+        let mut deep = HEADER.to_vec();
+        object(&mut deep, 0x8000, 0);
+        for _ in 0..200 {
+            object(&mut deep, 0x8002, 1)
+        }
+        assert!(Doc::from_cdx(&deep).is_err());
     }
 }

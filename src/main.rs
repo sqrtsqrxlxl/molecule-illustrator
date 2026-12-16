@@ -14,12 +14,22 @@ mod curves;
 mod catalog;
 mod chemprops;
 mod cdx;
+mod cdxml_doc;
+mod emf;
+mod biopolymer;
+mod paste_settings;
 mod clipboard;
 mod cml;
 mod exchange;
 mod exchange_labels;
 mod figure_xml;
 mod print;
+mod pagedef;
+mod docsettings;
+mod stylesheets;
+mod printing;
+mod imgexport;
+mod eps;
 mod v3000;
 mod commands;
 mod context_menu;
@@ -29,6 +39,7 @@ mod elements;
 mod figures;
 mod files;
 mod fonts;
+mod gestures;
 mod groups;
 mod hotkeys;
 mod hdisplay;
@@ -46,6 +57,11 @@ mod numbering;
 mod periodic;
 mod prefs;
 mod query;
+mod brackets;
+mod enhanced;
+mod molquery;
+#[cfg(test)]
+mod tests_wpi;
 mod reaction;
 mod reaction_layout;
 mod reaction_builder;
@@ -70,6 +86,10 @@ mod palette;
 mod shell;
 mod toolbars;
 mod zoom;
+mod autonumber;
+mod reaction_flags;
+mod reaction_map;
+mod reaction_view;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::{Doc, ELEMENTS};
@@ -148,14 +168,15 @@ impl Editor {
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
-        files::check_plates(&self.doc, ext)?;
+        let image = imgexport::ImageFormat::from_ext(ext);
+        if image.is_none() {
+            files::check_plates(&self.doc, ext)?;
+        }
         let bytes = if ext == "pdf" {
             print::pdf(&self.doc, self.colors, &self.file_label())?
-        } else if ext == "png" {
-            self.doc
-                .raster(self.colors, self.doc.style.png_scale, false)?
-                .encode_png()
-                .map_err(|e| e.to_string())?
+        } else if let Some(f) = image {
+            // PNG, BMP, TIF, JPG, GIF, EMF and EPS (WP-G).
+            imgexport::export(&self.doc, f, self.colors, imgexport::ImageOptions::saved())?
         } else if ext == "cdx" {
             self.doc.to_cdx()?
         } else {
@@ -476,6 +497,7 @@ impl Editor {
             .show(ctx, |ui| self.canvas(ui));
         self.library_ui(ctx);
         self.chain_dialog_ui(ctx);
+        crate::gestures::scale_prompt_ui(self, ctx);
         self.caption_ui(ctx);
         self.periodic_ui(ctx);
         self.docstyle_ui(ctx);
@@ -483,6 +505,7 @@ impl Editor {
         self.nmr_ui(ctx);
         self.query_ui(ctx);
         self.sequence_ui(ctx);
+        self.paste_settings_ui(ctx);
         self.tlc_ui(ctx);
         self.labels_ui(ctx);
         hotkeys::properties_ui(self, ctx);
@@ -563,3 +586,7 @@ mod tests;
 mod tests_review;
 #[cfg(test)]
 mod tests_wpb;
+#[cfg(test)]
+mod tests_wpa;
+#[cfg(test)]
+mod tests_wpf;

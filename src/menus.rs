@@ -62,6 +62,17 @@ pub enum Panel {
     AtomProperties,
     Isotope,
     Warnings(crate::warnings::Spot),
+    /// Structure ▸ Reaction Numbering style (WP-F `reaction_numbering_menu`).
+    ReactionNumbering,
+    /// File ▸ Page Definition (WP-G `page_definition_menu`).
+    PageDefinition,
+    /// File ▸ Style Sheets: open and apply settings from (WP-G `style_sheet_menu`).
+    StyleSheets,
+    /// Enhanced Stereochemistry ▸ (WP-I `enhanced_menu`).
+    EnhancedStereo,
+    /// Bracket usage, repeat pattern, flip type and properties (WP-I
+    /// `bracket_context_menu`).
+    Bracket(usize),
 }
 /// Context actions that are not menu-bar commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +108,16 @@ pub enum Act {
     PlateDelete(V),
     /// Add Frame: kind and shadow (WP-C).
     Frame(FigureKind, bool),
+    /// Bond ▸ Reaction Center (WP-F).
+    RxnCenter(usize, crate::reaction_flags::RxnCenter),
+    /// Atom ▸ Reaction Stereo (WP-F).
+    RxnStereo(usize, crate::reaction_flags::RxnStereo),
+    /// Atom ▸ Reaction Stereo ▸ Exact Change (WP-F).
+    RxnChange(usize),
+    /// File ▸ Document Settings… and canvas Document Properties (WP-G).
+    DocumentSettings,
+    /// Structure ▸ R-Logic… (WP-I).
+    RLogic,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlateFlag {
@@ -129,15 +150,26 @@ fn sub(title: &'static str, items: Vec<Item>) -> Item {
     Item::Sub(title, items, true)
 }
 
-pub const COPY_AS: [Cmd; 6] = [
+pub const COPY_AS: [Cmd; 8] = [
     Cmd::CopyCdxml,
     Cmd::CopySmiles,
     Cmd::CopyMolV3000,
     Cmd::CopyMolfile,
     Cmd::CopyHelm,
+    Cmd::CopyInchi,
+    Cmd::CopyInchiKey,
     Cmd::CopyImage,
 ];
-pub const PASTE_SPECIAL: [Cmd; 3] = [Cmd::PasteSmiles, Cmd::PasteMol, Cmd::PasteHelm];
+pub const PASTE_SPECIAL: [Cmd; 8] = [
+    Cmd::PasteSmiles,
+    Cmd::PasteMol,
+    Cmd::PasteHelm,
+    Cmd::PasteInchi,
+    Cmd::PasteFastaPeptide,
+    Cmd::PasteFastaDna,
+    Cmd::PasteFastaRna,
+    Cmd::PasteBiopolymer,
+];
 pub const ALIGN: [Cmd; 6] = [
     Cmd::AlignLeft,
     Cmd::AlignHCenter,
@@ -269,6 +301,9 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
             v.extend(cmds(&[Save, SaveAs, Revert]));
             v.push(sub("Export", vec![Item::Panel(Panel::Export)]));
             v.push(sub("Document Style", vec![Item::Panel(Panel::DocumentStyle)]));
+            v.push(act("Document Settings…", Act::DocumentSettings));
+            v.push(sub("Page Definition", vec![Item::Panel(Panel::PageDefinition)]));
+            v.push(sub("Style Sheets", vec![Item::Panel(Panel::StyleSheets)]));
             v.push(Item::Sep);
             v.push(Item::Cmd(ListNicknames));
             v.push(Item::Sep);
@@ -298,6 +333,7 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
             v.push(sub("Zoom", vec![Item::Panel(Panel::ZoomPresets)]));
             v.push(Item::Sep);
             v.extend(cmds(&[Rulers, Crosshair, Grid, ShowWarnings]));
+            v.push(Item::Cmd(ShowReactionInterpretation));
             v.push(sub("Page and Units", vec![Item::Panel(Panel::PageAndUnits)]));
             v.push(Item::Sep);
             v.extend(cmds(&[
@@ -348,6 +384,14 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
                 ToggleAromatic,
             ]));
             v.push(Item::Sep);
+            v.extend(cmds(&[
+                MapReactionAtoms,
+                ClearReactionMap,
+                AutonumberReaction,
+                ClearReactionNumbers,
+            ]));
+            v.push(sub("Reaction Numbering", vec![Item::Panel(Panel::ReactionNumbering)]));
+            v.push(Item::Sep);
             v.extend(cmds(&[AddMultiCenterAttachment, AddVariableAttachment]));
             v.push(Item::Sep);
             v.extend(cmds(&[
@@ -357,6 +401,8 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
                 ShowStereo,
                 ShowAtomId,
             ]));
+            v.push(sub("Enhanced Stereochemistry", vec![Item::Panel(Panel::EnhancedStereo)]));
+            v.push(act("R-Logic…", Act::RLogic));
             v.push(Item::Sep);
             v.extend(cmds(&[NameToStructure, StructureToName, NmrWindow]));
             v.push(sub("Analysis", vec![Item::Panel(Panel::Analysis)]));
@@ -401,6 +447,35 @@ fn molecule(i: usize) -> Item {
     )
 }
 
+/// Bond ▸ Reaction Center ▸ (WP-F `reaction_flags`).
+fn reaction_center(e: &Editor, i: usize) -> Item {
+    use crate::reaction_flags::RxnCenter;
+    let now = e.reaction_center_of(Some(i));
+    sub(
+        "Reaction Center",
+        RxnCenter::ALL
+            .into_iter()
+            .map(|c| check(c.title(), Act::RxnCenter(i, c), now == Some(c)))
+            .collect(),
+    )
+}
+/// Atom ▸ Reaction Stereo ▸ (WP-F `reaction_flags`).
+fn reaction_stereo(e: &Editor, i: usize) -> Item {
+    use crate::reaction_flags::RxnStereo;
+    let now = e.reaction_stereo_of(Some(i));
+    let mut v: Vec<Item> = RxnStereo::ALL
+        .into_iter()
+        .map(|s| check(s.title(), Act::RxnStereo(i, s), now == Some(s)))
+        .collect();
+    v.push(Item::Sep);
+    v.push(check(
+        "Exact Change",
+        Act::RxnChange(i),
+        e.doc.atoms[i].rxn.change,
+    ));
+    sub("Reaction Stereo", v)
+}
+
 /// Context-menu layout for a right-click target at world point `p`.
 pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
     let d = &e.doc;
@@ -415,6 +490,8 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.extend(cmds(&[Cmd::SelectAll, Cmd::InvertSelection]));
             v.push(Item::Sep);
             v.extend(cmds(&[Cmd::NameToStructure, Cmd::InsertFile]));
+            v.push(Item::Sep);
+            v.push(act("Document Properties…", Act::DocumentSettings));
             v
         }
         Target::Selection => {
@@ -502,6 +579,8 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(Item::Sep);
             v.push(check("Show Atom Number", Act::AtomNumber(i), a.number.visible()));
             v.push(Item::Cmd(Cmd::ShowStereo));
+            v.push(reaction_stereo(e, i));
+            v.push(sub("Enhanced Stereochemistry", vec![Item::Panel(Panel::EnhancedStereo)]));
             v.push(Item::Sep);
             v.push(Item::Panel(Panel::Warnings(crate::warnings::Spot::Atom(i))));
             v.push(Item::Sep);
@@ -563,6 +642,7 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
             v.push(act("Bring Bond to Front", Act::BondFront(i, true)));
             v.push(act("Send Bond to Back", Act::BondFront(i, false)));
             v.push(Item::Cmd(Cmd::BondProperties));
+            v.push(reaction_center(e, i));
             v.push(colors());
             v.push(molecule(d.bonds[i].0));
             v.push(Item::Sep);
@@ -615,6 +695,9 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
                         .map(|&k| check(k.name(), Act::BracketShape(i, k), f.kind == k))
                         .collect(),
                 ));
+            }
+            if f.kind.paired() {
+                v.push(sub("Bracket Properties", vec![Item::Panel(Panel::Bracket(i))]));
             }
             v.push(colors());
             v.push(Item::Sep);
@@ -746,7 +829,6 @@ impl Editor {
                     ("SMILES", "smi"),
                     ("CML (.cml)", "cml"),
                     ("SVG drawing", "svg"),
-                    ("Transparent PNG", "png"),
                     ("PDF page", "pdf"),
                 ] {
                     if ui.button(label).clicked() {
@@ -754,6 +836,9 @@ impl Editor {
                         self.save(ext, true);
                     }
                 }
+                ui.separator();
+                // PNG, BMP, TIF, JPG, GIF, EMF, EPS with dpi (WP-G).
+                self.image_export_menu(ui);
             }
             Panel::DocumentStyle => self.style_menu(ui),
             Panel::ZoomPresets => self.zoom_presets(ui, ctx),
@@ -792,6 +877,11 @@ impl Editor {
             Panel::AtomProperties => self.atom_menu(ui),
             Panel::Isotope => self.isotope_menu(ui),
             Panel::Warnings(spot) => self.warning_menu(ui, spot),
+            Panel::ReactionNumbering => self.reaction_numbering_menu(ui),
+            Panel::PageDefinition => self.page_definition_menu(ui),
+            Panel::StyleSheets => self.style_sheet_menu(ui),
+            Panel::EnhancedStereo => self.enhanced_menu(ui),
+            Panel::Bracket(k) => self.bracket_context_menu(ui, k),
         }
     }
     /// Runs a context action.
@@ -799,6 +889,11 @@ impl Editor {
         let mut d = self.doc.clone();
         let name: &str = match a {
             Act::EditLabel(i) => return self.open_label_editor(i),
+            Act::DocumentSettings => return self.open_document_settings(),
+            Act::RLogic => {
+                self.query_search.dialogs.rlogic = true;
+                return;
+            }
             Act::RepeatLabel(i) => {
                 self.cmds.action = Some("Atom Label".into());
                 return self.repeat_label(i);
@@ -963,6 +1058,15 @@ impl Editor {
                 self.cmds.action = Some("Add Frame".into());
                 return self.add_frame(k, shadow);
             }
+            Act::RxnCenter(i, c) => {
+                self.set_reaction_center(Some(i), c);
+                return;
+            }
+            Act::RxnStereo(i, s) => {
+                self.set_reaction_stereo(Some(i), s);
+                return;
+            }
+            Act::RxnChange(i) => return self.toggle_reaction_change(Some(i)),
         };
         self.cmds.action = Some(name.into());
         self.change(d)
@@ -1156,6 +1260,48 @@ mod tests {
         for c in CURVE_STYLES.iter().chain(&CURVE_TIPS) {
             assert!(curves.contains(c), "{c:?}");
         }
+    }
+    #[test]
+    fn wave_two_entries_are_wired() {
+        let ctx = Context::default();
+        let mut e = molecules(1);
+        // File: Document Settings…, Page Definition, Style Sheets (WP-G).
+        let file = menu_layout(&e, Menu::File);
+        assert!(flat_acts(&file).iter().any(|a| a.1 == Act::DocumentSettings));
+        assert!(submenu(&file, "Page Definition").is_some());
+        assert!(submenu(&file, "Style Sheets").is_some());
+        let canvas = context_layout(&e, Target::Canvas, V::ZERO);
+        assert!(flat_acts(&canvas).iter().any(|a| a.0 == "Document Properties…"));
+        // Structure: Enhanced Stereochemistry and R-Logic (WP-I), reaction
+        // mapping and numbering (WP-F).
+        let st = menu_layout(&e, Menu::Structure);
+        assert!(submenu(&st, "Enhanced Stereochemistry").is_some());
+        assert!(flat_cmds(&st).contains(&Cmd::MapReactionAtoms));
+        e.act(Act::RLogic, &ctx);
+        assert!(e.query_search.dialogs.rlogic);
+        // Atom: Enhanced Stereochemistry and Reaction Stereo; Molecule ▸
+        // Copy As carries HELM and InChI (WP-A).
+        let atom = context_layout(&e, Target::Atom(0), V::ZERO);
+        assert!(submenu(&atom, "Enhanced Stereochemistry").is_some());
+        assert!(submenu(&atom, "Reaction Stereo").is_some());
+        let names: Vec<String> = flat_acts(submenu(&atom, "Copy As").unwrap())
+            .into_iter()
+            .map(|a| a.0)
+            .collect();
+        assert!(names.len() == COPY_AS.len());
+        assert!(COPY_AS.contains(&Cmd::CopyHelm) && COPY_AS.contains(&Cmd::CopyInchi));
+        // Paired brackets offer the WP-I bracket properties.
+        e.doc.figures.push(crate::figures::Figure::new(
+            FigureKind::Brackets,
+            vec2(-40., -40.),
+            vec2(80., 60.),
+            Default::default(),
+        ));
+        let items = context_layout(&e, Target::Figure(0), V::ZERO);
+        assert_eq!(
+            submenu(&items, "Bracket Properties"),
+            Some(&[Item::Panel(Panel::Bracket(0))][..])
+        );
     }
     #[test]
     fn figure_bracket_and_plate_menus() {

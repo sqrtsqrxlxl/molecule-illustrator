@@ -2,14 +2,21 @@
 //! duplicate atoms for multiple bonds and ring closures), R/S descriptors from
 //! 2D coordinates plus wedge/hash bonds, and E/Z descriptors for double bonds.
 //!
-//! Implemented rules: 1a (atomic number) and 2 (mass number). Rules 3-5
-//! (like/unlike stereo descriptors, pseudo-asymmetry r/s) are not implemented.
+//! Implemented rules: 1a (atomic number) and 2 (mass number); ties between
+//! two constitutionally identical ligands are then broken by rule 3 (a Z
+//! double bond precedes E) and rule 5 (R precedes S), the latter giving
+//! pseudo-asymmetric centres the lowercase descriptors r/s (WP-I). Rule 4
+//! (like/unlike descriptor pairs) is not implemented.
+//!
+//! Show Stereochemistry is per object (WP-I): `Atom::stereo_shown` and
+//! `BondMeta::stereo_shown` override the view toggle; forced indicators are
+//! part of the drawing and can be erased one by one.
 use crate::{
     editor::{Editor, Tool},
     model::*,
     render::Mark,
 };
-use eframe::egui::{vec2, Color32, Ui, Vec2 as V};
+use eframe::egui::{Color32, Ui, Vec2 as V};
 use std::cmp::Ordering;
 
 /// A substituent of a stereo unit: a drawn atom or an implicit hydrogen.
@@ -172,15 +179,46 @@ impl Graph {
     /// Orders substituents of `root` by CIP priority, highest first.
     /// Returns None if any two substituents are tied.
     fn rank(&self, root: usize, subs: &[Sub]) -> Option<Vec<Sub>> {
+        let (order, ties) = self.rank_ties(root, subs);
+        ties.is_empty().then_some(order)
+    }
+    /// Substituents by rules 1 and 2, highest first, with the positions `k`
+    /// where `order[k]` and `order[k + 1]` are tied.
+    fn rank_ties(&self, root: usize, subs: &[Sub]) -> (Vec<Sub>, Vec<usize>) {
         let mut nodes: Vec<(Sub, Node)> = subs.iter().map(|&s| (s, self.branch(root, s))).collect();
         nodes.sort_by(|x, y| compare(&y.1, &x.1));
-        if nodes
-            .windows(2)
-            .any(|w| compare(&w[0].1, &w[1].1) == Ordering::Equal)
-        {
-            return None;
+        let ties = (0..nodes.len().saturating_sub(1))
+            .filter(|&k| compare(&nodes[k].1, &nodes[k + 1].1) == Ordering::Equal)
+            .collect();
+        (nodes.into_iter().map(|n| n.0).collect(), ties)
+    }
+    /// Stereo descriptors met walking breadth-first from `start` away from
+    /// `root`: (sphere, descriptor) for centres and double bonds.
+    fn signature(&self, root: usize, start: usize, centre: &[Option<char>], bond: &[(usize, usize, char)]) -> Vec<(usize, char)> {
+        let mut seen = vec![false; self.adj.len()];
+        seen[root] = true;
+        seen[start] = true;
+        let mut queue = std::collections::VecDeque::from([(start, 1usize)]);
+        let mut out = vec![];
+        while let Some((x, depth)) = queue.pop_front() {
+            if let Some(c) = centre[x] {
+                out.push((depth, c.to_ascii_uppercase()))
+            }
+            for &(y, _) in &self.adj[x] {
+                if let Some(&(_, _, c)) = bond.iter().find(|b| (b.0 == x && b.1 == y) || (b.0 == y && b.1 == x)) {
+                    if !seen[y] || x < y {
+                        out.push((depth, c))
+                    }
+                }
+                if !seen[y] {
+                    seen[y] = true;
+                    queue.push_back((y, depth + 1))
+                }
+            }
         }
-        Some(nodes.into_iter().map(|n| n.0).collect())
+        out.sort_by_key(|e| e.0);
+        out.dedup();
+        out
     }
     fn subs(&self, i: usize, except: Option<usize>) -> Vec<Sub> {
         let mut out: Vec<_> = self.adj[i]
@@ -308,6 +346,12 @@ impl Doc {
                 },
             ));
         }
+        let mut pending = vec![];
+        for i in 0..self.atoms.len() {
+            if self.tetrahedral(&g, i) && !out.centres.iter().any(|c| c.0 == i) {
+                pending.push(i)
+            }
+        }
         let wavy = |i: usize| {
             self.bonds
                 .iter()
@@ -356,11 +400,54 @@ impl Doc {
                     .push((k, if sides[0] * sides[1] > 0. { 'Z' } else { 'E' }));
             }
         }
+        // Rules 3 and 5 for centres with two constitutionally identical
+        // ligands: Z before E (true centre, R/S), R before S (r/s).
+        let mut centre = vec![None; self.atoms.len()];
+        for &(i, c) in &out.centres {
+            centre[i] = c
+        }
+        let bond: Vec<(usize, usize, char)> = out
+            .bonds
+            .iter()
+            .map(|&(k, c)| (self.bonds[k].0, self.bonds[k].1, c))
+            .collect();
+        let mut found = vec![];
+        for i in pending {
+            let (mut order, ties) = g.rank_ties(i, &g.subs(i, None));
+            let [k] = ties[..] else { continue };
+            let (Sub::Atom(x), Sub::Atom(y)) = (order[k], order[k + 1]) else {
+                continue;
+            };
+            let (sx, sy) = (g.signature(i, x, &centre, &bond), g.signature(i, y, &centre, &bond));
+            let Some((a, b)) = sx.iter().zip(&sy).find(|(a, b)| a != b) else {
+                continue;
+            };
+            if a.0 != b.0 {
+                continue;
+            }
+            let (first_x, pseudo) = match (a.1, b.1) {
+                ('Z', 'E') => (true, false),
+                ('E', 'Z') => (false, false),
+                ('R', 'S') => (true, true),
+                ('S', 'R') => (false, true),
+                _ => continue,
+            };
+            if !first_x {
+                order.swap(k, k + 1)
+            }
+            let wedged = self.bonds.iter().any(|b| b.0 == i && matches!(b.2, 4 | 5 | 15 | 16));
+            let c = wedged
+                .then(|| self.chirality(i, &order))
+                .flatten()
+                .map(|c| if pseudo { c.to_ascii_lowercase() } else { c });
+            found.push((i, c))
+        }
+        out.centres.extend(found);
+        out.centres.sort_by_key(|c| c.0);
         out
     }
-    /// Canvas annotations for the given perception result.
-    pub fn stereo_marks(&self, s: &Stereo) -> Vec<Mark> {
-        const TINT: Color32 = Color32::from_rgb(150, 40, 165);
+    /// Where the indicator of each centre and double bond goes, and its text.
+    pub fn stereo_items(&self, s: &Stereo) -> Vec<(Shown, V, String)> {
         let mut out = vec![];
         let neighbours = |i: usize| {
             self.bonds
@@ -370,16 +457,9 @@ impl Doc {
         };
         for &(i, label) in &s.centres {
             let Some(c) = label else { continue };
-            let p = self.atoms[i].p;
-            let dir = (0..12)
-                .map(|k| V::angled(k as f32 * std::f32::consts::TAU / 12. + 0.26))
-                .min_by(|x, y| {
-                    let crowd = |d: &V| neighbours(i).map(|n| n.dot(*d)).fold(-1f32, f32::max);
-                    crowd(x).total_cmp(&crowd(y))
-                })
-                .unwrap_or(vec2(0., 1.));
+            let dir = crate::enhanced::spots(self, i, 1)[0];
             let r = if self.atoms[i].e == "C" { 17. } else { 22. };
-            out.push(Mark::Text(p + dir * r, format!("({c})"), 11., TINT));
+            out.push((Shown::Atom(i), self.atoms[i].p + dir * r, format!("({c})")));
         }
         for &(k, c) in &s.bonds {
             let Bond(a, b, _) = self.bonds[k];
@@ -387,15 +467,124 @@ impl Doc {
             let n = (pb - pa).normalized().rot90();
             let crowd: f32 = neighbours(a).chain(neighbours(b)).map(|d| d.dot(n)).sum();
             let side = if crowd > 0. { -n } else { n };
-            out.push(Mark::Text(
-                (pa + pb) * 0.5 + side * 15.,
-                format!("({c})"),
-                11.,
-                TINT,
-            ));
+            out.push((Shown::Bond(k), (pa + pb) * 0.5 + side * 15., format!("({c})")));
         }
         out
     }
+    /// Canvas annotations for the given perception result.
+    pub fn stereo_marks(&self, s: &Stereo) -> Vec<Mark> {
+        const TINT: Color32 = Color32::from_rgb(150, 40, 165);
+        self.stereo_items(s)
+            .into_iter()
+            .map(|(_, p, text)| Mark::Text(p, text, 11., TINT))
+            .collect()
+    }
+    /// Show Stereochemistry override of a centre or double bond.
+    pub fn shown(&self, x: Shown) -> Option<bool> {
+        match x {
+            Shown::Atom(i) => self.atoms[i].stereo_shown,
+            Shown::Bond(k) => self.meta(k).stereo_shown,
+        }
+    }
+    fn set_shown(&mut self, x: Shown, v: Option<bool>) {
+        match x {
+            Shown::Atom(i) => self.atoms[i].stereo_shown = v,
+            Shown::Bond(k) => self.meta_mut(k).stereo_shown = v,
+        }
+    }
+    /// The perception result restricted to indicators that are visible
+    /// when the view toggle is `global`.
+    pub fn visible_stereo(&self, s: &Stereo, global: bool) -> Stereo {
+        Stereo {
+            centres: s
+                .centres
+                .iter()
+                .copied()
+                .filter(|c| self.shown(Shown::Atom(c.0)).unwrap_or(global))
+                .collect(),
+            bonds: s
+                .bonds
+                .iter()
+                .copied()
+                .filter(|b| self.shown(Shown::Bond(b.0)).unwrap_or(global))
+                .collect(),
+        }
+    }
+}
+
+/// An object that can show a CIP indicator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shown {
+    Atom(usize),
+    Bond(usize),
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Option<(Doc, Stereo)>> = const { std::cell::RefCell::new(None) };
+}
+/// Perception with a one-drawing cache (drawn every frame).
+fn cached(d: &Doc) -> Stereo {
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|x| x.0 != *d) {
+            *c = Some((d.clone(), d.stereo()))
+        }
+        c.as_ref().unwrap().1.clone()
+    })
+}
+/// Indicators switched on per object with Show Stereochemistry: they belong
+/// to the drawing, so they print and export.
+pub fn doc_marks(d: &Doc) -> Vec<Mark> {
+    let atoms = d.atoms.iter().any(|a| a.stereo_shown == Some(true));
+    let bonds = d.bond_meta.iter().any(|m| m.stereo_shown == Some(true));
+    if !atoms && !bonds {
+        return vec![];
+    }
+    let s = cached(d);
+    d.stereo_marks(&d.visible_stereo(&s, false))
+}
+/// Eraser on a CIP indicator at `p`: hides it for that atom or bond.
+pub fn erase_indicator(d: &mut Doc, p: V, global: bool) -> bool {
+    let any = global
+        || d.atoms.iter().any(|a| a.stereo_shown == Some(true))
+        || d.bond_meta.iter().any(|m| m.stereo_shown == Some(true));
+    if !any {
+        return false;
+    }
+    let s = cached(d);
+    let visible = d.visible_stereo(&s, global);
+    let hit = d
+        .stereo_items(&visible)
+        .into_iter()
+        .find(|(_, at, text)| (p - *at).abs().x <= text.len() as f32 * 3.4 + 3. && (p - *at).abs().y <= 9.);
+    match hit {
+        Some((x, ..)) => {
+            d.set_shown(x, Some(false));
+            true
+        }
+        None => false,
+    }
+}
+/// Sets Show Stereochemistry on the centres and double bonds among `atoms`
+/// (bonds need both ends); returns how many objects were found.
+pub fn show_on(d: &mut Doc, atoms: &[usize], show: Option<bool>) -> usize {
+    let s = d.stereo();
+    let mut targets: Vec<Shown> = s
+        .centres
+        .iter()
+        .filter(|c| atoms.contains(&c.0))
+        .map(|c| Shown::Atom(c.0))
+        .collect();
+    targets.extend(
+        s.bonds
+            .iter()
+            .filter(|b| atoms.contains(&d.bonds[b.0].0) && atoms.contains(&d.bonds[b.0].1))
+            .map(|b| Shown::Bond(b.0)),
+    );
+    for &x in &targets {
+        d.set_shown(x, show)
+    }
+    targets.len()
 }
 
 /// Editor state for the stereochemistry overlay, with a perception cache so
@@ -412,14 +601,56 @@ impl StereoView {
         }
         &self.cache.as_ref().unwrap().1
     }
-    /// Overlay marks for the canvas (never part of exports).
+    /// Overlay marks for the canvas (never part of exports): objects
+    /// without a Show Stereochemistry override, which `doc_marks` handles.
     pub fn marks(&mut self, d: &Doc) -> Vec<Mark> {
         let s = self.get(d).clone();
+        let s = Stereo {
+            centres: s.centres.into_iter().filter(|c| d.shown(Shown::Atom(c.0)).is_none()).collect(),
+            bonds: s.bonds.into_iter().filter(|b| d.shown(Shown::Bond(b.0)).is_none()).collect(),
+        };
         d.stereo_marks(&s)
     }
 }
 
 impl Editor {
+    /// Object > Show Stereochemistry: toggles the indicators of the selected
+    /// centres and double bonds, or the view toggle for the whole drawing
+    /// (clearing per-object settings) when nothing is selected.
+    pub fn toggle_show_stereo(&mut self) {
+        let ids: Vec<usize> = self.selection.atoms.iter().copied().filter(|&i| i < self.doc.atoms.len()).collect();
+        if ids.is_empty() {
+            self.stereo.show = !self.stereo.show;
+            let mut d = self.doc.clone();
+            for a in &mut d.atoms {
+                a.stereo_shown = None
+            }
+            for m in &mut d.bond_meta {
+                m.stereo_shown = None
+            }
+            if d != self.doc {
+                self.cmds.action = Some("Show Stereochemistry".into());
+                self.change(d)
+            }
+            self.status = if self.stereo.show { "Stereochemistry shown" } else { "Stereochemistry hidden" }.into();
+            return;
+        }
+        let s = self.stereo.get(&self.doc).clone();
+        let visible = self.doc.visible_stereo(&s, self.stereo.show);
+        let selected = |c: usize| ids.contains(&c);
+        let all_on = s.centres.iter().filter(|c| selected(c.0)).all(|c| visible.centres.contains(c))
+            && s.bonds
+                .iter()
+                .filter(|b| selected(self.doc.bonds[b.0].0) && selected(self.doc.bonds[b.0].1))
+                .all(|b| visible.bonds.contains(b));
+        let mut d = self.doc.clone();
+        if show_on(&mut d, &ids, Some(!all_on)) == 0 {
+            self.status = "No stereocentres or stereo double bonds in the selection".into();
+            return;
+        }
+        self.cmds.action = Some("Show Stereochemistry".into());
+        self.change(d)
+    }
     pub fn stereo_ui(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.stereo.show, "Show stereochemistry (R/S, E/Z)");
         let s = self.stereo.get(&self.doc).clone();
@@ -481,7 +712,7 @@ impl Editor {
                     self.selection.atoms = ids;
                     self.tool = Tool::Select
                 }
-                ui.small("CIP rules 1 and 2; pseudo-asymmetric (r/s) centres are not assigned.");
+                ui.small("CIP rules 1, 2, 3 (Z before E) and 5 (R before S: pseudo-asymmetric r/s); rule 4 is not applied.");
             },
         );
     }

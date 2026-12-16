@@ -235,6 +235,15 @@ pub fn check(d: &Doc) -> Vec<Warning> {
             }
         }
     }
+    if on("stereo") && d.atoms.len() <= STEREO_LIMIT {
+        for (i, text) in crate::enhanced::warnings(d) {
+            out.push(Warning {
+                spot: Spot::Atom(i),
+                key: "stereo",
+                text,
+            })
+        }
+    }
     out
 }
 

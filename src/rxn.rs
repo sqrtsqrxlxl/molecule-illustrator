@@ -33,12 +33,17 @@ impl Doc {
             let (a, b) = part.bounds();
             let shift = vec2(x - a.x, -(a.y + b.y) * 0.5);
             let offset = d.atoms.len();
-            for mut atom in part.atoms {
+            for atom in &part.atoms {
+                let mut atom = atom.clone();
                 atom.p += shift;
                 d.atoms.push(atom)
             }
-            for Bond(u, v, k) in part.bonds {
-                d.bonds.push(Bond(u + offset, v + offset, k))
+            for (n, &Bond(u, v, k)) in part.bonds.iter().enumerate() {
+                d.bonds.push(Bond(u + offset, v + offset, k));
+                // Bond display data and reaction-centre marks (WP-F).
+                if part.meta(n) != Default::default() {
+                    *d.meta_mut(d.bonds.len() - 1) = part.meta(n)
+                }
             }
             x += b.x - a.x + 72.;
         }

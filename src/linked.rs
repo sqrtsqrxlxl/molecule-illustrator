@@ -23,6 +23,9 @@ pub enum Prop {
     MassCharge,
     Elemental,
     All,
+    /// Compound number from Autonumber Reaction (`crate::autonumber`); its
+    /// text is never recomputed.
+    Compound,
 }
 impl Prop {
     pub const ALL: [Self; 7] = [
@@ -43,6 +46,7 @@ impl Prop {
             Self::MassCharge => "m/z",
             Self::Elemental => "Elemental Analysis",
             Self::All => "All",
+            Self::Compound => "Compound Number",
         }
     }
 }
@@ -124,7 +128,7 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
                     .join("; ")
             }
             Prop::Elemental => "n/a".into(),
-            Prop::All => unreachable!(),
+            Prop::All | Prop::Compound => unreachable!(),
         };
         format!("{}: {value}", p.title())
     };
@@ -134,6 +138,8 @@ pub fn text(prop: Prop, d: &Doc, ids: &[usize], decimals: u8) -> String {
             .map(|&p| line(p))
             .collect::<Vec<_>>()
             .join("\n"),
+        // A compound number has no derived text; it keeps its own.
+        Prop::Compound => String::new(),
         p => line(p),
     }
 }
@@ -164,6 +170,33 @@ pub fn caption(at: Vec2, text: String, align: Justify) -> Caption {
     }
     c.set_faces(&faces);
     c
+}
+
+/// Re-anchors the linked captions of `notes` (copied with their molecule)
+/// through `f`; a caption whose molecule was not copied becomes plain text.
+/// Each caption then follows its molecule from where it is now.
+pub fn remap(notes: &mut [Caption], f: impl Fn(usize) -> Option<usize>) {
+    for n in notes {
+        let at = n.0;
+        if let Some(l) = n.2.link.as_mut() {
+            match f(l.anchor) {
+                Some(a) => {
+                    l.anchor = a;
+                    l.at = at
+                }
+                None => n.2.link = None,
+            }
+        }
+    }
+}
+
+/// Copies the stereo flags of `src` whose atom maps through `f` into `dst`.
+pub fn copy_flags(src: &Doc, dst: &mut Doc, f: impl Fn(usize) -> Option<usize>) {
+    for fl in &src.stereo_flags {
+        if let Some(atom) = f(fl.atom) {
+            dst.stereo_flags.push(crate::enhanced::StereoFlag { atom, ..*fl })
+        }
+    }
 }
 
 /// Keeps linked captions in step with an edit from `old` to `new`.
@@ -211,7 +244,7 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
         l.anchor = now;
         l.at = note.0;
         let ids = new.component(now);
-        if l.auto {
+        if l.auto && l.prop != Prop::Compound {
             let t = text(l.prop, new, &ids, l.decimals);
             if t != new.notes[k].1 {
                 let mut c = caption(new.notes[k].0, t, new.notes[k].2.align);

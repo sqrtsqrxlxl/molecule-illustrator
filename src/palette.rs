@@ -109,7 +109,7 @@ pub fn groups() -> Vec<Group> {
         ),
         g("drawing", "Drawing elements", drawing),
         g("template", "Templates", vec![Choice::Library]),
-        g("tlc", "TLC plate", tools(&[Tlc])),
+        g("tlc", "TLC plate and reaction map", tools(&[Tlc, AtomMap])),
     ]
 }
 /// Index of the variant a group button shows.
@@ -327,6 +327,14 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
             } else {
                 p.circle_filled(o + pts[3], 2., color);
             }
+        }
+        AtomMap => {
+            // Two atoms joined by a dashed pairing line, the right one ringed.
+            let (a, b) = (o + vec2(-9., 4.), o + vec2(9., -4.));
+            p.extend(Shape::dashed_line(&[a, b], Stroke::new(1.3, color), 3., 2.));
+            p.circle_filled(a, 2.6, color);
+            p.circle_stroke(b, 4.5, Stroke::new(1.3, color));
+            p.circle_filled(b, 2.2, color);
         }
         Tlc => {
             let r = Rect::from_center_size(o, vec2(22., 20.));
@@ -618,7 +626,7 @@ mod tests {
         for k in 1..=18u8 {
             assert!(reach(Draw(k)), "bond {k}");
         }
-        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Pen(false), Pen(true)] {
+        for t in [Select, Lasso, Erase, Pan, Text, Chain, Snake, Cyclopentadiene, Chair(1), Chair(2), Charge(1), Charge(-1), LonePair, Tlc, Pen(false), Pen(true), AtomMap] {
             assert!(reach(t), "{}", t.name());
         }
         for n in 3..=8 {

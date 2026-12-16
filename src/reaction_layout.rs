@@ -16,6 +16,11 @@ pub const GAP: f32 = 0.6;
 pub const ARROW: f32 = 2.5;
 /// Width at which a scheme wraps, in bond lengths.
 pub const WRAP: f32 = 30.;
+/// Clearance between an arrow end and its widest reagent line, in bond
+/// lengths (the arrow is at least the widest line plus twice this).
+pub const MARGIN: f32 = 0.5;
+/// Largest scale of a molecule drawn over or under an arrow.
+pub const REAGENT_SCALE: f32 = 0.8;
 
 fn straight(a: &crate::arrows::Shaft) -> bool {
     a.2.reaction() && !a.2.curved() && a.3 == 0.
@@ -57,6 +62,23 @@ enum Item {
     Molecule(Vec<usize>),
     Arrow(usize),
 }
+/// An object stacked over or under an arrow: a caption or a molecule.
+#[derive(Clone, Copy)]
+enum Stacked {
+    Note(usize),
+    Molecule(usize),
+}
+
+/// Mean bond length of molecule `ids`.
+fn mean_bond(d: &Doc, ids: &[usize]) -> Option<f32> {
+    let lengths: Vec<f32> = d
+        .bonds
+        .iter()
+        .filter(|b| ids.contains(&b.0) && ids.contains(&b.1))
+        .map(|b| (d.atoms[b.0].p - d.atoms[b.1].p).length())
+        .collect();
+    (!lengths.is_empty()).then(|| lengths.iter().sum::<f32>() / lengths.len() as f32)
+}
 
 impl Doc {
     /// Clean Up Reaction. `scope` limits it to the selected atoms and arrows
@@ -85,7 +107,37 @@ impl Doc {
         let mut conditions: Vec<Vec<usize>> = vec![vec![]; arrow_ids.len()];
         let mut attached: Vec<Vec<usize>> = vec![vec![]; molecules.len()];
         let mut pluses = vec![];
-        let boxes: Vec<Rect> = molecules.iter().map(|m| molecule_box(self, m)).collect();
+        let mut boxes: Vec<Rect> = molecules.iter().map(|m| molecule_box(self, m)).collect();
+        // Molecules over or under an arrow's shaft are reagents: they are
+        // stacked with the condition text, scaled to at most 0.8 (WP-F).
+        let mut reagents: Vec<Vec<usize>> = vec![vec![]; arrow_ids.len()];
+        let mut is_reagent = vec![false; molecules.len()];
+        for (m, b) in boxes.iter().enumerate() {
+            let c = b.center();
+            let slot = arrow_ids.iter().position(|&k| {
+                let a = &self.arrows[k];
+                let (lo, hi) = (a.0.x.min(a.1.x), a.0.x.max(a.1.x));
+                let y = (a.0.y + a.1.y) * 0.5;
+                c.x > lo && c.x < hi && (c.y - y).abs() <= 3. * len
+            });
+            if let Some(slot) = slot {
+                reagents[slot].push(m);
+                is_reagent[m] = true
+            }
+        }
+        for m in (0..molecules.len()).filter(|&m| is_reagent[m]) {
+            let ids = &molecules[m];
+            if let Some(mean) = mean_bond(self, ids) {
+                if mean > REAGENT_SCALE * len * 1.001 {
+                    let f = REAGENT_SCALE * len / mean;
+                    let c = boxes[m].center().to_vec2();
+                    for &i in ids {
+                        self.atoms[i].p = c + (self.atoms[i].p - c) * f
+                    }
+                    boxes[m] = molecule_box(self, ids)
+                }
+            }
+        }
         let mut extent = Rect::NOTHING;
         for b in &boxes {
             extent = extent.union(*b)
@@ -101,6 +153,14 @@ impl Doc {
             if is_plus(c) {
                 if extent.contains(center) {
                     pluses.push(n)
+                }
+                continue;
+            }
+            // Linked captions (compound numbers, analysis) stay with their
+            // molecule.
+            if let Some(l) = &c.2.link {
+                if let Some(m) = molecules.iter().position(|ids| ids.contains(&l.anchor)) {
+                    attached[m].push(n)
                 }
                 continue;
             }
@@ -135,7 +195,9 @@ impl Doc {
         // Reading order: rows top to bottom, then left to right.
         let mut items: Vec<(Rect, Item)> = vec![];
         for (m, ids) in molecules.iter().enumerate() {
-            items.push((boxes[m], Item::Molecule(ids.clone())))
+            if !is_reagent[m] {
+                items.push((boxes[m], Item::Molecule(ids.clone())))
+            }
         }
         for &k in &arrow_ids {
             let a = &self.arrows[k];
@@ -205,11 +267,30 @@ impl Doc {
                 }
                 Item::Arrow(k) => {
                     let slot = slot_of(k);
-                    let widest = conditions[slot]
+                    // Conditions and reagent molecules, above or below.
+                    let mut above: Vec<(Stacked, Rect)> = vec![];
+                    let mut below: Vec<(Stacked, Rect)> = vec![];
+                    let stacked = conditions[slot]
                         .iter()
-                        .map(|&n| caption_box(self, &self.notes[n]).width())
+                        .map(|&n| (Stacked::Note(n), caption_box(self, &self.notes[n])))
+                        .chain(
+                            reagents[slot]
+                                .iter()
+                                .map(|&m| (Stacked::Molecule(m), boxes[m])),
+                        );
+                    for (s, b) in stacked {
+                        if b.center().y < r.center().y {
+                            above.push((s, b))
+                        } else {
+                            below.push((s, b))
+                        }
+                    }
+                    let widest = above
+                        .iter()
+                        .chain(&below)
+                        .map(|x| x.1.width())
                         .fold(0., f32::max);
-                    let length = (ARROW * len).max(widest + len);
+                    let length = (ARROW * len).max(widest + 2. * MARGIN * len);
                     let a = &mut self.arrows[k];
                     let forward = a.1.x >= a.0.x;
                     let (tail, head) = (vec2(cursor, baseline), vec2(cursor + length, baseline));
@@ -221,31 +302,37 @@ impl Doc {
                         a.1 = tail
                     }
                     let mid = cursor + length * 0.5;
-                    // Conditions stack outward from the arrow, nearest first.
-                    let mut above: Vec<(usize, Rect)> = vec![];
-                    let mut below: Vec<(usize, Rect)> = vec![];
-                    for &n in &conditions[slot] {
-                        let b = caption_box(self, &self.notes[n]);
-                        if b.center().y < r.center().y {
-                            above.push((n, b))
-                        } else {
-                            below.push((n, b))
-                        }
-                    }
+                    // One object per line, centred, nearest the arrow first;
+                    // equal leading between lines.
                     above.sort_by(|x, y| y.1.center().y.total_cmp(&x.1.center().y));
                     below.sort_by(|x, y| x.1.center().y.total_cmp(&y.1.center().y));
                     let pad = 0.25 * len;
+                    let lead = |s: Stacked| match s {
+                        Stacked::Note(_) => 0.1 * len,
+                        Stacked::Molecule(_) => 0.25 * len,
+                    };
+                    let shift = |doc: &mut Doc, s: Stacked, by: V| match s {
+                        Stacked::Note(n) => move_caption(&mut doc.notes[n], by),
+                        Stacked::Molecule(m) => {
+                            for &i in &molecules[m] {
+                                doc.atoms[i].p += by
+                            }
+                            for &n in &attached[m] {
+                                move_caption(&mut doc.notes[n], by)
+                            }
+                        }
+                    };
                     let mut edge = baseline - pad;
-                    for (n, b) in above {
+                    for (s, b) in above {
                         let by = vec2(mid - b.center().x, edge - b.bottom());
-                        move_caption(&mut self.notes[n], by);
-                        edge -= b.height() + 0.1 * len
+                        shift(self, s, by);
+                        edge -= b.height() + lead(s)
                     }
                     let mut edge = baseline + pad;
-                    for (n, b) in below {
+                    for (s, b) in below {
                         let by = vec2(mid - b.center().x, edge - b.top());
-                        move_caption(&mut self.notes[n], by);
-                        edge += b.height() + 0.1 * len;
+                        shift(self, s, by);
+                        edge += b.height() + lead(s);
                         row_high = row_high.max(edge)
                     }
                     cursor += length + gap;
@@ -382,6 +469,101 @@ mod tests {
         let width = long.atoms.iter().map(|a| a.p.x).fold(f32::MIN, f32::max)
             - long.atoms.iter().map(|a| a.p.x).fold(f32::MAX, f32::min);
         assert!(width <= WRAP * L + 1.);
+    }
+
+    #[test]
+    fn condition_captions_stack_one_per_line() {
+        let mut d = example();
+        let a = d.arrows[0].clone();
+        let mid = (a.0 + a.1) * 0.5;
+        // Three conditions above the arrow, drawn untidily.
+        for (text, dx, dy) in [
+            ("Pd(PPh3)4 (5 mol%)", -30., -22.),
+            ("K2CO3", 10., -50.),
+            ("toluene, 80 °C", -5., -75.),
+        ] {
+            d.notes
+                .push(Caption::plain(mid + vec2(dx, dy), text.into()));
+        }
+        d.cleanup_reaction(&[], &[]).unwrap();
+        let a = d.arrows[0].clone();
+        let (y, x) = (a.0.y, (a.0.x + a.1.x) * 0.5);
+        let mut lines: Vec<Rect> = d
+            .notes
+            .iter()
+            .filter(|c| !is_plus(c))
+            .map(|c| caption_box(&d, c))
+            .collect();
+        assert_eq!(lines.len(), 3);
+        lines.sort_by(|p, q| q.center().y.total_cmp(&p.center().y));
+        for r in &lines {
+            assert!(r.bottom() < y, "above the arrow");
+            assert!((r.center().x - x).abs() < 0.5, "centred");
+        }
+        // Stacked vertically, without overlap, with equal leading.
+        let pitch: Vec<f32> = lines
+            .windows(2)
+            .map(|w| w[0].center().y - w[1].center().y)
+            .collect();
+        assert!(lines.windows(2).all(|w| w[1].bottom() <= w[0].top() + 0.01));
+        assert!((pitch[0] - pitch[1]).abs() < 0.01, "{pitch:?}");
+        // Nearest line first: the original top-to-bottom order is kept.
+        let nearest = d.notes.iter().find(|c| c.1.starts_with("Pd")).unwrap();
+        assert_eq!(caption_box(&d, nearest), lines[0]);
+        // The arrow fits the widest line plus a margin at each end.
+        let widest = lines.iter().map(|r| r.width()).fold(0., f32::max);
+        let length = (a.1 - a.0).length();
+        assert!(
+            length + 0.01 >= widest + 2. * MARGIN * L,
+            "{length} vs {widest}"
+        );
+    }
+
+    #[test]
+    fn reagent_molecules_are_scaled_and_centred_over_the_arrow() {
+        let mut d = example();
+        let a = d.arrows[0].clone();
+        let mid = (a.0 + a.1) * 0.5;
+        // A full-size benzene drawn over the arrow, a caption under it.
+        let mut ring = Doc::default();
+        ring.ring(V::ZERO, 6, true);
+        let (lo, hi) = ring.bounds();
+        let shift = mid + vec2(5., -70.) - (lo + hi) * 0.5;
+        let base = d.atoms.len();
+        for at in &ring.atoms {
+            let mut at = at.clone();
+            at.p += shift;
+            d.atoms.push(at)
+        }
+        for b in &ring.bonds {
+            d.link(b.0 + base, b.1 + base, b.2);
+        }
+        d.notes
+            .push(Caption::plain(mid + vec2(0., 25.), "hv, 3 h".into()));
+        let molecules_before = d.groups().len();
+        d.cleanup_reaction(&[], &[]).unwrap();
+        assert_eq!(d.groups().len(), molecules_before);
+        // The reaction row is unchanged: the reagent is not a reactant.
+        let row: String = scheme(&d)
+            .iter()
+            .filter(|x| x.0 != 'M' || (x.1.center().y - d.arrows[0].0.y).abs() < 1.)
+            .map(|x| x.0)
+            .collect();
+        assert_eq!(row, "M+MAM+M");
+        let ids: Vec<usize> = (base..d.atoms.len()).collect();
+        let mean = mean_bond(&d, &ids).unwrap();
+        assert!(mean <= REAGENT_SCALE * L + 0.01, "{mean}");
+        let b = molecule_box(&d, &ids);
+        let a = d.arrows[0].clone();
+        assert!((b.center().x - (a.0.x + a.1.x) * 0.5).abs() < 0.5);
+        assert!(b.bottom() < a.0.y);
+        assert!((a.1 - a.0).length() + 0.01 >= b.width() + 2. * MARGIN * L);
+        // Clean-up is stable.
+        let once = d.clone();
+        d.cleanup_reaction(&[], &[]).unwrap();
+        for (p, q) in once.atoms.iter().zip(&d.atoms) {
+            assert!((p.p - q.p).length() < 0.01)
+        }
     }
 
     #[test]

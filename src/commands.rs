@@ -232,6 +232,20 @@ pub enum Cmd {
     InterpretChemically,
     CharacterMap,
     ShowAtomId,
+    // Exchange (WP-A)
+    CopyInchi,
+    CopyInchiKey,
+    PasteInchi,
+    PasteFastaPeptide,
+    PasteFastaDna,
+    PasteFastaRna,
+    PasteBiopolymer,
+    // Reactions (WP-F)
+    AutonumberReaction,
+    ClearReactionNumbers,
+    MapReactionAtoms,
+    ClearReactionMap,
+    ShowReactionInterpretation,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -438,6 +452,13 @@ pub const TABLE: &[Row] = {
         (InterpretChemically, M::Text, "Interpret Chemically", None),
         (CharacterMap, M::View, "Character Map", None),
         (ShowAtomId, M::Structure, "Show Atom ID", None),
+        (CopyInchi, M::Edit, "InChI", None),
+        (CopyInchiKey, M::Edit, "InChIKey", None),
+        (PasteInchi, M::Edit, "InChI", None),
+        (PasteFastaPeptide, M::Edit, "FASTA Peptide", None),
+        (PasteFastaDna, M::Edit, "FASTA DNA", None),
+        (PasteFastaRna, M::Edit, "FASTA RNA", None),
+        (PasteBiopolymer, M::Edit, "Biopolymer Text (H-Ala-Gly-OH)", None),
         (CurvePlain, M::Curves, "Plain", None),
         (CurveDashed, M::Curves, "Dashed", None),
         (CurveBold, M::Curves, "Bold", None),
@@ -482,6 +503,16 @@ pub const TABLE: &[Row] = {
         (ColorOther, M::Colors, "Other…", None),
         (HighlightBar, M::Colors, "Show Highlight Colors Toolbar", None),
         (RingFillBar, M::Colors, "Show Ring Fill Colors Toolbar", None),
+        (AutonumberReaction, M::Structure, "Autonumber Reaction", None),
+        (ClearReactionNumbers, M::Structure, "Clear Reaction Numbers", None),
+        (MapReactionAtoms, M::Structure, "Map Reaction Atoms", None),
+        (ClearReactionMap, M::Structure, "Clear Reaction Map", None),
+        (
+            ShowReactionInterpretation,
+            M::View,
+            "Show Reaction Interpretation",
+            None,
+        ),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -522,12 +553,14 @@ pub fn lookup(m: Modifiers, key: Key) -> Option<Cmd> {
         (k == key && s.command == ctrl && s.shift == m.shift && s.alt == m.alt).then_some(r.0)
     })
 }
-/// Commands provided by other work packages; disabled until they land.
-pub fn provided_elsewhere(cmd: Cmd) -> bool {
-    matches!(
-        cmd,
-        Cmd::CopyHelm
-    )
+/// Why a command cannot run in this build (shown on hover); `None` when it can.
+pub fn unavailable(cmd: Cmd) -> Option<&'static str> {
+    match cmd {
+        Cmd::CopyInchi | Cmd::CopyInchiKey | Cmd::PasteInchi => {
+            Some("Needs the IUPAC InChI library, which this build does not include")
+        }
+        _ => None,
+    }
 }
 const COLORS: [(Cmd, [u8; 3]); 7] = [
     (Cmd::ColorBlack, [24, 36, 54]),
@@ -574,6 +607,10 @@ pub enum Dialog {
     Zoom { percent: f32 },
     /// File > Revert confirmation.
     Revert,
+    /// File > Print… (WP-G, crate::printing).
+    Print,
+    /// File > Document Settings… (WP-G, crate::docsettings).
+    DocumentSettings,
 }
 
 /// Per-tab command state. Lives in `Editor::cmds`.
@@ -651,6 +688,10 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Symbol(_) => "Chemical Symbol",
         Tool::Tlc => "TLC Plate",
         Tool::Pen(_) => "Curve",
+        Tool::AtomMap => "Reaction Map",
+        Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
+        Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
+        Tool::Query(_) => "Stereo Flag",
     }
 }
 
@@ -903,19 +944,30 @@ impl Editor {
         self.clip = saved;
         self.fit = true
     }
-    fn copy_as(&mut self, cmd: Cmd, ctx: &Context) {
+    /// Text that Edit ▸ Copy As puts on the clipboard for `cmd`.
+    pub fn copy_as_text(&self, cmd: Cmd) -> crate::files::Result<String> {
         let d = self.export_doc();
-        let text = match cmd {
+        match cmd {
             Cmd::CopyCdxml => d.check_unmapped().map(|_| d.cdxml()),
             Cmd::CopySmiles => d.smiles(),
             Cmd::CopyMolV3000 => mol_v3000(&d),
+            Cmd::CopyHelm => crate::biopolymer::helm_text(&d),
             _ if !d.arrows.is_empty() => d.to_rxn(),
             _ => d.to_mol(),
-        };
+        }
+    }
+    fn copy_as(&mut self, cmd: Cmd, ctx: &Context) {
+        let d = self.export_doc();
+        let text = self.copy_as_text(cmd);
         match text {
+            Err(e) if cmd == Cmd::CopyHelm => self.status = e,
             Ok(t) => {
                 ctx.copy_text(t);
-                self.status = format!("Copied {}", label(cmd));
+                self.status = if cmd == Cmd::CopySmiles && !d.arrows.is_empty() {
+                    "Copied reaction SMILES (SMIRKS)".into()
+                } else {
+                    format!("Copied {}", label(cmd))
+                };
                 if matches!(cmd, Cmd::CopyMolV3000 | Cmd::CopyMolfile) {
                     if let Some(note) = crate::exchange::mol_losses(&d) {
                         self.status += &format!(" · {note}")
@@ -951,6 +1003,10 @@ impl Editor {
                 let (seq, kind) = parse_helm(t)?;
                 Doc::from_smiles(&crate::sequence::smiles(&seq, kind))?
             }
+            Cmd::PasteFastaPeptide => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Peptide)?,
+            Cmd::PasteFastaDna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Dna)?,
+            Cmd::PasteFastaRna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Rna)?,
+            Cmd::PasteBiopolymer => crate::biopolymer::from_text(t)?,
             _ => {
                 let structural = ["<CDXML", "<cml", "<molecule", "$RXN", "M  END", "V2000", "V3000"]
                     .iter()
@@ -973,37 +1029,14 @@ impl Editor {
             .and_then(|p| p.file_name())
             .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
     }
-    fn print(&mut self) -> crate::files::Result<()> {
-        let bytes = crate::print::pdf(&self.doc, self.colors, &self.file_label())?;
-        let p = std::env::temp_dir().join(format!("Bondpaper print {}.pdf", std::process::id()));
-        std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-        let mut c;
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let path = p.display().to_string().replace('\'', "''");
-            c = std::process::Command::new("powershell");
-            c.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("Start-Process -FilePath '{path}' -Verb Print"),
-            ])
-            .creation_flags(0x0800_0000);
-        }
-        #[cfg(not(windows))]
-        {
-            c = std::process::Command::new("lp");
-            c.arg(&p);
-        }
-        c.spawn().map_err(|e| format!("Print: {e}"))?;
-        self.status = "Sent to the default printer".into();
-        Ok(())
+    /// File > Document Settings… (WP-G); for the File menu (WP-D).
+    pub fn open_document_settings(&mut self) {
+        self.cmds.dialog = Some(Dialog::DocumentSettings)
     }
 
     pub fn enabled(&self, cmd: Cmd) -> bool {
         use Cmd::*;
-        if provided_elsewhere(cmd) {
+        if unavailable(cmd).is_some() {
             return false;
         }
         let s = &self.selection;
@@ -1014,7 +1047,7 @@ impl Editor {
             Repeat => self.cmds.last.is_some(),
             Cut | Clear => s.len() > 0,
             Copy | CopyImage => self.has_drawing(),
-            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | StructureToName => {
+            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm | StructureToName => {
                 !self.doc.atoms.is_empty()
             }
             // The system clipboard may hold a structure from another program.
@@ -1054,6 +1087,11 @@ impl Editor {
             ExpandLabel => (0..self.doc.atoms.len()).any(|i| crate::labels::is_label(&self.doc, i)),
             ContractLabel => s.atoms.len() > 1,
             DefineNickname => !s.atoms.is_empty(),
+            AutonumberReaction | MapReactionAtoms => {
+                !self.doc.atoms.is_empty() && crate::reaction_map::step_count(&self.doc) > 0
+            }
+            ClearReactionNumbers => self.doc.has_reaction_numbers(),
+            ClearReactionMap => self.doc.atoms.iter().any(|a| a.map != 0),
             _ => true,
         }
     }
@@ -1072,6 +1110,7 @@ impl Editor {
             FixedLengths => self.bond_tools.fixed_lengths,
             FixedAngles => self.bond_tools.fixed_angles,
             ShowStereo => self.stereo.show,
+            ShowReactionInterpretation => self.rxn_view.show,
             ShowWarnings => p.show_warnings,
             ColorBlack | ColorRed | ColorBlue | ColorGreen | ColorOrange | ColorPurple
             | ColorGray | ColorForeground
@@ -1147,11 +1186,7 @@ impl Editor {
                 self.save("bond", true);
             }
             PageSetup => self.cmds.dialog = Some(Dialog::PageSetup),
-            Print => {
-                if let Err(e) = self.print() {
-                    self.error = Some(e)
-                }
-            }
+            Print => self.cmds.dialog = Some(Dialog::Print),
             Preferences => self.cmds.prefs_open = true,
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Undo => self.history(true),
@@ -1179,10 +1214,11 @@ impl Editor {
                 self.copy_to_system();
                 self.check_after_copy()
             }
-            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile => self.copy_as(cmd, ctx),
+            CopyCdxml | CopySmiles | CopyMolV3000 | CopyMolfile | CopyHelm => self.copy_as(cmd, ctx),
             CopyImage => self.copy_image(ctx),
             Paste => self.paste_from_system(),
-            PasteSmiles | PasteMol | PasteHelm => {
+            PasteSmiles | PasteMol | PasteHelm | PasteFastaPeptide | PasteFastaDna
+            | PasteFastaRna | PasteBiopolymer => {
                 if let Err(e) = clipboard_text().and_then(|t| self.paste_text(cmd, &t)) {
                     self.error = Some(e)
                 }
@@ -1259,6 +1295,21 @@ impl Editor {
             CheckStructure => {
                 self.check_structure();
             }
+            AutonumberReaction => {
+                self.autonumber_reaction();
+                repeatable = true
+            }
+            ClearReactionNumbers => {
+                self.clear_reaction_numbers();
+            }
+            MapReactionAtoms => {
+                self.map_reaction_atoms();
+                repeatable = true
+            }
+            ClearReactionMap => {
+                self.clear_reaction_map();
+            }
+            ShowReactionInterpretation => self.rxn_view.show = !self.rxn_view.show,
             AddMultiCenterAttachment => {
                 self.add_attachment(crate::attach::AttachKind::Multi);
             }
@@ -1269,7 +1320,8 @@ impl Editor {
             ShowWarnings => crate::prefs::set(|p| p.show_warnings = !p.show_warnings),
             ExpandHydrogens => self.hydrogen_action(true),
             CollapseHydrogens => self.hydrogen_action(false),
-            ShowStereo => self.stereo.show = !self.stereo.show,
+            // Selection-aware (WP-I): per-object indicators or the view toggle.
+            ShowStereo => self.toggle_show_stereo(),
             NameToStructure => self.smiles_input = Some(String::new()),
             StructureToName => {
                 let d = self.export_doc();
@@ -1394,7 +1446,8 @@ impl Editor {
             Group | IntegralGroup => self.group_selection(cmd == IntegralGroup),
             Ungroup => self.ungroup_selection(),
             ToggleAromatic => self.toggle_aromatic(),
-            CopyHelm => {}
+            // Disabled in this build (`unavailable`).
+            CopyInchi | CopyInchiKey | PasteInchi => {}
         }
         if repeatable {
             self.cmds.last = Some(LastAction::Cmd(cmd))
@@ -1473,8 +1526,8 @@ impl Editor {
             b = b.shortcut_text(s)
         }
         let r = ui.add_enabled(self.enabled(cmd), b);
-        let r = if provided_elsewhere(cmd) {
-            r.on_disabled_hover_text("Not available in this build")
+        let r = if let Some(why) = unavailable(cmd) {
+            r.on_disabled_hover_text(why)
         } else {
             r
         };
@@ -1698,6 +1751,7 @@ impl Editor {
                         ui.radio_value(clockwise, false, "Counterclockwise");
                         ui.radio_value(clockwise, true, "Clockwise");
                     });
+                    crate::gestures::rotate_options(ui, &mut self.frame);
                 }
                 Dialog::Scale { percent } => {
                     ui.heading("Scale");
@@ -1705,6 +1759,10 @@ impl Editor {
                     crate::transform::scale_options(ui, &mut self.frame, self.doc.bond_length());
                 }
                 Dialog::PageSetup => crate::print::page_setup_ui(ui, &self.doc),
+                Dialog::Print => {
+                    crate::printing::dialog_ui(ui, &self.doc, self.selection.len() > 0)
+                }
+                Dialog::DocumentSettings => crate::docsettings::dialog_ui(ui, &self.doc),
                 Dialog::About => {
                     ui.heading("Bondpaper");
                     ui.label("A chemical drawing editor.");
@@ -1738,7 +1796,7 @@ impl Editor {
             match &dialog {
                 Dialog::Rotate { degrees, clockwise } => {
                     let a = degrees.to_radians();
-                    self.rotate_selection(if *clockwise { a } else { -a })
+                    crate::gestures::rotate_from_dialog(self, if *clockwise { a } else { -a })
                 }
                 Dialog::Scale { percent } => {
                     self.scale_selection(crate::transform::scale_factor(self, *percent))
@@ -1750,6 +1808,17 @@ impl Editor {
                     }
                 }
                 Dialog::About => {}
+                Dialog::Print => {
+                    if let Err(e) = crate::printing::dialog_apply(self, ctx) {
+                        self.error = Some(e)
+                    }
+                }
+                Dialog::DocumentSettings => {
+                    if let Some(d) = crate::docsettings::dialog_apply(ctx, &self.doc) {
+                        self.cmds.action = Some("Document Settings".into());
+                        self.change(d)
+                    }
+                }
                 Dialog::Zoom { percent } => self.set_zoom_percent(*percent),
                 Dialog::Revert => {
                     if let Err(e) = self.revert() {
@@ -1760,6 +1829,12 @@ impl Editor {
         }
         if close && !apply && matches!(dialog, Dialog::PageSetup) {
             crate::print::page_setup_cancel(ctx)
+        }
+        if close && !apply && matches!(dialog, Dialog::Print) {
+            crate::printing::dialog_cancel(ctx)
+        }
+        if close && !apply && matches!(dialog, Dialog::DocumentSettings) {
+            crate::docsettings::dialog_cancel(ctx)
         }
         self.cmds.dialog = if close { None } else { Some(dialog) };
     }

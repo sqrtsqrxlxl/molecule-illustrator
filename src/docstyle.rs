@@ -32,7 +32,30 @@ pub struct Preset {
     pub hash_pt: f32,
     pub label_pt: f32,
     pub caption_pt: f32,
+    /// Label and caption faces (empty: Arial), foreground and background
+    /// colours and paper of the generated journal styles (WP-G).
+    pub label_font: &'static str,
+    pub caption_font: &'static str,
+    pub ink: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
+    pub paper: Option<Paper>,
 }
+
+const BASE: Preset = Preset {
+    name: "",
+    bond_pt: 30.,
+    line_pt: 1.,
+    bold_pt: 2.,
+    spacing: 0.12,
+    hash_pt: 2.7,
+    label_pt: 10.,
+    caption_pt: 10.,
+    label_font: "",
+    caption_font: "",
+    ink: None,
+    background: None,
+    paper: None,
+};
 
 /// Built-in presets. The ACS 1996 values follow the widely published ACS
 /// structure-drawing settings; the other journal styles are compact
@@ -47,6 +70,7 @@ pub const PRESETS: &[Preset] = &[
         hash_pt: 2.5,
         label_pt: 10.,
         caption_pt: 10.,
+        ..BASE
     },
     Preset {
         name: "New Document",
@@ -57,6 +81,7 @@ pub const PRESETS: &[Preset] = &[
         hash_pt: 2.7,
         label_pt: 10.,
         caption_pt: 10.,
+        ..BASE
     },
     Preset {
         name: "RSC style",
@@ -67,6 +92,7 @@ pub const PRESETS: &[Preset] = &[
         hash_pt: 2.6,
         label_pt: 9.,
         caption_pt: 9.,
+        ..BASE
     },
     Preset {
         name: "Wiley style",
@@ -77,6 +103,7 @@ pub const PRESETS: &[Preset] = &[
         hash_pt: 2.5,
         label_pt: 9.5,
         caption_pt: 9.5,
+        ..BASE
     },
     Preset {
         name: "Bondpaper default",
@@ -87,8 +114,94 @@ pub const PRESETS: &[Preset] = &[
         hash_pt: 0.,
         label_pt: 18.,
         caption_pt: 18.,
+        ..BASE
+    },
+    // Generated journal and presentation styles (features inventory sec. 10).
+    Preset {
+        name: "New Slide",
+        bond_pt: 30.,
+        line_pt: 1.6,
+        bold_pt: 4.,
+        spacing: 0.15,
+        hash_pt: 2.7,
+        label_pt: 12.,
+        caption_pt: 16.,
+        caption_font: "Times New Roman",
+        ..BASE
+    },
+    Preset {
+        name: "Dark Mode",
+        bond_pt: 14.4,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 10.,
+        caption_pt: 10.,
+        ink: Some([236, 240, 246]),
+        background: Some([30, 34, 42]),
+        ..BASE
+    },
+    Preset {
+        name: "J. Mol. Mod. 1 Column",
+        bond_pt: 14.4,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 10.,
+        caption_pt: 10.,
+        label_font: "Times New Roman",
+        caption_font: "Times New Roman",
+        ..BASE
+    },
+    Preset {
+        name: "J. Mol. Mod. 2 Column",
+        bond_pt: 14.4,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 10.,
+        caption_pt: 10.,
+        label_font: "Times New Roman",
+        caption_font: "Times New Roman",
+        ..BASE
+    },
+    Preset {
+        name: "SYNTHESIS/SYNLETT",
+        bond_pt: 17.,
+        line_pt: 0.6,
+        bold_pt: 2.,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 9.,
+        caption_pt: 9.,
+        paper: Some(Paper::A4),
+        ..BASE
+    },
+    Preset {
+        name: "Helv. Chim. Acta",
+        bond_pt: 17.,
+        line_pt: 0.54,
+        bold_pt: 2.9,
+        spacing: 0.18,
+        hash_pt: 2.5,
+        label_pt: 9.,
+        caption_pt: 9.,
+        ..BASE
     },
 ];
+
+/// Column width of the J. Mol. Mod. styles, in points (8.5 / 17 cm); the
+/// page definition limits the printed width to it.
+pub fn column_def(name: &str) -> Option<crate::pagedef::PageDef> {
+    match name {
+        "J. Mol. Mod. 1 Column" => Some(crate::pagedef::PageDef::Reaction1),
+        "J. Mol. Mod. 2 Column" => Some(crate::pagedef::PageDef::Reaction2),
+        _ => None,
+    }
+}
 
 pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
@@ -111,8 +224,17 @@ impl Preset {
             label: (self.label_pt * f).clamp(6., 48.),
             caption: (self.caption_pt * f).clamp(6., 48.),
             scale: self.bond_pt / L,
+            ink: self.ink.unwrap_or(base.ink),
+            paper: self.paper.unwrap_or(base.paper),
             ..base
         }
+    }
+    /// Faces and background of this preset in `settings`.
+    pub fn settings(&self, settings: &mut crate::docsettings::DocSettings) {
+        let face = |f: &str| (!f.is_empty()).then(|| f.to_string());
+        settings.label_font = face(self.label_font);
+        settings.caption_font = face(self.caption_font);
+        settings.background = self.background;
     }
     /// True when `s` was produced by this preset (ignoring ink and output).
     pub fn matches(&self, s: &DrawingStyle) -> bool {
@@ -176,7 +298,16 @@ pub fn apply_preset(d: &mut Doc, p: &Preset) {
             }
         }
     }
+    // Leaving a dark style restores the default foreground.
+    let was_dark = d.doc_settings.background.is_some() && p.background.is_none();
     d.style = p.style(d.style);
+    if was_dark && p.ink.is_none() {
+        d.style.ink = DrawingStyle::default().ink
+    }
+    p.settings(&mut d.doc_settings);
+    if let Some(def) = column_def(p.name) {
+        d.print.page_def = def
+    }
 }
 
 /// Number of hash intervals for a hashed bond of drawn length `len`.
@@ -198,21 +329,13 @@ pub fn layout(d: &Doc) -> (Vec2, f32, Vec2) {
     } else {
         Vec2::splat(120.)
     };
-    let page = match s.paper {
-        Paper::A4 => vec2(595.28, 841.89),
-        Paper::Letter => vec2(612., 792.),
-        Paper::Drawing => return (size * s.scale, s.scale, Vec2::ZERO),
-    };
-    let page = if s.landscape {
-        vec2(page.y, page.x)
-    } else {
-        page
-    };
-    let k = ((page.x - s.margin * 2.) / size.x)
-        .min((page.y - s.margin * 2.) / size.y)
-        .min(s.scale)
-        .max(1e-4);
-    (page, k, (page - size * k) * 0.5)
+    if s.paper == Paper::Drawing {
+        return (size * s.scale, s.scale, Vec2::ZERO);
+    }
+    // One page of the page grid; shares the page definition placement with
+    // printing (crate::print, crate::pagedef).
+    let l = crate::print::layout(d);
+    (l.page, l.scale, l.offset + Vec2::splat(l.margin()))
 }
 
 /// The exported page in drawing units.
@@ -334,6 +457,11 @@ pub struct Settings {
     pub rulers: bool,
     pub show_page: bool,
     pub unit: Unit,
+    /// Print ▸ Print Background Color (WP-G).
+    pub print_background: bool,
+    /// Raster export resolution and PNG transparency (WP-G).
+    pub image_dpi: u32,
+    pub png_transparent: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -346,6 +474,9 @@ impl Default for Settings {
             rulers: false,
             show_page: false,
             unit: Unit::Cm,
+            print_background: false,
+            image_dpi: 300,
+            png_transparent: true,
         }
     }
 }
@@ -371,6 +502,14 @@ impl Settings {
         preset(&self.preset)
             .map(|p| p.style(DrawingStyle::default()))
             .unwrap_or_default()
+    }
+    /// The document settings a new document starts with.
+    pub fn new_settings(&self) -> crate::docsettings::DocSettings {
+        let mut s = crate::docsettings::DocSettings::default();
+        if let Some(p) = preset(&self.preset) {
+            p.settings(&mut s)
+        }
+        s
     }
 }
 
@@ -404,10 +543,16 @@ fn update(f: impl FnOnce(&mut Settings)) {
 }
 /// A new, empty document in the preferred style.
 pub fn new_doc() -> Doc {
-    Doc {
-        style: prefs().new_style(),
+    let p = prefs();
+    let mut d = Doc {
+        style: p.new_style(),
+        doc_settings: p.new_settings(),
         ..Doc::default()
+    };
+    if let Some(def) = column_def(&p.preset) {
+        d.print.page_def = def
     }
+    d
 }
 /// File dialog opened in the last used folder.
 pub fn dialog() -> rfd::FileDialog {
@@ -426,6 +571,20 @@ pub fn remember(path: &Path) {
 /// View > Rulers (F11).
 pub fn set_rulers(on: bool) {
     update(|s| s.rulers = on)
+}
+/// Ruler and Document Settings unit.
+pub fn set_unit(unit: Unit) {
+    update(|s| s.unit = unit)
+}
+pub fn set_print_background(on: bool) {
+    update(|s| s.print_background = on)
+}
+/// Image export resolution (72–1200 dpi) and PNG transparency.
+pub fn set_image_options(dpi: u32, transparent: bool) {
+    update(|s| {
+        s.image_dpi = dpi.clamp(72, 1200);
+        s.png_transparent = transparent
+    })
 }
 /// Canvas rectangle, origin and zoom recorded by the last canvas pass.
 pub fn canvas_view(ctx: &Context) -> Option<(Rect, Pos2, f32)> {
@@ -664,7 +823,17 @@ impl Editor {
             });
         update(|s| s.preset = default);
         ui.separator();
-        applied
+        // User style sheets (crate::stylesheets).
+        let before = self.doc.clone();
+        self.style_sheet_menu(ui);
+        ui.separator();
+        ui.menu_button("Page Definition", |ui| self.page_definition_menu(ui));
+        if ui.button("Document Settings…").clicked() {
+            self.open_document_settings();
+            ui.close_menu()
+        }
+        ui.separator();
+        applied || self.doc != before
     }
     pub fn view_menu(&mut self, ui: &mut Ui) {
         let mut p = prefs();

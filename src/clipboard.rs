@@ -1,22 +1,32 @@
-//! System clipboard. Copy publishes CDXML (registered "ChemDraw Interchange
-//! Format" and plain text), an MDL molfile ("MDLCT") and a picture; Paste
-//! reads CDX/CDXML, MOL, RXN, CML or SMILES from the OS clipboard, falls back
-//! to plain text as a caption, and to the internal buffer when the clipboard
-//! holds nothing usable.
+//! System clipboard. Copy publishes binary CDX under "ChemDraw Interchange
+//! Format" (as ChemDraw does), CDXML as Unicode text, an MDL molfile
+//! ("MDLCT"), an Enhanced Metafile picture (Office pastes this vector
+//! picture) and a bitmap/PNG; Paste reads CDX, CDXML, MOL, RXN, CML or SMILES
+//! from the OS clipboard, falls back to plain text as a caption, and to the
+//! internal buffer when the clipboard holds nothing usable. Pasting a
+//! CDX/CDXML drawing into an empty document asks whether to adopt its
+//! drawing settings (ChemDraw's "Change Settings").
 use crate::{captions::Caption, editor::Editor, files::Result, model::Doc};
 use std::sync::Mutex;
 
 /// Windows clipboard format names.
-pub const CDXML_FORMAT: &str = "ChemDraw Interchange Format";
+pub const CDX_FORMAT: &str = "ChemDraw Interchange Format";
 pub const MOL_FORMAT: &str = "MDLCT";
 pub const PNG_FORMAT: &str = "PNG";
+pub const TEXT_FORMAT: &str = "CF_UNICODETEXT";
+pub const EMF_FORMAT: &str = "CF_ENHMETAFILE";
+pub const DIB_FORMAT: &str = "CF_DIB";
 
 /// What Copy puts on the clipboard.
 pub struct Payload {
     pub cdxml: String,
+    /// Binary CDX of the same drawing.
+    pub cdx: Option<Vec<u8>>,
     pub mol: Option<String>,
     /// Width, height and straight RGBA pixels.
     pub image: Option<(u32, u32, Vec<u8>)>,
+    /// Enhanced Metafile picture.
+    pub emf: Option<Vec<u8>>,
 }
 
 /// Builds the clipboard formats for `d`. CDXML always succeeds; MOL is
@@ -27,18 +37,61 @@ pub fn payload(d: &Doc, colored: bool, image: bool) -> Payload {
     } else {
         d.to_rxn().ok()
     };
-    let image = if image {
-        d.raster(colored, 2, true)
-            .ok()
-            .map(|p| (p.width(), p.height(), p.data().to_vec()))
+    let cdxml = d.cdxml();
+    let (picture, emf) = if image {
+        (
+            d.raster(colored, 2, true)
+                .ok()
+                .map(|p| (p.width(), p.height(), p.data().to_vec())),
+            d.emf(colored).ok(),
+        )
     } else {
-        None
+        (None, None)
     };
     Payload {
-        cdxml: d.cdxml(),
+        cdx: crate::cdx::from_cdxml(&cdxml).ok(),
+        cdxml,
         mol,
-        image,
+        image: picture,
+        emf,
     }
+}
+
+/// Clipboard formats a copy of `p` publishes, in the order they are set.
+pub fn formats(p: &Payload) -> Vec<&'static str> {
+    let mut out = vec![TEXT_FORMAT];
+    if p.cdx.is_some() {
+        out.push(CDX_FORMAT)
+    }
+    if p.mol.is_some() {
+        out.push(MOL_FORMAT)
+    }
+    if p.emf.is_some() {
+        out.push(EMF_FORMAT)
+    }
+    if p.image.is_some() {
+        out.extend([DIB_FORMAT, PNG_FORMAT])
+    }
+    out
+}
+
+/// "CDXML, CDX, molfile, metafile, picture" for the status bar.
+pub fn describe(p: &Payload) -> String {
+    let mut out: Vec<&str> = vec![];
+    for f in formats(p) {
+        let name = match f {
+            TEXT_FORMAT => "CDXML",
+            CDX_FORMAT => "CDX",
+            MOL_FORMAT => "molfile",
+            EMF_FORMAT => "metafile",
+            DIB_FORMAT | PNG_FORMAT => "picture",
+            _ => continue,
+        };
+        if !out.contains(&name) {
+            out.push(name)
+        }
+    }
+    out.join(", ")
 }
 
 /// MDLCT clipboard encoding: each line prefixed by its length byte.
@@ -84,7 +137,7 @@ pub fn dib(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 }
 
 /// Content read from the OS clipboard.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Cdx(Vec<u8>),
     Text(String),
@@ -150,21 +203,33 @@ pub fn decode(incoming: &Incoming) -> Result<Decoded> {
     }
 }
 
-/// The last drawing this process copied, with the CDXML that identifies it.
-static LAST: Mutex<Option<(u64, String, Doc)>> = Mutex::new(None);
+/// The last drawing this process copied, with the CDXML and CDX that identify it.
+struct Last {
+    seq: u64,
+    text: String,
+    cdx: Option<Vec<u8>>,
+    doc: Doc,
+}
+static LAST: Mutex<Option<Last>> = Mutex::new(None);
 
-fn remember(text: &str, d: &Doc) -> u64 {
+fn remember(p: &Payload, d: &Doc) -> u64 {
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let seq = last.as_ref().map_or(1, |l| l.0 + 1);
-    *last = Some((seq, text.to_string(), d.clone()));
+    let seq = last.as_ref().map_or(1, |l| l.seq + 1);
+    *last = Some(Last {
+        seq,
+        text: p.cdxml.clone(),
+        cdx: p.cdx.clone(),
+        doc: d.clone(),
+    });
     seq
 }
 /// The copied drawing when `incoming` is what this process put on the clipboard.
 fn ours(incoming: &Incoming) -> Option<(u64, Doc)> {
     let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let (seq, text, doc) = last.as_ref()?;
+    let l = last.as_ref()?;
     match incoming {
-        Incoming::Text(t) if t.trim() == text.trim() => Some((*seq, doc.clone())),
+        Incoming::Text(t) if t.trim() == l.text.trim() => Some((l.seq, l.doc.clone())),
+        Incoming::Cdx(b) if l.cdx.as_ref() == Some(b) => Some((l.seq, l.doc.clone())),
         _ => None,
     }
 }
@@ -194,13 +259,16 @@ fn write_system(p: &Payload) -> Result<()> {
     let _open = Clipboard::new_attempts(10).map_err(|e| format!("Clipboard: {e}"))?;
     raw::empty().map_err(|e| format!("Clipboard: {e}"))?;
     raw::set_string_with(&p.cdxml, NoClear).map_err(|e| format!("Clipboard: {e}"))?;
-    let mut bytes = p.cdxml.as_bytes().to_vec();
-    bytes.push(0);
-    if let Some(f) = register_format(CDXML_FORMAT) {
-        let _ = raw::set_without_clear(f.get(), &bytes);
+    if let (Some(cdx), Some(f)) = (&p.cdx, register_format(CDX_FORMAT)) {
+        let _ = raw::set_without_clear(f.get(), cdx);
     }
     if let (Some(mol), Some(f)) = (&p.mol, register_format(MOL_FORMAT)) {
         let _ = raw::set_without_clear(f.get(), &mdlct(mol));
+    }
+    if let Some(emf) = &p.emf {
+        if let Ok(m) = raw::EnhMetafileInput::new(emf) {
+            let _ = raw::set_enh_metafile_with(m, NoClear);
+        }
     }
     if let Some((w, h, rgba)) = &p.image {
         const CF_DIB: u32 = 8;
@@ -242,7 +310,7 @@ fn write_system(p: &Payload) -> Result<()> {
 fn read_system() -> Option<Incoming> {
     use clipboard_win::{raw, register_format, Clipboard};
     let _open = Clipboard::new_attempts(10).ok()?;
-    if let Some(f) = register_format(CDXML_FORMAT).filter(|f| raw::is_format_avail(f.get())) {
+    if let Some(f) = register_format(CDX_FORMAT).filter(|f| raw::is_format_avail(f.get())) {
         let mut v = vec![];
         if raw::get_vec(f.get(), &mut v).is_ok() && !v.is_empty() {
             if v.starts_with(b"VjCD") {
@@ -289,9 +357,9 @@ impl Editor {
     pub fn copy_to_system(&mut self) {
         self.copy();
         let p = payload(&self.clip, self.colors, true);
-        self.clip_seq = remember(&p.cdxml, &self.clip);
+        self.clip_seq = remember(&p, &self.clip);
         match write_os(&p) {
-            Ok(()) => self.status = "Copied (CDXML, molfile and picture)".into(),
+            Ok(()) => self.status = format!("Copied ({})", describe(&p)),
             Err(e) => self.status = format!("Copied inside Bondpaper only · {e}"),
         }
     }
@@ -325,6 +393,15 @@ impl Editor {
         }
         match decode(&incoming) {
             Ok(Decoded::Drawing(d)) => {
+                let chemdraw = match &incoming {
+                    Incoming::Cdx(_) => true,
+                    Incoming::Text(t) => t.contains("<CDXML"),
+                };
+                if chemdraw && crate::paste_settings::should_ask(&self.doc, &d) {
+                    self.paste_settings = Some(d);
+                    self.status = "Pasted drawing uses other settings".into();
+                    return Ok(());
+                }
                 self.insert_external(*d);
                 self.status = "Pasted from the clipboard".into();
                 Ok(())
@@ -413,6 +490,9 @@ mod tests {
         crate::docstyle::apply_preset(&mut e.doc, crate::docstyle::preset("New Document").unwrap());
         let xml = r#"<CDXML BondLength="14.4"><page><fragment><n id="1" p="0 0"/><n id="2" p="14.4 0"/><n id="3" p="21.6 12.47"/><n id="4" p="36 12.47"/><b B="1" E="2"/><b B="2" E="3"/><b B="3" E="4"/></fragment></page></CDXML>"#;
         e.paste_incoming(Some(Incoming::Text(xml.into()))).unwrap();
+        // Into an empty document ChemDraw asks first; "No" autoscales (WP-A).
+        assert!(e.paste_settings.is_some());
+        e.resolve_paste_settings(false);
         let pt = crate::exchange::median_bond(&e.doc).unwrap() * e.doc.style.scale;
         assert!((pt - 30.).abs() <= 0.1, "{pt}");
         // Text that is ours pastes the internal copy (keeps Bondpaper-only data).
@@ -423,9 +503,13 @@ mod tests {
         e.doc.atoms[0].map = 7;
         e.select_all();
         e.copy();
-        let text = payload(&e.clip, false, false).cdxml;
-        e.clip_seq = remember(&text, &e.clip);
-        e.paste_incoming(Some(Incoming::Text(text))).unwrap();
+        let p = payload(&e.clip, false, false);
+        e.clip_seq = remember(&p, &e.clip);
+        e.paste_incoming(Some(Incoming::Text(p.cdxml.clone()))).unwrap();
+        assert_eq!(e.doc.atoms.len(), 6);
+        // So does our own binary CDX.
+        e.paste_incoming(Some(Incoming::Cdx(p.cdx.unwrap()))).unwrap();
+        e.history(true);
         assert_eq!(e.doc.atoms.len(), 6);
         assert_eq!(e.doc.atoms[3].map, 7);
         // Nothing usable on the clipboard: the internal buffer is used.
@@ -447,7 +531,59 @@ mod tests {
         e.copy_to_system();
         let text = arboard::Clipboard::new().unwrap().get_text().unwrap();
         assert!(text.contains("<CDXML"));
+        #[cfg(windows)]
+        {
+            use clipboard_win::{raw, Clipboard};
+            let _open = Clipboard::new_attempts(10).unwrap();
+            let names: Vec<String> = raw::EnumFormats::new()
+                .map(|f| match f {
+                    14 => EMF_FORMAT.to_string(),
+                    f => raw::format_name_big(f).unwrap_or_default(),
+                })
+                .collect();
+            for want in [CDX_FORMAT, MOL_FORMAT, EMF_FORMAT, PNG_FORMAT] {
+                assert!(names.iter().any(|n| n == want), "{want} missing from {names:?}");
+            }
+        }
         let incoming = read_os().unwrap();
+        assert!(matches!(incoming, Incoming::Cdx(_)));
         assert!(matches!(decode(&incoming).unwrap(), Decoded::Drawing(_)));
+    }
+
+    #[test]
+    fn cdx_payload_decodes_to_the_same_drawing() {
+        let mut d = Doc::from_smiles("CC(=O)O").unwrap();
+        d.notes.push(Caption::plain(emath::vec2(0., 90.), "Acetic acid".into()));
+        let (lo, hi) = d.bounds();
+        d.arrows.push(crate::arrows::Shaft::new(
+            emath::vec2(hi.x + 20., lo.y),
+            emath::vec2(hi.x + 120., lo.y),
+            crate::arrows::Kind::Forward,
+        ));
+        let p = payload(&d, false, true);
+        let cdx = p.cdx.as_ref().unwrap();
+        assert!(cdx.starts_with(b"VjCD0100"));
+        let back = Doc::from_cdx(cdx).unwrap();
+        assert_eq!(back.atoms.len(), d.atoms.len());
+        assert_eq!(back.bonds, d.bonds);
+        assert_eq!(back.summary(), d.summary());
+        assert_eq!(back.notes.len(), 1);
+        assert_eq!(back.notes[0].1, "Acetic acid");
+        assert_eq!(back.arrows.len(), 1);
+        assert_eq!(back.arrows[0].2, crate::arrows::Kind::Forward);
+        assert!(p.emf.as_ref().is_some_and(|e| e.len() > 108));
+        assert_eq!(
+            formats(&p),
+            [TEXT_FORMAT, CDX_FORMAT, EMF_FORMAT, DIB_FORMAT, PNG_FORMAT]
+        );
+        let p = payload(&Doc::from_smiles("CCO").unwrap(), false, true);
+        for f in [CDX_FORMAT, MOL_FORMAT, EMF_FORMAT, PNG_FORMAT] {
+            assert!(formats(&p).contains(&f), "{f}")
+        }
+        // Binary CDX from another program pastes as a drawing.
+        let mut e = Editor::default();
+        e.doc.atoms.push(Doc::from_smiles("C").unwrap().atoms[0].clone());
+        e.paste_incoming(Some(Incoming::Cdx(cdx.clone()))).unwrap();
+        assert_eq!(e.doc.notes.len(), 1);
     }
 }

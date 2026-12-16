@@ -1074,11 +1074,19 @@ impl Doc {
             return Err("The selection must have exactly one bond to the rest of the structure".into());
         }
         let keep = external[0];
+        let mut remove: Vec<usize> = ids.iter().copied().filter(|&k| k != keep).collect();
+        // Removing atoms also removes attachment nodes left without atoms
+        // (WP-H); count those too so the kept atom's new index is right.
+        crate::attach::removal(self, &mut remove);
+        remove.sort_unstable();
+        remove.dedup();
+        if remove.contains(&keep) {
+            return Err("The selection must keep the attachment atom".into());
+        }
         let a = &mut self.atoms[keep];
         a.relabel(label);
         a.q = 0;
         a.fixed_h = None;
-        let remove: Vec<usize> = ids.iter().copied().filter(|&k| k != keep).collect();
         let shift = remove.iter().filter(|&&k| k < keep).count();
         self.remove(remove);
         Ok(keep - shift)
@@ -1349,10 +1357,15 @@ pub fn label_marks_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)])
 /// Takes the bonds at the atom (`nb`, see `layout_nb`).
 pub fn clip_nb(doc: &Doc, i: usize, d: V, nb: &[(usize, usize)]) -> f32 {
     let a = &doc.atoms[i];
+    // Document Settings ▸ Margin Width widens (or narrows) the clearance
+    // along the bond (WP-G).
+    let extra = doc.style.margin_width - crate::style::MARGIN_WIDTH;
     if !custom(&a.e) && !crate::textfmt::plain(a) || crate::query::relabeled(a) {
-        return doc.style.label * crate::query::trim(a);
+        return (doc.style.label * crate::query::trim(a) + extra).max(0.);
     }
     let s = doc.style.label / 18.;
+    // A rotated label (WP-E) clips in its own frame.
+    let d = crate::gestures::unturn(a, d);
     let l = layout_nb(doc, i, false, nb);
     let (mut x0, mut x1) = l.attach;
     if d.x > 0.5 && l.full.1 > x1 + 1. {
@@ -1368,7 +1381,7 @@ pub fn clip_nb(doc: &Doc, i: usize, d: V, nb: &[(usize, usize)]) -> f32 {
         10. + 20. * l.up as f32
     };
     let t = (hx / d.x.abs().max(1e-4)).min(hy / d.y.abs().max(1e-4));
-    t * s
+    (t * s + extra).max(0.)
 }
 
 /// Direction for a new bond drawn from a multi-token label: horizontal from the
