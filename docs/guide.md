@@ -348,7 +348,7 @@ File ▸ Document Properties… (also on the canvas right-click menu) keeps type
 - The Status column shows OK, Invalid value (red; the value does not match the type), Missing (required) in red, or Missing (recommended) in amber.
 - Click a column heading (Name, Type, Value, Rule, Status) to sort by it. Click it again to reverse the order. Values that are numbers sort as numbers, before text.
 - Save waits while a Required property is empty or a value is invalid. Save opens Document Properties, and the file is written once the problems are fixed. Cancel leaves the document unsaved.
-- When every Required property is filled in but a Recommended one is empty, Save asks first and names the empty properties. Save Anyway writes the file as it is, Fill In… opens Document Properties and saves when you click Save there, and Cancel leaves the document unsaved.
+- An empty Recommended property is marked in the Status column but does not stop Save.
 - A document holds at most 100 properties.
 
 Properties are saved in .bond files, and in CDXML and CDX in the form ChemDraw uses, so ChemDraw lists the properties of a file Bondpaper saved and Bondpaper reads the properties of a file ChemDraw saved, with their types and rules. String, Whole Number and Decimal are the types ChemDraw calls text, whole number and decimal number. CDXML and CDX files written by older Bondpaper versions, which kept properties on the page, are still read. Files from older Bondpaper versions are upgraded when they are opened. Text and Date become String. Number becomes Whole Number when the value is a whole number, and Decimal otherwise. A property marked Required gets the Required rule. Other properties get the Optional rule.

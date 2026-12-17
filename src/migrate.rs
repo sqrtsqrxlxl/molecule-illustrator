@@ -662,15 +662,11 @@ pub struct R55Ui {
     pub welcome: bool,
     /// Document Properties dialog draft.
     pub props: Option<crate::docprops::Draft>,
-    /// The "Recommended properties are empty" question Save asks (R11-3).
-    pub recommended: Option<crate::docprops::Recommended>,
-    /// Set for one save the user confirmed past that question.
-    pub past_recommended: bool,
 }
 impl R55Ui {
     /// True while a window of this package takes typed keys.
     pub fn modal(&self) -> bool {
-        self.props.is_some() || self.recommended.is_some()
+        self.props.is_some()
     }
 }
 

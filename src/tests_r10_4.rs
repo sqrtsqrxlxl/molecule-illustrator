@@ -189,12 +189,10 @@ fn required_blocks_save_recommended_does_not() {
     std::fs::write(&path, serde_json::to_string(&Doc::from_smiles("CCO").unwrap()).unwrap()).unwrap();
     let mut e = Editor::default();
     e.load(path.clone()).unwrap();
-    // An empty Recommended property: Save asks, and Save Anyway goes
-    // ahead (R11-3; it went ahead silently before).
+    // An empty Recommended property: Save goes ahead, as in ChemDraw.
     e.set_doc_properties(vec![DocProperty::new("Notes", PropType::String, "", PropRule::Recommended)]);
     e.exec(Cmd::Save, &ctx);
     assert!(e.r55.props.is_none(), "no dialog for a recommended property");
-    e.answer_recommended(crate::docprops::RecommendedAnswer::SaveAnyway);
     let saved = Doc::parse(&std::fs::read_to_string(&path).unwrap(), "bond").unwrap();
     assert_eq!(saved.properties, e.doc.properties);
     // An empty Required one: Save holds and opens the dialog.

@@ -7,7 +7,7 @@
 //! (String 0, Integer 1, Float 2) and the value 0x1602.
 use crate::{
     commands::Cmd,
-    docprops::{DocProperty, PropRule, PropType, RecommendedAnswer},
+    docprops::{DocProperty, PropRule, PropType},
     editor::Editor,
     model::Doc,
 };
@@ -222,67 +222,38 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// As in ChemDraw (checked in its window, 2026-12-17): an empty Required
+/// property holds Save back and opens the dialog; an empty Recommended one
+/// is only marked there, and Save goes ahead without asking.
 #[test]
-fn save_asks_when_recommended_properties_are_empty() {
+fn save_goes_ahead_when_only_recommended_properties_are_empty() {
     let ctx = Context::default();
     let dir = scratch("save");
     let path = dir.join("x.cdxml");
     std::fs::write(&path, Doc::from_smiles("CCO").unwrap().cdxml()).unwrap();
     let mut e = Editor::default();
     e.load(path.clone()).unwrap();
-    let before = std::fs::read_to_string(&path).unwrap();
     e.set_doc_properties(vec![
         DocProperty::new("Project", PropType::String, "P1", PropRule::Required),
         DocProperty::new("Notebook", PropType::String, "", PropRule::Recommended),
     ]);
-    // Save asks; Cancel leaves the file alone.
     e.exec(Cmd::Save, &ctx);
-    let q = e.r55.recommended.clone().expect("question");
-    assert_eq!(q.names, ["Notebook"]);
-    assert!(e.r55.props.is_none());
-    assert!(e.r55.modal());
-    e.answer_recommended(RecommendedAnswer::Cancel);
-    assert!(e.r55.recommended.is_none());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    // Save Anyway writes the file with the empty property.
-    e.exec(Cmd::Save, &ctx);
-    e.answer_recommended(RecommendedAnswer::SaveAnyway);
-    assert!(!e.r55.past_recommended, "the confirmation is for one save");
+    assert!(e.r55.props.is_none() && !e.r55.modal(), "no question for a recommended property");
     let saved = Doc::parse(&std::fs::read_to_string(&path).unwrap(), "cdxml").unwrap();
     assert_eq!(saved.properties, e.doc.properties);
-    // Fill In opens the dialog holding the save; OK with the value filled
-    // in saves without asking again.
+    // An empty Required one holds the save and opens the dialog.
     let mut rows = e.doc.properties.clone();
-    rows[0].value = "P2".into();
-    e.set_doc_properties(rows);
-    e.exec(Cmd::Save, &ctx);
-    e.answer_recommended(RecommendedAnswer::FillIn);
-    let mut draft = e.r55.props.take().expect("dialog");
-    assert!(draft.save.is_some());
-    draft.rows[1].value = "NB-1".into();
-    assert!(e.finish_doc_properties(draft));
-    assert!(e.r55.recommended.is_none());
-    let saved = Doc::parse(&std::fs::read_to_string(&path).unwrap(), "cdxml").unwrap();
-    assert_eq!(saved.properties[1].value, "NB-1");
-    assert_eq!(saved.properties[0].value, "P2");
-    // Leaving it empty in the dialog also saves (the dialog showed it).
-    let mut rows = e.doc.properties.clone();
-    rows[1].value.clear();
     rows[0].value.clear();
     e.set_doc_properties(rows);
+    let before = std::fs::read_to_string(&path).unwrap();
     e.exec(Cmd::Save, &ctx);
-    assert!(e.r55.recommended.is_none(), "an empty Required property comes first");
     let mut draft = e.r55.props.take().expect("dialog");
+    assert!(draft.save.is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     draft.rows[0].value = "P3".into();
     assert!(e.finish_doc_properties(draft));
-    assert!(e.r55.recommended.is_none());
     let saved = Doc::parse(&std::fs::read_to_string(&path).unwrap(), "cdxml").unwrap();
     assert_eq!((saved.properties[0].value.as_str(), saved.properties[1].value.as_str()), ("P3", ""));
-    // The question draws.
-    e.exec(Cmd::Save, &ctx);
-    assert!(e.r55.recommended.is_some());
-    let _ = ctx.run(Default::default(), |c| e.doc_properties_ui(c));
-    assert!(e.r55.recommended.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

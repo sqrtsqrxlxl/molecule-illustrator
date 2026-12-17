@@ -372,24 +372,6 @@ pub struct Draft {
     pub save: Option<(bool, Option<&'static str>)>,
 }
 
-/// The question Save asks while Recommended properties are empty (R11-3):
-/// save anyway, fill them in, or cancel.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Recommended {
-    /// The empty Recommended properties, by name.
-    pub names: Vec<String>,
-    /// Save As, and the command to run after saving.
-    pub save_as: bool,
-    pub then: Option<&'static str>,
-}
-/// An answer to [`Recommended`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecommendedAnswer {
-    SaveAnyway,
-    FillIn,
-    Cancel,
-}
-
 impl Editor {
     /// Opens Document Properties; `save` is the save it holds back.
     pub fn open_doc_properties(&mut self, save: Option<(bool, Option<&'static str>)>) {
@@ -411,67 +393,17 @@ impl Editor {
     /// Save checks the document properties first: with a Required property
     /// empty or a value of the wrong type, the dialog opens and the save
     /// waits for it. Returns true when the save is held back. Empty
-    /// Recommended properties do not hold the save back.
-    ///
-    /// With every Required property filled in but a Recommended one empty,
-    /// Save asks first (R11-3): save anyway, fill them in, or cancel.
+    /// Recommended properties do not hold the save back and Save does not
+    /// ask about them: as in ChemDraw (checked in its window), they are only
+    /// marked in the dialog.
     pub fn hold_save_for_properties(&mut self, save_as: bool, then: Option<&'static str>) -> bool {
-        let past = std::mem::take(&mut self.r55.past_recommended);
         if problems(&self.doc.properties).is_empty() {
-            let names = suggestions(&self.doc.properties);
-            if past || names.is_empty() {
-                return false;
-            }
-            self.r55.recommended = Some(Recommended { names, save_as, then });
-            self.pending = None;
-            self.status = "Some recommended document properties are empty".into();
-            return true;
+            return false;
         }
         self.open_doc_properties(Some((save_as, then)));
         self.pending = None;
         self.status = "Fill in the required document properties to save".into();
         true
-    }
-    /// Answers the Recommended-properties question.
-    pub fn answer_recommended(&mut self, answer: RecommendedAnswer) {
-        let Some(q) = self.r55.recommended.take() else { return };
-        match answer {
-            RecommendedAnswer::SaveAnyway => {
-                self.r55.past_recommended = true;
-                self.save_native(q.save_as, q.then);
-                self.r55.past_recommended = false;
-            }
-            RecommendedAnswer::FillIn => self.open_doc_properties(Some((q.save_as, q.then))),
-            RecommendedAnswer::Cancel => self.status = "Save cancelled".into(),
-        }
-    }
-    /// The Recommended-properties question, while Save asks it.
-    pub fn recommended_properties_ui(&mut self, ctx: &Context) {
-        let Some(q) = self.r55.recommended.clone() else { return };
-        let mut answer = None;
-        Modal::new(Id::new("recommended-properties")).show(ctx, |ui| {
-            ui.heading("Recommended properties are empty");
-            ui.label(format!(
-                "This document recommends filling in {}. You can save it as it is, or fill {} in first.",
-                q.names.join(", "),
-                if q.names.len() == 1 { "it" } else { "them" }
-            ));
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Save Anyway").clicked() {
-                    answer = Some(RecommendedAnswer::SaveAnyway)
-                }
-                if ui.button("Fill In…").clicked() {
-                    answer = Some(RecommendedAnswer::FillIn)
-                }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    answer = Some(RecommendedAnswer::Cancel)
-                }
-            });
-        });
-        if let Some(a) = answer {
-            self.answer_recommended(a)
-        }
     }
     /// OK (or Save) in the dialog.
     pub fn finish_doc_properties(&mut self, draft: Draft) -> bool {
@@ -481,15 +413,11 @@ impl Editor {
         }
         self.set_doc_properties(draft.rows);
         if let Some((save_as, then)) = draft.save {
-            // The dialog has just shown any empty Recommended property.
-            self.r55.past_recommended = true;
             self.save_native(save_as, then);
-            self.r55.past_recommended = false;
         }
         true
     }
     pub fn doc_properties_ui(&mut self, ctx: &Context) {
-        self.recommended_properties_ui(ctx);
         let Some(mut draft) = self.r55.props.take() else {
             return;
         };
