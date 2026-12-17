@@ -10,7 +10,8 @@
 # spectra plates gels lanes grids tables symbols attachments ring_fills
 # highlights maps isotopes charges radicals queries stereo_groups stereo_flags
 # shown_stereo rotated_captions data annotations schemes pages_across
-# pages_down, and formula (Hill order, isotopes folded into their element).
+# pages_down properties (document properties), and formula (Hill order,
+# isotopes folded into their element).
 # If a drawing had to differ from the protocol, fix its row here.
 
 01_tlc_plate            plates=1 lanes=3 formula=C7H6O2
@@ -45,7 +46,7 @@
 30_property_positions   formula=C2H6O
 31_nickname_stereo      formula=C14H25N2O8
 32_reaction_schemes     arrows=3 schemes=2
-33_document_properties  # generic checks only (properties: tests_r10_4)
+33_document_properties  properties=4  # each property: tests_r11_3
 34_annotated_objects    figures=1 formula=C4H8
 35_elliptical_arc       arrows=2
 36_page_definitions     # generic checks only

@@ -428,10 +428,15 @@ fn label_runs_keep_their_own_colours() {
     let c = crate::labeltext::current(&d, 0).expect("written");
     let colors: Vec<Option<[u8; 3]>> = c.faces().iter().map(|f| f.color).collect();
     assert_eq!(colors[0], Some([255, 0, 0]));
-    assert_eq!(colors[3], Some([0, 0, 0]));
+    // (Black is the foreground ink, as for atoms and shapes, and is
+    // written back as colour 0, R11-4.)
+    assert_eq!(colors[3], Some(crate::fidelity::INK_RGB));
     let back = via_cdxml(&d);
     let c = crate::labeltext::current(&back, 0).expect("written");
-    assert_eq!(c.faces()[3].color, Some([0, 0, 0]));
+    assert_eq!(c.faces()[3].color, Some(crate::fidelity::INK_RGB));
+    let x = d.cdxml();
+    let run = x.split("<s ").find(|s| s.contains(">MgBr</s>")).unwrap_or("");
+    assert!(run.contains(r#"color="0""#), "{x}");
 }
 
 /// A residue nickname whose name starts with a Symbol letter ("bAla"

@@ -2977,3 +2977,697 @@ fn r10_mutated_files_never_panic_and_resave_soundly() {
     }
     assert!(opened > rounds / 2, "{opened} of {rounds} opened");
 }
+
+/// R11-L: mutation fuzz of ChemDraw's linked-caption properties (basis,
+/// Name, type, IsActive, display id, the bonds and ids they name) and of
+/// the kept basis in a `.bond` file. Nothing panics; whatever opens is
+/// written (as read, after a move, a deletion, a paste and undo) as a sound
+/// file; every kept basis member points into the drawing; and a residue
+/// basis that is written never names more objects than it kept.
+#[test]
+fn r11_linked_properties_never_panic_and_keep_their_basis() {
+    use crate::link_basis::Member;
+    const NAMES: &[&str] = &[
+        "BasisObjects", "Name", "ChemicalPropertyIsActive", "ChemicalPropertyType", "ChemicalPropertyDisplayID", "PositioningType",
+        "PositioningOffset", "B", "E", "id", "Connectivity", "NodeType", "p",
+    ];
+    const HOSTILE: &[&str] = &[
+        "", "0", "1", "-1", "yes", "no", "nan", "inf", "Residue", "x\u{1}y", "&lt;&gt;", "11 11 11", "10", "41", "99999", "18446744073709551615",
+        "11 12 13 31 32 41 10 60", "Cyclic", "Fragment", "absolute", "offset", "1e39 1e39", " 1", "53", "50", "31 32 33 34 35 36 37 38 39 40 41",
+    ];
+    let xml = crate::tests_r11_l::PEPTIDE;
+    let mut spots = vec![];
+    let mut k = 0;
+    while let Some(off) = xml[k..].find("=\"") {
+        let start = k + off + 2;
+        let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+        let name = &xml[name_start..k + off];
+        let Some(len) = xml[start..].find('"') else { break };
+        if NAMES.contains(&name) {
+            spots.push((name.to_string(), start, start + len));
+        }
+        k = start + len;
+    }
+    let mut r = Rng(0x0011_1EAF_BA51_5000);
+    let rounds = std::env::var("FUZZ_R11L").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let ctx = Context::default();
+    let mut opened = 0;
+    let in_range = |d: &Doc, what: &str| {
+        for n in &d.notes {
+            let Some(l) = &n.2.link else { continue };
+            assert!(l.anchor < d.atoms.len(), "{what}: anchor");
+            for m in l.chem.iter().flat_map(|c| &c.basis) {
+                match *m {
+                    Member::Atom(i) => assert!(i < d.atoms.len(), "{what}: atom {i}"),
+                    Member::Bond(a, b) => assert!(d.find(a, b).is_some(), "{what}: bond {a}-{b}"),
+                    Member::Fragment => {}
+                }
+            }
+        }
+        // A kept basis is written with at most its own members.
+        let x = d.cdxml();
+        let doc = crate::tests_r9_r::parse(&x);
+        for p in doc.descendants().filter(|p| p.has_tag_name("chemicalproperty") && p.attribute("BondpaperBasis").is_some()) {
+            let n = p.attribute("BasisObjects").unwrap_or("").split_whitespace().count();
+            let most = d.notes.iter().filter_map(|n| n.2.link.as_ref()?.chem.as_ref()).map(|c| c.basis.len()).max().unwrap_or(0);
+            assert!(n <= most.max(d.atoms.len() + d.bonds.len() + 1), "{what}: basis of {n}");
+        }
+    };
+    for round in 0..rounds {
+        let mut s = String::with_capacity(xml.len());
+        let mut at = 0;
+        let mut picks: Vec<usize> = (0..1 + r.below(3)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let mut log = vec![];
+        for i in picks {
+            let (name, a, b) = &spots[i];
+            s.push_str(&xml[at..*a]);
+            let v = if r.below(4) == 0 {
+                let o = &spots[r.below(spots.len())];
+                xml[o.1..o.2].to_string()
+            } else {
+                HOSTILE[r.below(HOSTILE.len())].to_string()
+            };
+            log.push(format!("{name}={v:.40}"));
+            s.push_str(&v);
+            at = *b;
+        }
+        s.push_str(&xml[at..]);
+        let what = format!("round {round}: {}\n", log.join(", "));
+        let Ok(mut d) = Doc::parse(&s, "cdxml") else { continue };
+        opened += 1;
+        // Hostile kept bases in a .bond file.
+        if r.below(3) == 0 {
+            for n in &mut d.notes {
+                if let Some(c) = n.2.link.as_mut().and_then(|l| l.chem.as_mut()) {
+                    c.basis.push([Member::Atom(r.below(1000)), Member::Bond(r.below(40), r.below(40)), Member::Fragment][r.below(3)]);
+                    c.name = Some(["", "\u{0}", "a\"b<c>&", "Residue"][r.below(4)].into());
+                }
+            }
+            let json = serde_json::to_string(&d).unwrap();
+            d = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what}: .bond: {e}"));
+        }
+        let check = |d: &Doc, step: &str| {
+            in_range(d, &format!("{what} {step}"));
+            let x = d.cdxml();
+            crate::tests_r10_review::sound(&x, &format!("{what} {step}"));
+            if let Ok(cdx) = d.to_cdx() {
+                let back = Doc::from_cdx(&cdx).unwrap_or_else(|e| panic!("{what} {step}: CDX: {e}"));
+                crate::tests_r10_review::sound(&back.cdxml(), &format!("{what} {step} via CDX"));
+            }
+            let json = serde_json::to_string(d).unwrap();
+            let again = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what} {step}: .bond: {e}"));
+            assert_eq!(again.cdxml(), x, "{what} {step}: .bond round trip");
+        };
+        check(&d, "as read");
+        let mut e = editor(d.clone());
+        match r.below(4) {
+            0 => {
+                let mut m = e.doc.clone();
+                let dv = vec2(r.f(-50., 50.), r.f(-50., 50.));
+                for a in &mut m.atoms {
+                    a.p += dv
+                }
+                e.change(m)
+            }
+            1 | 2 if !e.doc.atoms.is_empty() => {
+                for _ in 0..1 + r.below(4) {
+                    if e.doc.atoms.is_empty() {
+                        break;
+                    }
+                    e.selection = crate::selection::Selection::default();
+                    e.selection.atoms.push(r.below(e.doc.atoms.len()));
+                    e.exec(Cmd::Clear, &ctx);
+                }
+            }
+            _ => {
+                e.selection = crate::selection::Selection::all(&e.doc);
+                e.copy();
+                e.paste();
+            }
+        }
+        check(&e.doc, "edited");
+        e.exec(Cmd::Undo, &ctx);
+        check(&e.doc, "undone");
+    }
+    assert!(opened > rounds / 2, "{opened} of {rounds} opened");
+}
+
+/// Mutation fuzz of the R11-2 run reader and writer: the runs, fonts and
+/// colours of a document with Symbol-font Greek, set to hostile and
+/// in-domain values, then edited (text retyped, faces changed, moved,
+/// pasted, deleted, undone). Nothing panics; every file written is sound,
+/// names only fonts of its table, survives CDX and a .bond file.
+#[test]
+fn r11_mutated_runs_never_panic_and_resave_soundly() {
+    use crate::tests_r10_review as f;
+    const NAMES: &[&str] = &["font", "size", "face", "color", "charset", "name", "id", "r", "g", "b", "p", "BoundingBox", "NodeType", "LabelFont", "CaptionFont"];
+    const HOSTILE: &[&str] = &[
+        "nan", "inf", "-1", "1e39", "", "0", "1", "2", "3", "4", "7", "9", "96", "255", "256", "65535", "99999", "x", "Symbol", "symbol", "Unknown",
+        "Arial Bold Italic", "&lt;s&gt;", "&#1;", "  ", "0.001", "1e-30", "18446744073709551615",
+    ];
+    let xml = crate::tests_r11_a2::SYMBOL_DOC;
+    let mut spots = vec![];
+    let mut k = 0;
+    while let Some(off) = xml[k..].find("=\"") {
+        let start = k + off + 2;
+        let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+        let name = &xml[name_start..k + off];
+        let Some(len) = xml[start..].find('"') else { break };
+        if NAMES.contains(&name) {
+            spots.push((name.to_string(), start, start + len));
+        }
+        k = start + len;
+    }
+    let mut r = Rng(0x0011_2222_5EED_77AA);
+    let rounds = std::env::var("FUZZ_R11").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let ctx = Context::default();
+    let mut opened = 0;
+    for round in 0..rounds {
+        let mut s = String::with_capacity(xml.len());
+        let mut at = 0;
+        let mut picks: Vec<usize> = (0..1 + r.below(4)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let mut log = vec![];
+        for i in picks {
+            let (name, a, b) = &spots[i];
+            s.push_str(&xml[at..*a]);
+            let v = if r.below(4) == 0 {
+                let o = &spots[r.below(spots.len())];
+                xml[o.1..o.2].to_string()
+            } else {
+                HOSTILE[r.below(HOSTILE.len())].to_string()
+            };
+            log.push(format!("{name}={v:.40}"));
+            s.push_str(&v);
+            at = *b;
+        }
+        s.push_str(&xml[at..]);
+        let what = format!("round {round}: {}\n", log.join(", "));
+        let Ok(d) = Doc::parse(&s, "cdxml") else { continue };
+        opened += 1;
+        let check = |d: &Doc, step: &str| {
+            let x = d.cdxml();
+            for m in ["BondpaperKeep", "BondpaperLayer", "BondpaperZ", "BondpaperGeo", "BondpaperSig", "BondpaperStack", "BondpaperWrap"] {
+                assert!(!x.contains(m), "{what} {step}: {m}\n{x}");
+            }
+            f::sound(&x, &format!("{what} {step}"));
+            // Every run names a font of the table.
+            let doc = roxmltree::Document::parse(&x).unwrap();
+            let ids: Vec<&str> = doc.descendants().filter(|n| n.has_tag_name("font")).filter_map(|n| n.attribute("id")).collect();
+            for run in doc.descendants().filter(|n| n.has_tag_name("s")) {
+                let id = run.attribute("font").unwrap_or("3");
+                assert!(ids.contains(&id), "{what} {step}: font {id}\n{x}");
+            }
+            if let Ok(cdx) = d.to_cdx() {
+                let back = Doc::from_cdx(&cdx).unwrap_or_else(|e| panic!("{what} {step}: CDX: {e}"));
+                f::sound(&back.cdxml(), &format!("{what} {step} via CDX"));
+            }
+            let json = serde_json::to_string(d).unwrap();
+            let again = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what} {step}: .bond: {e}"));
+            assert_eq!(again.cdxml(), x, "{what} {step}: .bond round trip");
+        };
+        check(&d, "as read");
+        let mut e = editor(d.clone());
+        e.selection = crate::selection::Selection::all(&e.doc);
+        match r.below(6) {
+            0 if !e.doc.notes.is_empty() => {
+                let mut m = e.doc.clone();
+                let i = r.below(m.notes.len());
+                let mut t = m.notes[i].1.clone();
+                t.insert_str(r.below(2) * t.len(), ["α", "x", "−", "Δ2", ""][r.below(5)]);
+                m.notes[i].replace_text(t);
+                e.change(m)
+            }
+            1 if !e.doc.notes.is_empty() => {
+                let mut m = e.doc.clone();
+                let i = r.below(m.notes.len());
+                let mut faces = m.notes[i].faces();
+                for x in &mut faces {
+                    x.flags ^= 2
+                }
+                m.notes[i].set_faces(&faces);
+                e.change(m)
+            }
+            2 => {
+                let mut m = e.doc.clone();
+                let dv = vec2(r.f(-50., 50.), r.f(-50., 50.));
+                for a in &mut m.atoms {
+                    a.p += dv
+                }
+                for n in &mut m.notes {
+                    n.0 += dv
+                }
+                e.change(m)
+            }
+            3 if !e.doc.atoms.is_empty() => {
+                e.selection = crate::selection::Selection::default();
+                e.selection.atoms.push(r.below(e.doc.atoms.len()));
+                e.exec(Cmd::Clear, &ctx);
+            }
+            4 => {
+                e.exec(Cmd::FlipH, &ctx);
+            }
+            _ => {
+                e.copy();
+                e.paste();
+            }
+        }
+        check(&e.doc, "edited");
+        e.exec(Cmd::Undo, &ctx);
+        check(&e.doc, "undone");
+    }
+    assert!(opened > rounds / 2, "{opened} of {rounds} opened");
+}
+
+/// Kept runs in a .bond file set to hostile values are written soundly
+/// (or not at all): nothing panics, every run names a font of the table.
+#[test]
+fn hostile_kept_runs_in_a_bond_file_are_harmless() {
+    const HOSTILE: &[&str] = &["", "nan", "-1", "1e39", "x", "300", "\u{1}", "a\u{0}b", "<", "&amp;", "\"", "Symbol", "Arial Bold", "</s>"];
+    let d = Doc::parse(crate::tests_r11_a2::SYMBOL_DOC, "cdxml").unwrap();
+    let json: serde_json::Value = serde_json::to_value(&d).unwrap();
+    let mut all = vec![];
+    for (i, n) in json["notes"].as_array().unwrap().iter().enumerate() {
+        for (j, run) in n[2]["kept_runs"]["runs"].as_array().unwrap().iter().enumerate() {
+            for key in run.as_object().unwrap().keys() {
+                all.push((i, j, key.clone()));
+            }
+        }
+    }
+    assert!(all.len() > 20, "{}", all.len());
+    let seeds = std::env::var("FUZZ_R11").ok().and_then(|v| v.parse().ok()).unwrap_or(200u64);
+    for seed in 1..=seeds {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut v = json.clone();
+        let mut changed = vec![];
+        for _ in 0..1 + r.below(4) {
+            let (i, j, key) = &all[r.below(all.len())];
+            let at = &mut v["notes"][*i][2]["kept_runs"]["runs"][*j][key.as_str()];
+            *at = match (at.is_number() || at.is_array(), r.below(3)) {
+                (true, 0) => serde_json::json!(f64::MAX),
+                (true, 1) => serde_json::json!(-1),
+                (true, _) => serde_json::json!(0),
+                _ => serde_json::Value::String(HOSTILE[r.below(HOSTILE.len())].into()),
+            };
+            changed.push(format!("{i}/{j}/{key} = {at}"));
+        }
+        if r.below(3) == 0 {
+            v["notes"][0][2]["kept_runs"]["sig"] = serde_json::json!(r.next());
+        }
+        let what = format!("seed {seed}: {changed:?}");
+        let Ok(d) = Doc::parse(&v.to_string(), "bond") else { continue };
+        let xml = d.cdxml();
+        let back = Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}\n{xml}"));
+        back.validate().unwrap_or_else(|e| panic!("{what}: {e}"));
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let ids: Vec<&str> = doc.descendants().filter(|n| n.has_tag_name("font")).filter_map(|n| n.attribute("id")).collect();
+        for run in doc.descendants().filter(|n| n.has_tag_name("s")) {
+            assert!(ids.contains(&run.attribute("font").unwrap_or("3")), "{what}\n{xml}");
+        }
+        let _ = d.to_cdx();
+    }
+}
+
+/// R11-3: ChemDraw's `<DocumentProperties>` (CDXML) and objects
+/// 0x8030/0x8031 (CDX) with hostile names, rules, types and values, and
+/// the CDX of fixture 33 with bytes changed. Nothing panics; whatever
+/// opens keeps a clean property list that survives CDXML and CDX.
+#[test]
+fn r11_document_properties_never_panic_and_round_trip() {
+    use crate::docprops::{problems, DocProperty};
+    const PARTS: &[&str] = &[
+        "", "x", "Project", "  pad  ", "&amp;", "&lt;b&gt;", "&#9;", "é化", "String", "Integer", "Float", "Text", "Whole Number",
+        "Decimal", "Required", "Recommended", "Optional", "required", "-1", "1e309", "NaN", "9223372036854775808", "0.5", "42",
+    ];
+    let mut r = Rng(0x0011_3D0C_9A0B_7777);
+    let rounds = std::env::var("FUZZ_R11_3").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let clean = |list: &[DocProperty], what: &str| {
+        assert!(list.len() <= crate::docprops::MAX, "{what}");
+        let mut names: Vec<String> = list.iter().map(|p| p.name.to_lowercase()).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "{what}: duplicate names");
+        assert!(list.iter().all(|p| !p.name.is_empty() && p.rule.is_some()), "{what}");
+        assert!(list.iter().all(|p| !p.value.chars().any(char::is_control)), "{what}");
+    };
+    let round_trip = |d: &Doc, what: &str| {
+        clean(&d.properties, what);
+        let x = Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{what}: CDXML: {e}"));
+        assert_eq!(x.properties, d.properties, "{what}: CDXML");
+        let c = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|e| panic!("{what}: CDX: {e}"));
+        assert_eq!(c.properties, d.properties, "{what}: CDX");
+        let _ = problems(&d.properties);
+    };
+    for round in 0..rounds {
+        let mut s = String::from(r#"<CDXML BondLength="14.4"><page id="1"><fragment id="2"><n id="3" p="100 100"/></fragment></page><DocumentProperties>"#);
+        for i in 0..r.below(6) {
+            let mut pick = || PARTS[r.below(PARTS.len())].to_string() + PARTS[r.below(PARTS.len())];
+            let (name, rule, ty, value) = (pick(), pick(), pick(), pick());
+            s += &format!(r#"<Property id="{}" Name="{name}" Rule="{rule}" Type="{ty}">{value}</Property>"#, 10 + i);
+        }
+        s += "</DocumentProperties></CDXML>";
+        let what = format!("round {round}: {s}");
+        let Ok(d) = Doc::parse(&s, "cdxml") else { continue };
+        round_trip(&d, &what);
+    }
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chemdraw_authored/33_document_properties.cdx");
+    let mut d = Doc::from_smiles("CCO").unwrap();
+    d.properties = vec![
+        DocProperty::new("A", crate::docprops::PropType::Decimal, "1.5", crate::docprops::PropRule::Recommended),
+        DocProperty::new("B", crate::docprops::PropType::String, "x", crate::docprops::PropRule::Required),
+    ];
+    let mut sources = vec![d.to_cdx().unwrap()];
+    sources.extend(std::fs::read(fixture));
+    for round in 0..rounds {
+        let mut bytes = sources[round % sources.len()].clone();
+        // Bytes changed near the end, where the properties are.
+        for _ in 0..1 + r.below(3) {
+            let i = bytes.len() - 1 - r.below(bytes.len().min(160));
+            bytes[i] = r.next() as u8;
+        }
+        if r.below(4) == 0 {
+            bytes.truncate(bytes.len() - r.below(40));
+        }
+        let Ok(d) = Doc::from_cdx(&bytes) else { continue };
+        round_trip(&d, &format!("CDX round {round}"));
+    }
+}
+
+/// R11-0: hostile font ids, font names, kept `@font:` values and bracket
+/// attributes in ChemDraw documents never panic, never leave a kept font
+/// name or a font id the table lacks in the output, and resave the same
+/// through a .bond file (`FUZZ_R11_0` rounds, default 600).
+#[test]
+fn r11_kept_fonts_never_panic() {
+    use crate::tests_r10_review as f;
+    const NAMES: &[&str] = &["font", "LabelFont", "CaptionFont", "name", "id", "BracketUsage", "RepeatCount", "BracketedObjectIDs", "GraphicID", "NodeType"];
+    const HOSTILE: &[&str] = &[
+        "", "0", "1", "3", "4", "5", "99999", "-1", "nan", "1e39", "x", "@font:", "@font:Times New Roman", "@font:a&amp;b", "@font:&quot;", "@font:@font:x",
+        "&lt;s&gt;", "&#1;", "Symbol", "Unknown", "MultipleGroup", "SRU", "Unspecified", "65536", "18446744073709551615", "11 12", "11 11 99",
+    ];
+    let docs = [crate::tests_r11_0::FONTS, crate::tests_r11_0::BRACKET];
+    let mut r = Rng(0x0011_0F0F_5EED_0B0B);
+    let rounds = std::env::var("FUZZ_R11_0").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let mut opened = 0;
+    for round in 0..rounds {
+        let xml = docs[round % docs.len()];
+        let mut spots = vec![];
+        let mut k = 0;
+        while let Some(off) = xml[k..].find("=\"") {
+            let start = k + off + 2;
+            let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+            let Some(len) = xml[start..].find('"') else { break };
+            if NAMES.contains(&&xml[name_start..k + off]) {
+                spots.push((xml[name_start..k + off].to_string(), start, start + len));
+            }
+            k = start + len;
+        }
+        let mut picks: Vec<usize> = (0..1 + r.below(4)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let (mut s, mut at, mut log) = (String::new(), 0, vec![]);
+        for i in picks {
+            let (name, a, b) = &spots[i];
+            s.push_str(&xml[at..*a]);
+            let v = HOSTILE[r.below(HOSTILE.len())];
+            log.push(format!("{name}={v}"));
+            s.push_str(v);
+            at = *b;
+        }
+        s.push_str(&xml[at..]);
+        let what = format!("round {round}: {}", log.join(", "));
+        let Ok(d) = Doc::parse(&s, "cdxml") else { continue };
+        opened += 1;
+        let x = d.cdxml();
+        f::sound(&x, &what);
+        let doc = roxmltree::Document::parse(&x).unwrap();
+        let ids: Vec<&str> = doc.descendants().filter(|n| n.has_tag_name("font")).filter_map(|n| n.attribute("id")).collect();
+        // (So no kept font name is left unresolved either.)
+        for n in doc.descendants().filter(|n| n.is_element() && !n.has_tag_name("font")) {
+            for k in ["font", "CaptionFont", "LabelFont"] {
+                if let Some(id) = n.attribute(k) {
+                    assert!(ids.contains(&id), "{what}: {k}={id} not in the font table\n{x}");
+                }
+            }
+        }
+        if let Ok(cdx) = d.to_cdx() {
+            let back = Doc::from_cdx(&cdx).unwrap_or_else(|e| panic!("{what}: CDX: {e}"));
+            f::sound(&back.cdxml(), &format!("{what} via CDX"));
+        }
+        let json = serde_json::to_string(&d).unwrap();
+        let again = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what}: .bond: {e}"));
+        assert_eq!(again.cdxml(), x, "{what}: .bond round trip");
+    }
+    assert!(opened * 2 > rounds, "only {opened} of {rounds} opened");
+}
+
+// ------------------------------------------------- round-11 adversarial review
+
+/// Residue captions of `xml` by their text: basis size and Name.
+fn r11_residues(xml: &str) -> std::collections::BTreeMap<String, (usize, String)> {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for p in doc.descendants().filter(|n| n.has_tag_name("chemicalproperty")) {
+        let id = p.attribute("ChemicalPropertyDisplayID").unwrap_or("");
+        let Some(t) = doc.descendants().find(|n| n.has_tag_name("t") && n.attribute("id") == Some(id)) else { continue };
+        let text: String = t.descendants().filter(|x| x.is_text()).filter_map(|x| x.text()).collect();
+        out.insert(text, (p.attribute("BasisObjects").unwrap_or("").split_whitespace().count(), p.attribute("Name").unwrap_or("").to_string()));
+    }
+    out
+}
+
+/// A peptide with residue captions, plus a separate two-atom molecule.
+fn r11_peptide_and_ethane() -> Doc {
+    let mut d = Doc::parse(crate::tests_r11_l::PEPTIDE, "cdxml").unwrap();
+    let a = d.add(vec2(300., 300.), "C");
+    let b = d.add(vec2(314.4, 300.), "C");
+    d.link(a, b, 1);
+    d
+}
+
+/// Dragging the whole peptide (atoms and captions) so that one of its
+/// atoms drops onto another molecule merges the two molecules in one edit:
+/// every atom of the peptide moves and one is removed. The residue
+/// captions stay, each on its own residue.
+#[test]
+fn r11_review_dragging_a_peptide_onto_a_molecule_keeps_its_residues() {
+    let d = r11_peptide_and_ethane();
+    let before = r11_residues(&d.cdxml());
+    assert_eq!(before["Ala"].0, 7);
+    let mut e = Editor { doc: d.clone(), ..Default::default() };
+    let n = crate::tests_r11_l::PEPTIDE.matches("<n ").count();
+    let mut ids = crate::selection::Selection { atoms: (0..n).collect(), notes: (0..d.notes.len()).collect(), ..Default::default() };
+    let mut m = d.clone();
+    // Atom 0 (Gly) lands on the first ethane carbon.
+    let delta = m.atoms[n].p - m.atoms[0].p;
+    ids.map(&mut m, |a| a + delta);
+    crate::transform::merge_dropped(&mut m, &mut ids, 1.);
+    assert_eq!(m.atoms.len(), d.atoms.len() - 1, "the dropped atom merged");
+    e.change(m);
+    let after = r11_residues(&e.doc.cdxml());
+    for c in ["Ala", "Val"] {
+        assert_eq!(after.get(c), before.get(c), "{c}: {after:?}");
+    }
+    assert!(after.contains_key("Gly"), "{after:?}");
+    assert!(after.contains_key("cyclo-peptide"), "{after:?}");
+}
+
+/// Cut, paste and undo keep residue bases.
+#[test]
+fn r11_review_cut_paste_and_undo_keep_residue_bases() {
+    let d = r11_peptide_and_ethane();
+    let before = r11_residues(&d.cdxml());
+    let mut e = Editor { doc: d.clone(), ..Default::default() };
+    let n = crate::tests_r11_l::PEPTIDE.matches("<n ").count();
+    e.selection = crate::selection::Selection { atoms: (0..n).collect(), notes: (0..d.notes.len()).collect(), ..Default::default() };
+    e.copy();
+    e.delete();
+    assert!(r11_residues(&e.doc.cdxml()).is_empty());
+    e.paste();
+    let pasted = r11_residues(&e.doc.cdxml());
+    assert_eq!(pasted, before, "pasted");
+    e.history(true);
+    e.history(true);
+    assert_eq!(r11_residues(&e.doc.cdxml()), before, "undone");
+    // Delete one Ala atom, then undo.
+    let mut cut = e.doc.clone();
+    cut.remove(vec![6]);
+    e.change(cut);
+    assert_eq!(r11_residues(&e.doc.cdxml())["Ala"].0, 5);
+    e.history(true);
+    assert_eq!(r11_residues(&e.doc.cdxml()), before, "undone delete");
+}
+
+/// Joining (Ctrl+J) the ethane onto a peptide atom and Clean Up Structure
+/// keep every residue basis.
+#[test]
+fn r11_review_join_and_clean_up_keep_residue_bases() {
+    let d = r11_peptide_and_ethane();
+    let before = r11_residues(&d.cdxml());
+    let n = crate::tests_r11_l::PEPTIDE.matches("<n ").count();
+    let mut e = Editor { doc: d.clone(), ..Default::default() };
+    // Val's last carbon and the ethane.
+    e.selection = crate::selection::Selection { atoms: vec![n - 1, n], ..Default::default() };
+    crate::transform::join(&mut e);
+    assert_eq!(e.doc.atoms.len(), d.atoms.len() - 1);
+    assert_eq!(r11_residues(&e.doc.cdxml()), before, "joined");
+    e.selection = Default::default();
+    e.exec(Cmd::CleanUpStructure, &Context::default());
+    let after = r11_residues(&e.doc.cdxml());
+    assert_eq!(after, before, "cleaned");
+}
+
+/// Document Properties in odd places and with hostile values: read once,
+/// written once (one collection, last in the document), values as read.
+#[test]
+fn r11_review_document_properties_are_written_once() {
+    let f = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chemdraw_authored/33_document_properties.cdxml");
+    let orig = std::fs::read_to_string(f).unwrap();
+    let (xml, back) = crate::tests_r9_r::resaves(&orig).unwrap();
+    for x in [&xml, &back] {
+        assert_eq!(x.matches("<DocumentProperties").count(), 1, "{x}");
+        assert_eq!(x.matches("<Property ").count(), 4, "{x}");
+    }
+    // A collection inside the page (hand-edited) and the old form beside it.
+    let odd = r#"<CDXML BondLength="14.4"><page id="1"><fragment id="2"><n id="3" p="100 100"/></fragment><DocumentProperties><Property id="9" Name="Inner" Rule="Required" Type="Integer">7</Property></DocumentProperties><property id="11" Name="Old" Type="Text" Value="v" Rule="Optional" Required="no"/></page><DocumentProperties><Property id="10" Name="Big" Rule="Recommended" Type="Integer">99999999999999999999999</Property><Property id="12" Name="Nan" Rule="Optional" Type="Float">NaN</Property><Property id="13" Name="Odd" Rule="Mandatory" Type="Boolean">yes</Property><Property id="14" Name="Esc" Rule="Optional" Type="String">a &amp; &lt;b&gt; "q" é°</Property></DocumentProperties></CDXML>"#;
+    let d = Doc::parse(odd, "cdxml").unwrap();
+    let names: Vec<&str> = d.properties.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Inner", "Old", "Big", "Nan", "Odd", "Esc"]);
+    let (xml, back) = crate::tests_r9_r::resaves(odd).unwrap();
+    for x in [&xml, &back] {
+        assert_eq!(x.matches("<DocumentProperties").count(), 1, "{x}");
+        let again = Doc::parse(x, "cdxml").unwrap();
+        assert_eq!(again.properties, d.properties, "{x}");
+        assert!(x.trim_end().ends_with("</DocumentProperties></CDXML>"), "{x}");
+    }
+    // Values as read, whatever their type says.
+    assert_eq!(d.properties[2].value, "99999999999999999999999");
+    assert_eq!(d.properties[5].value, "a & <b> \"q\" é°");
+}
+
+/// Text that looks like Bondpaper's internal colour and font placeholders
+/// (`@rgb:`, `font="@font:…"`) is written as typed: only colour and font
+/// attributes are resolved.
+#[test]
+fn r11_review_placeholder_lookalike_text_is_written_as_typed() {
+    let mut d = Doc::from_smiles("CCO").unwrap();
+    d.notes.push(crate::captions::Caption::plain(vec2(10., 10.), "@rgb:ff0000 is red".into()));
+    d.properties = vec![crate::docprops::DocProperty::new("Colour", crate::docprops::PropType::String, "@rgb:00ff00", crate::docprops::PropRule::Optional)];
+    let x = d.cdxml();
+    assert!(x.contains("@rgb:ff0000 is red"), "{x}");
+    assert!(x.contains(">@rgb:00ff00</Property>"), "{x}");
+    let back = Doc::parse(&x, "cdxml").unwrap();
+    assert_eq!(back.notes.last().unwrap().1, "@rgb:ff0000 is red");
+    assert_eq!(back.properties[0].value, "@rgb:00ff00");
+    // Raw ChemDraw text kept as written (an expanded label's inner runs)
+    // that reads like a font attribute keeps its text.
+    let xml = r#"<CDXML BondLength="14.4"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/><font id="4" charset="iso-8859-1" name="Times New Roman"/></fonttable><page id="1"><fragment id="2"><n id="3" p="100 100" NodeType="Fragment"><fragment id="4"><n id="5" p="100 100" Element="8"/><n id="6" p="90 100" NodeType="ExternalConnectionPoint"/><b id="7" B="5" E="6"/></fragment><t p="97 103"><s font="4" size="10" face="96">OH</s></t></n><n id="8" p="85 100"/><b id="9" B="8" E="3"/></fragment><t id="20" p="10 40"><s font="4" size="10" color="0">a font="4" b color="5"</s></t></page></CDXML>"#;
+    let (out, back) = crate::tests_r9_r::resaves(xml).unwrap();
+    for x in [&out, &back] {
+        assert!(x.contains(r#"a font="4" b color="5""#) || x.contains("a font=&quot;4&quot; b color=&quot;5&quot;"), "{x}");
+    }
+}
+
+/// Review R11 fuzz: random edits of a peptide with residue captions (drags
+/// that drop it onto another molecule, joins, deletions, cut and paste,
+/// Clean Up, undo). Every residue caption that is left stays anchored in
+/// its own basis, never lists more objects than it was read with, and the
+/// document resaves soundly. Captions and document properties typed with
+/// text that reads like Bondpaper's internal placeholders come back as
+/// typed (`FUZZ_R11_REVIEW` rounds, default 150).
+#[test]
+fn r11_review_random_residue_edits_and_placeholder_text() {
+    let rounds = std::env::var("FUZZ_R11_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let mut r = Rng(0x5EED_0011_0BAD_CAFE);
+    let ctx = Context::default();
+    let start = r11_peptide_and_ethane();
+    let most: std::collections::BTreeMap<String, usize> = r11_residues(&start.cdxml()).into_iter().map(|(k, v)| (k, v.0)).collect();
+    for round in 0..rounds {
+        let mut e = Editor { doc: start.clone(), ..Default::default() };
+        for step in 0..1 + r.below(6) {
+            let n = e.doc.atoms.len();
+            if n == 0 {
+                break;
+            }
+            match r.below(7) {
+                0 => {
+                    // Drag a random set of atoms (and every caption) onto an atom.
+                    let k = 1 + r.below(n);
+                    let mut ids = crate::selection::Selection { atoms: (0..k).map(|_| r.below(n)).collect(), notes: (0..e.doc.notes.len()).collect(), ..Default::default() };
+                    ids.atoms.sort_unstable();
+                    ids.atoms.dedup();
+                    let target = r.below(n);
+                    let mut m = e.doc.clone();
+                    let delta = m.atoms[target].p - m.atoms[ids.atoms[0]].p + if r.below(2) == 0 { V::ZERO } else { vec2(r.f(-1., 1.), r.f(-1., 1.)) };
+                    ids.map(&mut m, |a| a + delta);
+                    crate::transform::merge_dropped(&mut m, &mut ids, 1.);
+                    e.change(m);
+                }
+                1 => {
+                    e.selection = crate::selection::Selection { atoms: vec![r.below(n), r.below(n)], ..Default::default() };
+                    crate::transform::join(&mut e);
+                }
+                2 => {
+                    let mut m = e.doc.clone();
+                    m.remove((0..1 + r.below(3)).map(|_| r.below(n)).collect());
+                    e.change(m);
+                }
+                3 => {
+                    e.selection = crate::selection::Selection { atoms: (0..n).filter(|_| r.below(2) == 0).collect(), notes: (0..e.doc.notes.len()).filter(|_| r.below(2) == 0).collect(), ..Default::default() };
+                    e.copy();
+                    if r.below(2) == 0 {
+                        e.delete();
+                    }
+                    e.paste();
+                }
+                4 => {
+                    e.selection = Default::default();
+                    e.exec(Cmd::CleanUpStructure, &ctx);
+                }
+                5 => e.history(true),
+                _ => {
+                    let mut m = e.doc.clone();
+                    let i = r.below(n);
+                    m.atoms[i].p += vec2(r.f(-20., 20.), r.f(-20., 20.));
+                    e.change(m);
+                }
+            }
+            let d = &e.doc;
+            let what = format!("round {round} step {step}");
+            for c in &d.notes {
+                let Some(l) = &c.2.link else { continue };
+                assert!(l.anchor < d.atoms.len(), "{what}");
+                if crate::link_basis::has_atoms(l) {
+                    assert!(crate::link_basis::atoms(d, l).contains(&l.anchor) || crate::link_basis::first_atom(l).is_some_and(|a| a < d.atoms.len()), "{what}");
+                }
+            }
+            let x = d.cdxml();
+            let back = Doc::parse(&x, "cdxml").unwrap_or_else(|err| panic!("{what}: {err}\n{x}"));
+            for (k, (n, name)) in r11_residues(&x) {
+                // A residue (or a pasted copy of it) never lists more than it was read with.
+                if let Some(&m) = most.get(&k).filter(|_| name == "Residue") {
+                    assert!(n <= m, "{what}: {k} {n} > {m}");
+                }
+            }
+            assert_eq!(back.notes.len(), d.notes.len(), "{what}");
+        }
+    }
+    // Placeholder look-alikes in typed text.
+    const BITS: &[&str] = &["@rgb:", "ff0000", "@font:", "Arial", " color=\"", " font=\"", "\"", "=", "<", ">", "&", " ", "x", "@geo:", "@label"];
+    for round in 0..rounds {
+        let text: String = (0..1 + r.below(8)).map(|_| BITS[r.below(BITS.len())]).collect();
+        let mut d = Doc::from_smiles("CC").unwrap();
+        d.notes.push(crate::captions::Caption::plain(vec2(10., 10.), text.clone()));
+        d.properties = vec![crate::docprops::DocProperty::new("P", crate::docprops::PropType::String, &text, crate::docprops::PropRule::Optional)];
+        let x = d.cdxml();
+        let back = Doc::parse(&x, "cdxml").unwrap_or_else(|err| panic!("round {round}: {err}\n{x}"));
+        assert_eq!(back.notes.last().unwrap().1, text, "round {round}: {x}");
+        assert_eq!(back.properties[0].value, text.trim_end_matches(char::is_control), "round {round}: {x}");
+        let c = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+        assert_eq!(c.notes.last().unwrap().1, text, "round {round}: CDX");
+    }
+}

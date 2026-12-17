@@ -9,14 +9,13 @@
 //! itself. Both are written to two decimals, as ChemDraw does.
 //!
 //! ChemDraw's basis can be a part of the molecule (one residue of a
-//! peptide); Bondpaper links a caption to the whole molecule. So the
-//! reference point read from the file is kept ([`Kept`]), relative to the
-//! caption's anchor atom: while the molecule's own box is unchanged (only
-//! moved), the caption is written with ChemDraw's reference, so an
-//! unchanged file keeps its values and a moved caption gets the offset
-//! ChemDraw would compute. Once the molecule is edited, the offset is
-//! computed from Bondpaper's basis (the whole molecule, which is what
-//! `BasisObjects` then lists).
+//! peptide); it is kept with the caption (R11-L, `crate::link_basis`) and
+//! the box is that of its atoms. Bondpaper's label boxes are estimates, so
+//! the reference point read from the file is kept ([`Kept`]) relative to
+//! the basis box: while that box is unchanged (only moved), the caption is
+//! written with ChemDraw's reference, so an unchanged file keeps its values
+//! and a moved caption gets the offset ChemDraw would compute. Once the
+//! basis is edited, the offset is computed from the box of the atoms left.
 use crate::model::Doc;
 use emath::{vec2, Vec2 as V};
 use serde::{Deserialize, Serialize};
@@ -74,13 +73,11 @@ pub fn basis_centre(d: &Doc, atoms: &[usize]) -> Option<V> {
 }
 
 /// The kept reference of an offset caption whose `p` is `p` (drawing
-/// units), read with `offset` (drawing units) and linked to the molecule
-/// of `anchor`.
-pub fn read(d: &Doc, anchor: usize, p: V, offset: V) -> Option<Kept> {
-    d.atoms.get(anchor)?;
-    let members = d.component(anchor);
-    let (lo, hi) = basis_box(d, &members)?;
-    let k = Kept { reference: p - offset - (lo + hi) * 0.5, basis: hi - lo, first: first_of(d, &members, (lo + hi) * 0.5) };
+/// units), read with `offset` (drawing units) and linked to the atoms
+/// `members` (its basis atoms, `crate::link_basis::atoms`).
+pub fn read(d: &Doc, members: &[usize], p: V, offset: V) -> Option<Kept> {
+    let (lo, hi) = basis_box(d, members)?;
+    let k = Kept { reference: p - offset - (lo + hi) * 0.5, basis: hi - lo, first: first_of(d, members, (lo + hi) * 0.5) };
     (k.reference.is_finite() && k.basis.is_finite() && k.reference.abs().max_elem() < 1e5).then_some(k)
 }
 

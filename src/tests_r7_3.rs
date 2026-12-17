@@ -399,6 +399,7 @@ pub(crate) fn object_counts(d: &Doc) -> BTreeMap<&'static str, usize> {
         ("schemes", d.schemes.len()),
         ("pages_across", d.print.across.max(1) as usize),
         ("pages_down", d.print.down.max(1) as usize),
+        ("properties", d.properties.len()),
     ])
 }
 
@@ -511,8 +512,26 @@ pub(crate) fn check_authored(p: &Path, expected: &[(String, String)]) -> Vec<Str
         if elements(&back) != f {
             bad.push(format!("{name} → {ext}: formula {} → {}", hill(&f), hill(&elements(&back))))
         }
+        // Document Properties, each with its name, type, rule and value
+        // (R11-0, fixture 33).
+        if back.properties != d.properties {
+            bad.push(format!("{name} → {ext}: document properties {:?} → {:?}", d.properties, back.properties))
+        }
     }
     bad
+}
+
+/// The CDX and the CDXML of the same drawing (`p` is the .cdx) read the
+/// same: counts, formula and Document Properties (R11-0).
+pub(crate) fn check_twin(p: &Path) -> Option<String> {
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cdx")) {
+        return None;
+    }
+    let (Ok(a), Ok(b)) = (open_authored(p), open_authored(&p.with_extension("cdxml"))) else { return None };
+    let same = object_counts(&a) == object_counts(&b) && elements(&a) == elements(&b) && a.properties == b.properties;
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    (!same).then(|| format!("{name}: the .cdx and .cdxml of {stem} read differently"))
 }
 
 /// Every file in `tests/fixtures/chemdraw_authored/` (saved from ChemDraw
@@ -539,15 +558,7 @@ fn chemdraw_authored_fixtures_open_and_round_trip() {
         let exp: Vec<(String, String)> =
             expected.iter().filter(|(n, _)| *n == *name || *n == *stem).flat_map(|(_, kv)| kv.clone()).collect();
         bad.extend(check_authored(p, &exp));
-        // The CDX and the CDXML of the same drawing read the same.
-        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cdx")) {
-            let twin = p.with_extension("cdxml");
-            if let (Ok(a), Ok(b)) = (open_authored(p), open_authored(&twin)) {
-                if object_counts(&a) != object_counts(&b) || elements(&a) != elements(&b) {
-                    bad.push(format!("{name}: the .cdx and .cdxml of {stem} read differently"))
-                }
-            }
-        }
+        bad.extend(check_twin(p));
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }

@@ -129,6 +129,7 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
 
 /// The drawing as CDXML.
 pub fn write(d: &Doc) -> String {
+    crate::kept_runs::reset();
     let st = d.style;
     let k = st.scale;
     let hash = if st.hash > 0. {
@@ -191,6 +192,7 @@ pub fn write(d: &Doc) -> String {
     let labels = crate::exchange_labels::Labels::new(d);
     let mut next = d.atoms.len() + 2;
     let mut items: Vec<(String, Vec<(Kind, usize)>)> = vec![];
+    let mut loose: Vec<(String, Option<usize>)> = vec![];
     let mut bond_ids: HashMap<(usize, usize), usize> = HashMap::new();
     let mut seen = vec![false; d.atoms.len()];
     // CDXML ids of each atom's fragment, of captions and of arrows, for
@@ -218,6 +220,8 @@ pub fn write(d: &Doc) -> String {
                 let xml = crate::cdxml_attrs::decorate_label_node(d, j, xml, &pos, &stereo, k);
                 let mut xml = crate::highlight_xml::insert(xml, &crate::highlight_xml::atom_attr(d, j, &mut colors));
                 crate::resave::insert_attrs(&mut xml, &crate::resave::node_extra(d, j));
+                // The label node's own colour (R11-4).
+                crate::resave::insert_attrs(&mut xml, &color_attribute(d.atoms[j].color, &mut colors));
                 x += &xml;
                 continue;
             }
@@ -270,6 +274,10 @@ pub fn write(d: &Doc) -> String {
         for sym in d.symbols.iter().filter(|s| group.contains(&s.atom)) {
             let (ty, private, represents) = symbol_names(sym.kind);
             let c = at(sym.pos(d));
+            // A symbol ChemDraw had in another group than its atom's is
+            // written there (verify-11).
+            let elsewhere = crate::resave::symbol_home(d, c.x, c.y, crate::groups::innermost(d, Kind::Atom, sym.atom));
+            let whole = std::mem::take(&mut x);
             let c = format!("{} {}", num(c.x), num(c.y));
             x += &format!(r#"<graphic id="{next}" BoundingBox="{c} {c}" GraphicType="Symbol" BondpaperLayer="symbol""#);
             if let Some(z) = sym.z {
@@ -290,7 +298,13 @@ pub fn write(d: &Doc) -> String {
                 x += &format!(r#"<represent object="{}" attribute="{r}"/>"#, sym.atom + 2)
             }
             x += "</graphic>";
-            next += 1
+            next += 1;
+            match elsewhere {
+                Some(h) => {
+                    loose.push((std::mem::replace(&mut x, whole), h));
+                }
+                None => x = whole + &x,
+            }
         }
         for r in d
             .ring_circles
@@ -428,7 +442,7 @@ pub fn write(d: &Doc) -> String {
         }
         n
     };
-    let home: Vec<Option<usize>> = items
+    let mut home: Vec<Option<usize>> = items
         .iter()
         .map(|(_, members)| {
             if members.is_empty() {
@@ -494,11 +508,23 @@ pub fn write(d: &Doc) -> String {
             }
         }
     }
+    // Curves that draw nothing, kept from ChemDraw (R11-4).
+    for (x, g) in crate::fidelity::kept_curves(d, &mut next) {
+        items.push((x, vec![]));
+        home.push(g);
+    }
+    // Symbols in another group than their atom's (verify-11).
+    for (x, g) in loose {
+        items.push((x, vec![]));
+        home.push(g);
+    }
     emit(d, None, &items, &home, &mut next, &mut s, 0);
     s += &crate::cdxml_compat::schemes_xml(d, &fragment_of, &note_ids, &arrow_ids, &plus_ids, &mut next);
     // Mapped reactions and linked captions (R7-1).
     s += &crate::cdxml_attrs::page_xml(d, &fragment_of, &note_ids, &bond_ids, &arrow_ids, &plus_ids, &mut next, &at);
-    if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
+    // (Also when anything names an entry: a gel's black is entry 3,
+    // verify-11.)
+    if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 || names_colour_entry(&s) {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
     // Document annotations go where the ChemDraw document had them: on
@@ -506,9 +532,17 @@ pub fn write(d: &Doc) -> String {
     let on_page = crate::resave::annotations_on_page(d);
     let notes = crate::annotate::cdxml_document(d, &mut next);
     let (inside, after) = if on_page { (notes, String::new()) } else { (String::new(), notes) };
-    let s = s + &crate::docprops::cdxml(d, &mut next) + &inside + "</page>" + &after + "</CDXML>";
-    // Drawing order and kept attributes (R9-R).
-    crate::resave::finish(s, d)
+    // Document properties last, in ChemDraw's form (R11-3).
+    let props = crate::docprops::cdxml(d, &mut next);
+    let s = s + &inside + "</page>" + &after + &props + "</CDXML>";
+    // Drawing order and kept attributes (R9-R); kept font names get this
+    // file's ids (R11-0).
+    let mut s = crate::kept_fonts::resolve(crate::resave::finish(s, d));
+    // Every font a written run or text object names (R11-2: kept runs,
+    // Symbol; R11-0: kept CaptionFont and inner labels).
+    crate::kept_runs::fonts_used(&mut s);
+    // Colours of kept elements get this file's indices (R11-4).
+    crate::fidelity::resolve_colours(s)
 }
 
 // ------------------------------------------------------------------ reading
@@ -642,6 +676,31 @@ pub fn plate_from(n: roxmltree::Node, scale: f32, colors: &[[u8; 3]]) -> Result<
     Ok(p)
 }
 
+/// True when CDXML text `s` has a `color`/`bgcolor` naming a colour table
+/// entry (2 or more).
+fn names_colour_entry(s: &str) -> bool {
+    s.match_indices("color=\"").any(|(i, m)| s[i + m.len()..].split('"').next().and_then(|v| v.trim().parse::<u32>().ok()).is_some_and(|v| v >= 2))
+}
+
+/// The innermost `<group>` around element `n`, if any.
+fn innermost_group(n: roxmltree::Node) -> Option<roxmltree::NodeId> {
+    n.ancestors().skip(1).find(|a| a.has_tag_name("group")).map(|g| g.id())
+}
+
+/// The innermost group of each atom read from a node of `root`.
+fn innermost_groups(root: roxmltree::Node, map: &HashMap<&str, usize>) -> HashMap<usize, Option<roxmltree::NodeId>> {
+    root.descendants()
+        .filter(|n| n.has_tag_name("n"))
+        .filter_map(|n| Some((*map.get(n.attribute("id")?)?, innermost_group(n))))
+        .collect()
+}
+
+/// The atom nearest `p` within `r`, preferring one for which `same` holds.
+fn near_in_group(d: &Doc, p: V, r: f32, same: impl Fn(usize) -> bool) -> Option<usize> {
+    let close = || d.atoms.iter().enumerate().map(|(i, a)| (i, (a.p - p).length())).filter(|(_, x)| *x < r);
+    close().filter(|(i, _)| same(*i)).min_by(|a, b| a.1.total_cmp(&b.1)).or_else(|| close().min_by(|a, b| a.1.total_cmp(&b.1))).map(|a| a.0)
+}
+
 /// Restores symbols, ring circles, arrow links and groups once every object
 /// of the CDXML page was read. `objects` lists the captions, arrows and
 /// figures created per element; figures made from unmatched ovals are added.
@@ -666,6 +725,7 @@ pub fn finish(
     }
     let all: Vec<usize> = (0..d.atoms.len()).collect();
     let mut rings: Option<Vec<Vec<usize>>> = None;
+    let mut atom_groups: Option<HashMap<usize, Option<roxmltree::NodeId>>> = None;
     for n in deferred {
         if n.attribute("GraphicType") == Some("Symbol") {
             // Daggers are figures (R8-O).
@@ -697,7 +757,14 @@ pub fn finish(
                 d.symbols.push(crate::symbols::free_plus(c));
                 continue;
             }
-            let Some(atom) = linked.or_else(|| d.near(c, 2. * L)) else {
+            // A symbol that represents no atom goes with the nearest atom
+            // of its own ChemDraw group, so it is written back in that
+            // group (verify-11: Carbon Hybridization's lone pairs).
+            let Some(atom) = linked.or_else(|| {
+                let groups = atom_groups.get_or_insert_with(|| innermost_groups(root, map));
+                let own = innermost_group(n);
+                near_in_group(d, c, 2. * L, |i| groups.get(&i).copied() == Some(own))
+            }) else {
                 continue;
             };
             d.symbols.push(Symbol {

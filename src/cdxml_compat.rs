@@ -167,6 +167,9 @@ struct Normalizer<'a> {
     /// Superseded graphic id → the id of the object that replaces it.
     superseded: HashMap<String, String>,
     dirty: HashSet<roxmltree::NodeId>,
+    /// The colour of the table whose cells are being written out: shapes
+    /// without their own take it, as ChemDraw draws them (verify-11).
+    ink: Option<String>,
 }
 
 /// The two ends of an arrow.
@@ -228,6 +231,10 @@ impl<'a> Normalizer<'a> {
                 a.value().to_string()
             };
             self.out += &format!(r#" {}="{}""#, a.name(), escape(&v));
+        }
+        let own = |n: roxmltree::Node| n.ancestors().take_while(|a| !a.has_tag_name("table")).any(|a| a.has_attribute("color"));
+        if let Some(c) = self.ink.as_ref().filter(|_| matches!(n.tag_name().name(), "graphic" | "curve") && !own(n)) {
+            self.out += &format!(r#" color="{}""#, escape(c));
         }
         self.out += ">";
     }
@@ -294,9 +301,14 @@ impl<'a> Normalizer<'a> {
                 return;
             }
             "table" if n.children().any(|c| c.has_tag_name("page")) => {
+                let outer = self.ink.clone();
+                if let Some(c) = n.attribute("color") {
+                    self.ink = Some(c.to_string())
+                }
                 for c in n.children().filter(|c| c.is_element()) {
                     self.element(c, off)
                 }
+                self.ink = outer;
                 return;
             }
             "arrow" if tail_only(n) => {
@@ -352,7 +364,7 @@ impl<'a> Normalizer<'a> {
             }
             _ => {}
         }
-        if off == (0., 0.) && !self.dirty.contains(&n.id()) {
+        if off == (0., 0.) && !self.dirty.contains(&n.id()) && self.ink.is_none() {
             self.out += &self.src[n.range()];
             return;
         }
@@ -450,6 +462,7 @@ pub fn normalize(xml: &str) -> Result<(Cow<'_, str>, Skipped)> {
         arrows,
         superseded,
         dirty,
+        ink: None,
     };
     w.start_tag(root, (0., 0.), &[]);
     let mut page_open = false;
@@ -1119,13 +1132,13 @@ pub fn repair(d: &mut Doc, skipped: &mut Skipped) {
     }
     skipped.add_n("atom", drop.len());
     if !drop.is_empty() {
-        d.remove(drop)
+        crate::link_basis::remove_atoms(d, drop)
     }
     if d.atoms.len() > 5000 {
         // The structures beyond the atom limit are left out.
         let extra: Vec<usize> = (5000..d.atoms.len()).collect();
         skipped.add_n("atom", extra.len());
-        d.remove(extra);
+        crate::link_basis::remove_atoms(d, extra);
     }
     // Objects are removed through `groups::remove_object`, so groups,
     // annotations, grids and reaction steps keep pointing at the same
@@ -1208,13 +1221,8 @@ pub fn arrow_line(n: roxmltree::Node, tail: V, head: V, scale: f32, colors: &[[u
     if let Some(w) = n.attribute("LineWidth").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite()) {
         pen.width = (w * scale).clamp(0.25, 16.)
     }
-    if let Some(c) = n
-        .attribute("color")
-        .and_then(|v| v.parse::<usize>().ok())
-        .and_then(|k| k.checked_sub(2))
-        .and_then(|k| colors.get(k))
-    {
-        pen.rgb = *c
+    if let Some(c) = n.attribute("color").and_then(|v| crate::fidelity::table_color(v, colors)) {
+        pen.rgb = c
     }
     pen.dashed = n.attribute("LineType").is_some_and(|t| t.contains("Dash"));
     // A bold line is drawn at the bold width (R8-V).

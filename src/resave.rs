@@ -59,6 +59,11 @@ pub struct Source {
     /// their kept set: a symbol still there is written as it was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<(i64, i64, u64)>,
+    /// The ChemDraw group each symbol was in, by the same centre: the
+    /// group's kept set, 0 on the page (verify-11). A symbol follows its
+    /// atom's group otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbol_homes: Vec<(i64, i64, u64)>,
     /// Fingerprint of the document settings as read ([`settings`]).
     #[serde(default)]
     pub settings: u64,
@@ -86,6 +91,12 @@ pub struct Source {
     /// after it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub page_annotations: bool,
+    /// Curves that draw nothing (no points, or one anchor) as ChemDraw
+    /// wrote them (`fidelity::portable`), with the kept set of the group
+    /// they were in (0: the page) and their own kept set, for their `Z`
+    /// (R11-4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<(String, u64, u64)>,
 }
 
 /// Whether the document annotations are written on the page (R10-2).
@@ -329,8 +340,25 @@ fn kept(n: roxmltree::Node) -> Vec<(String, String)> {
             set.push((format!("@geo:{}", a.name()), a.value().to_string()))
         }
     } else if tag == "t" {
-        for a in n.attributes().filter(|a| GEOMETRY.contains(&a.name())) {
+        // (With the text settings Bondpaper writes from its own model:
+        // an unchanged caption keeps ChemDraw's, e.g. Interpret Chemically
+        // off and a label justification, R11-4.)
+        for a in n.attributes().filter(|a| GEOMETRY.contains(&a.name()) || a.name() != "Z" && OWNED_T.contains(&a.name())) {
             set.push((format!("@geo:{}", a.name()), a.value().to_string()))
+        }
+        // The caption's own colour (its runs carry theirs), R11-4.
+        if let Some(c) = n.attribute("color").filter(|c| c.trim() != "0") {
+            let palette = crate::captions::palette(n.document().root_element());
+            set.push(("@geo:color".into(), crate::fidelity::portable_colour(c, &palette)))
+        }
+        // Its own caption and label fonts, by name (R11-0).
+        if n.has_attribute("CaptionFont") || n.has_attribute("LabelFont") {
+            let fonts = crate::kept_fonts::table(n.document());
+            for k in ["CaptionFont", "LabelFont"] {
+                if let Some(v) = n.attribute(k).and_then(|id| crate::kept_fonts::portable_id(id, &fonts)) {
+                    set.push((format!("@geo:{k}"), v))
+                }
+            }
         }
     }
     if let Some(id) = n.attribute("id") {
@@ -451,6 +479,23 @@ fn symbol_point(g: roxmltree::Node) -> Option<(i64, i64)> {
     (v.len() == 4).then(|| ((v[0] * 100.).round() as i64, (v[1] * 100.).round() as i64))
 }
 
+/// Where a symbol written at `x`, `y` (points of the written file) goes
+/// when ChemDraw had it in another group than its atom's: `Some(None)` on
+/// the page, `Some(Some(g))` in group `g`; `None` to follow the atom.
+pub fn symbol_home(d: &Doc, x: f32, y: f32, atom_group: Option<usize>) -> Option<Option<usize>> {
+    let src = d.source.as_ref()?;
+    let (x, y) = ((x * 100.).round() as i64, (y * 100.).round() as i64);
+    let &(_, _, h) = src.symbol_homes.iter().find(|e| (e.0 - x).abs() <= 1 && (e.1 - y).abs() <= 1)?;
+    let home = if h == 0 {
+        // (Only while the atom is still in a group read from ChemDraw.)
+        atom_group.filter(|&g| d.groups[g].keep != 0)?;
+        None
+    } else {
+        Some(d.groups.iter().position(|g| g.keep == h)?)
+    };
+    (home != atom_group).then_some(home)
+}
+
 /// Shapes written back whole while unchanged.
 const SHAPES: &[&str] = &["graphic", "curve", "arrow", "bioshape"];
 
@@ -542,13 +587,18 @@ pub fn read(
         let inner: String = if frags.iter().all(|f| sound_inner(*f)) && unique_ids(&frags) { frags.iter().map(|f| &doc.input_text()[f.range()]).collect() } else { String::new() };
         // Object tags (shown stereo, residue ids …) as ChemDraw wrote them.
         let tags = children_text(n, &["objecttag"]);
+        // (The structure with its colours, R11-4.)
+        let palette = crate::captions::palette(doc.root_element());
+        // (And its fonts by name, R11-0.)
+        let fonts = crate::kept_fonts::table(doc);
+        let inner = crate::kept_fonts::portable_text(&crate::fidelity::portable_text(&inner, &palette), &fonts);
         if !inner.is_empty() {
             set.push(("@inner".into(), inner));
             // The label's own text (a terminus "H" over a hydrogen atom
             // that Bondpaper reads in its place), for when the writer has
             // none for it.
             if let Some(t) = n.children().find(|c| c.has_tag_name("t")) {
-                set.push(("@label".into(), doc.input_text()[t.range()].to_string()));
+                set.push(("@label".into(), crate::kept_fonts::portable_text(&crate::fidelity::portable_text(&doc.input_text()[t.range()], &palette), &fonts)));
             }
         }
         if !tags.is_empty() {
@@ -648,6 +698,15 @@ pub fn read(
                 set.push(("@wrap".into(), w.to_string()))
             }
         }
+        // The curves inside a bioshape, as ChemDraw wrote them (R11-4).
+        let shape = original.copied().unwrap_or(n);
+        if shape.has_tag_name("bioshape") {
+            let palette = crate::captions::palette(shape.document().root_element());
+            let kids: String = shape.children().filter(|c| c.has_tag_name("curve")).map(|c| crate::fidelity::portable(c, &palette)).collect();
+            if !kids.is_empty() {
+                set.push(("@kids".into(), kids))
+            }
+        }
         let h = intern(&mut src, set);
         match kind {
             Kind::Note => {
@@ -680,6 +739,46 @@ pub fn read(
             set.push(("@children".into(), children));
         }
         d.groups[i].keep = intern(&mut src, set);
+    }
+    // The group each symbol is in (its innermost; 0: the page).
+    let group_list: Vec<roxmltree::NodeId> = root.descendants().filter(|n| n.has_tag_name("group")).map(|n| n.id()).collect();
+    for g in root.descendants().filter(|n| n.has_tag_name("graphic") && n.attribute("GraphicType") == Some("Symbol")) {
+        let Some(c) = symbol_point(g) else { continue };
+        let home = match g.ancestors().skip(1).find(|a| a.has_tag_name("group") || a.has_tag_name("page")) {
+            Some(a) if a.has_tag_name("group") => match group_list.iter().position(|&x| x == a.id()).and_then(|i| d.groups.get(i)) {
+                Some(grp) if grp.keep != 0 => grp.keep,
+                _ => continue,
+            },
+            Some(a) if a.parent_element() == Some(root) => 0,
+            _ => continue,
+        };
+        src.symbol_homes.push((c.0, c.1, home))
+    }
+    // Curves that draw nothing, on the page or in a group (R11-4).
+    let read_objects: std::collections::HashSet<roxmltree::NodeId> = objects.iter().map(|o| o.0).collect();
+    let group_nodes: Vec<roxmltree::NodeId> = root.descendants().filter(|n| n.has_tag_name("group")).map(|n| n.id()).collect();
+    let palette = crate::captions::palette(root);
+    for c in root.descendants().filter(|n| crate::fidelity::degenerate_curve(*n) && !read_objects.contains(&n.id())) {
+        let Some(mut parent) = c.parent_element() else { continue };
+        // (One in a fragment goes beside it, as Bondpaper writes shapes.)
+        if parent.has_tag_name("fragment") {
+            match parent.parent_element() {
+                Some(p) => parent = p,
+                None => continue,
+            }
+        }
+        let group = if parent.has_tag_name("group") {
+            match group_nodes.iter().position(|&g| g == parent.id()).and_then(|i| d.groups.get(i)) {
+                Some(g) => g.keep,
+                None => continue,
+            }
+        } else if parent.has_tag_name("page") && parent.parent_element() == Some(root) {
+            0
+        } else {
+            continue;
+        };
+        let h = intern(&mut src, kept(c));
+        src.curves.push((crate::fidelity::portable(c, &palette), group, h));
     }
     src.schemes = kept_schemes(root, first.as_ref().map(|f| f.root_element()));
     // (As the file has it: the reader may move a table cell's contents to
@@ -715,7 +814,14 @@ fn unique_ids(roots: &[roxmltree::Node]) -> bool {
 /// The raw text of `n`'s child elements named in `tags`.
 fn children_text(n: roxmltree::Node, tags: &[&str]) -> String {
     let text = n.document().input_text();
-    n.children().filter(|c| c.is_element() && tags.contains(&c.tag_name().name())).map(|c| &text[c.range()]).collect()
+    let kept: String = n.children().filter(|c| c.is_element() && tags.contains(&c.tag_name().name())).map(|c| &text[c.range()]).collect();
+    // (With their colours, R11-4, and fonts by name, R11-0.)
+    let kept = if kept.contains("olor=") { crate::fidelity::portable_text(&kept, &crate::captions::palette(n.document().root_element())) } else { kept };
+    if kept.contains("Font=\"") || kept.contains(" font=\"") {
+        crate::kept_fonts::portable_text(&kept, &crate::kept_fonts::table(n.document()))
+    } else {
+        kept
+    }
 }
 
 /// The `<scheme>` elements of the document as text, each step's arrows
@@ -846,6 +952,14 @@ fn root_edit(xml: &str, root: roxmltree::Node, d: &Doc, edits: &mut Vec<(usize, 
                 changed = true
             }
         }
+    }
+    // Reaction numbering a ChemDraw file left to ChemDraw's defaults
+    // (Roman, "(#)") is not set to Bondpaper's (Arabic, "#") while the
+    // settings are unchanged (R11-4).
+    if unchanged && !src.root.is_empty() {
+        let before = attrs.len();
+        attrs.retain(|a| !(a.0.starts_with("RxnAutonumber") && attr(&src.root, &a.0).is_none()));
+        changed |= attrs.len() != before
     }
     if changed {
         let start = root.range().start;
@@ -1679,6 +1793,10 @@ pub fn finish(xml: String, d: &Doc) -> String {
             }
             if same_geo {
                 let tag = attr(set, "@tag").unwrap_or("");
+                // A bioshape's own curves (R11-4).
+                if tag == "bioshape" && name == "bioshape" {
+                    extra += attr(set, "@kids").unwrap_or("")
+                }
                 if SHAPES.contains(&tag) && SHAPES.contains(&name.as_str()) {
                     // A shape as ChemDraw wrote it: its tag and attributes,
                     // with this file's id and colours.
@@ -2352,7 +2470,13 @@ fn renumber_inner(x: &str, next: &mut u64) -> String {
                     None => continue,
                 }
             } else if tag == "s" && k == "font" {
-                "3".into()
+                // A font kept by name (R11-0); otherwise Arial.
+                if crate::kept_fonts::writable(a.value()) { a.value().to_string() } else { "3".into() }
+            } else if (k == "LabelFont" || k == "CaptionFont") && crate::kept_fonts::writable(a.value()) {
+                a.value().to_string()
+            } else if (k == "color" || k == "bgcolor" || k == "highlightColor") && crate::fidelity::writable_colour(a.value()) {
+                // (Kept as RGB, indexed when the file is finished, R11-4.)
+                a.value().to_string()
             } else if k == "color" || k == "bgcolor" || k == "highlightColor" || k == "LabelFont" || k == "CaptionFont" {
                 continue;
             } else {

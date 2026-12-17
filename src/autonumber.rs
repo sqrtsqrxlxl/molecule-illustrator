@@ -328,6 +328,7 @@ impl Doc {
                     at,
                     absolute: None,
                     kept: None,
+                    chem: None,
                 });
                 self.notes.push(c);
                 placed += 1

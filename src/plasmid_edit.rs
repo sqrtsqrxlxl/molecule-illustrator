@@ -261,6 +261,7 @@ fn label(text: &str, size: f32) -> Label {
         anchor: vec2(0., size * 0.35),
         rgb: None,
         extra: vec![("Justification".into(), "Center".into())],
+        font: None,
     }
 }
 fn bp_text(n: u32) -> String {

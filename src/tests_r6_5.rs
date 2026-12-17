@@ -167,9 +167,10 @@ fn installed_plasmid_and_cell_samples_open_and_save_back() {
         for tag in ["group", "arrow", "t"] {
             assert_eq!(count(&saved, tag), count(&xml, tag), "{name}: <{tag}>");
         }
-        // Curves too, except empty ones (no points, or one point repeated),
-        // which draw nothing and are reported as not read.
-        assert_eq!(count(&saved, "curve"), drawn_curves(&xml), "{name}: <curve>");
+        // Curves too, also empty ones (no points, or one point repeated),
+        // which draw nothing but are kept as ChemDraw wrote them (R11-4).
+        assert_eq!(count(&saved, "curve"), count(&xml, "curve"), "{name}: <curve>");
+        assert!(drawn_curves(&xml) < count(&xml, "curve") || name.starts_with("pBI"));
         let unread = crate::savefmt::unread_cdxml(&xml).unwrap_or_default();
         assert!(!unread.contains("bio") && !unread.contains("plasmid"), "{name}: {unread}");
         if name.starts_with("pBI") {

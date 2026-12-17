@@ -102,6 +102,24 @@ const OBJECTS: &[(&str, u16)] = &[
     ("plasmidmap", 0x8026),
     ("plasmidmarker", 0x8027),
     ("plasmidregion", 0x8028),
+    // Document properties (R11-3), as in a CDX saved by ChemDraw 23: the
+    // collection is the document's last child (id 0), one object per
+    // property.
+    ("DocumentProperties", DOC_PROPERTIES),
+    ("Property", DOC_PROPERTY),
+];
+const DOC_PROPERTIES: u16 = 0x8030;
+const DOC_PROPERTY: u16 = 0x8031;
+/// A document property's value: a CDXString, the `<Property>` element's text.
+const PROPERTY_VALUE: u16 = 0x1602;
+const PROPERTY_RULES: Names = &[("Optional", 0), ("Recommended", 1), ("Required", 2)];
+const PROPERTY_TYPES: Names = &[("String", 0), ("Integer", 1), ("Float", 2)];
+/// Attributes of a document property (`Name` is ChemDraw's general name
+/// property; only read and written here, where its meaning is certain).
+const PROPERTY_PROPS: &[(&str, u16, Ty)] = &[
+    ("Name", 0x0008, Str),
+    ("Rule", 0x1600, Enum8(PROPERTY_RULES)),
+    ("Type", 0x1601, Enum8(PROPERTY_TYPES)),
 ];
 
 type Names = &'static [(&'static str, i32)];
@@ -894,7 +912,10 @@ fn styled_text(n: roxmltree::Node, utf8: bool) -> Option<Vec<u8>> {
     for s in runs {
         let start = u16::try_from(text.len()).ok()?;
         let num = |k: &str, scale: f64| -> Option<u16> {
-            let v = s.attribute(k).map_or(Some(0.), |v| v.parse::<f64>().ok())? * scale;
+            // A run without a colour has its text's or object's: a CDX
+            // style always names one (R11-4).
+            let own = if k == "color" { s.ancestors().find_map(|a| a.attribute(k)) } else { s.attribute(k) };
+            let v = own.map_or(Some(0.), |v| v.parse::<f64>().ok())? * scale;
             (0. ..=65535.).contains(&v.round()).then_some(v.round() as u16)
         };
         for v in [
@@ -1012,7 +1033,12 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         if key == "id" && a.value().parse::<u32>().is_ok() || folded.iter().any(|f| f == key) {
             continue;
         }
-        let page_prop = if name == "page" { PAGE_PROPS.iter().find(|p| p.0 == key) } else { None };
+        let local: &[(&str, u16, Ty)] = match name {
+            "page" => PAGE_PROPS,
+            "Property" => PROPERTY_PROPS,
+            _ => &[],
+        };
+        let page_prop = local.iter().find(|p| p.0 == key);
         // An implied flag that is off is written by leaving it out.
         if page_prop.or_else(|| PROPS.iter().find(|p| p.0 == key)).is_some_and(|p| matches!(p.2, Implied)) && a.value() == "no" {
             continue;
@@ -1034,6 +1060,13 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
     if name == "t" {
         if let Some(v) = styled_text(n, utf8) {
             prop(out, TEXT, &v)
+        }
+    }
+    if name == "Property" {
+        // ChemDraw writes the value even when it is empty.
+        let text: String = n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+        if let Some(v) = encode(Str, &text, utf8) {
+            prop(out, PROPERTY_VALUE, &v)
         }
     }
     if name == "spectrum" {
@@ -1312,7 +1345,8 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
         None => return,
     };
     let mut attrs: Vec<(String, String)> = vec![];
-    if o.tag != 0x8000 {
+    // ChemDraw's CDXML has no id on the document or its properties list.
+    if o.tag != 0x8000 && !(o.tag == DOC_PROPERTIES && o.id == 0) {
         attrs.push(("id".into(), o.id.to_string()))
     }
     let mut inner = String::new();
@@ -1348,6 +1382,11 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
                     inner = s + &inner
                 }
             }
+            PROPERTY_VALUE if o.tag == DOC_PROPERTY => {
+                if let Some(val) = decode(Str, v, utf8) {
+                    inner += &escape(&val)
+                }
+            }
             SPECTRUM_DATA if o.tag == 0x8010 => {
                 let ys: Vec<String> = v
                     .chunks_exact(8)
@@ -1377,7 +1416,11 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
             }
             _ => {
                 let legacy = LEGACY.with(|c| c.get());
-                let page = if o.tag == PAGE_OBJECT { PAGE_PROPS } else { &[] };
+                let page = match o.tag {
+                    PAGE_OBJECT => PAGE_PROPS,
+                    DOC_PROPERTY => PROPERTY_PROPS,
+                    _ => &[],
+                };
                 let table = if legacy { LEGACY_PROPS.iter().chain(PROPS) } else { page.iter().chain(PROPS) };
                 if let Some(&(k, _, ty)) = table.into_iter().find(|p| p.1 == *t) {
                     if let Some(val) = decode(ty, v, utf8) {

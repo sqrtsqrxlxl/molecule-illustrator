@@ -283,13 +283,14 @@ fn document_properties_are_typed_and_exchanged() {
 
     let mut d = Doc::from_smiles("CCO").unwrap();
     d.properties = props();
-    // CDXML: <property> children of the page.
+    // CDXML: ChemDraw's <DocumentProperties> after the page (R11-3; this
+    // was Bondpaper's own <property> page children before).
     let xml = d.cdxml();
-    assert!(xml.contains(r#"<property id="#) && xml.contains(r#"Name="Notebook" Type="String" Value="NB-12 p. 34" Rule="Required" Required="yes""#), "{xml}");
+    assert!(xml.contains(r#"Name="Notebook" Rule="Required" Type="String">NB-12 p. 34</Property>"#), "{xml}");
     let page_end = xml.find("</page>").unwrap();
-    assert!(xml.find("<property").unwrap() < page_end);
+    assert!(xml.find("<DocumentProperties>").unwrap() > page_end);
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().properties, props());
-    // CDX keeps them in its private object.
+    // CDX keeps them in ChemDraw's objects.
     assert_eq!(Doc::from_cdx(&d.to_cdx().unwrap()).unwrap().properties, props());
     // .bond keeps them; old files load without any.
     let json = serde_json::to_string(&d).unwrap();

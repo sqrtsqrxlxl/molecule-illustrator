@@ -68,12 +68,13 @@ fn saving_over_a_cdxml_with_unread_objects_asks_and_keeps_the_file() {
 fn saving_over_a_cdx_with_unknown_objects_asks() {
     let dir = scratch("cdx");
     let p = dir.join("x.cdx");
-    // A CDX object type Bondpaper has no name for (0x8030), at the end of
-    // the document object.
+    // A CDX object type Bondpaper has no name for (0x80f0; this was 0x8030
+    // until R11-3 showed that to be ChemDraw's document properties), at
+    // the end of the document object.
     let mut bytes = Doc::from_smiles("CCO").unwrap().to_cdx().unwrap();
     assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
     let end = bytes.len() - 2;
-    bytes.splice(end..end, [0x30, 0x80, 1, 2, 3, 4, 0, 0]);
+    bytes.splice(end..end, [0xf0, 0x80, 1, 2, 3, 4, 0, 0]);
     assert_eq!(crate::cdx::unknown_objects(&bytes), 1);
     std::fs::write(&p, &bytes).unwrap();
     assert!(Doc::from_cdx(&bytes).is_ok(), "the drawing still opens");

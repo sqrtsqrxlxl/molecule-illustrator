@@ -45,6 +45,11 @@ pub struct Written {
     /// The text and its runs; `.0` is the anchor's offset from the atom.
     pub text: Caption,
     pub sig: Sig,
+    /// ChemDraw's layout attributes of the label's `<t>` (justification,
+    /// alignment, line starts, line height), written back while the label
+    /// is unchanged (R11-4; absent in older files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<(String, String)>,
 }
 
 /// The current state of atom `i`.
@@ -125,7 +130,8 @@ pub fn read(n: roxmltree::Node, d: &mut Doc, i: usize, scale: f32, palette: &[[u
         return;
     }
     let s = sig(d, i);
-    d.atoms[i].written = Some(Box::new(Written { text, sig: s }))
+    let attrs = crate::fidelity::label_t_read(t);
+    d.atoms[i].written = Some(Box::new(Written { text, sig: s, attrs }))
 }
 
 /// The written text of atom `i` in reading order, placed at the atom.
@@ -317,11 +323,10 @@ pub fn t_xml(d: &Doc, i: usize, pos: &dyn Fn(V) -> String, extra: &str, palette:
     let corner = |v: V| pos(v);
     let (lo, hi) = (corner(bounds.min.to_vec2()), corner(bounds.max.to_vec2()));
     let wrap = crate::capwrap::wrap_attr(c.2.wrap, st.scale);
-    Some(format!(
-        r#"<t p="{}" BoundingBox="{lo} {hi}" Justification="{just}"{extra}{wrap}>{}</t>"#,
-        pos(c.baseline_anchor(st.caption)),
-        c.runs_xml(st, palette)
-    ))
+    // ChemDraw's own layout attributes of the unchanged label (R11-4).
+    let kept = d.atoms[i].written.as_ref().map_or(&[][..], |w| &w.attrs[..]);
+    let layout = crate::fidelity::label_t_merge(&format!(r#" Justification="{just}"{extra}{wrap}"#), kept);
+    Some(format!(r#"<t p="{}" BoundingBox="{lo} {hi}"{layout}>{}</t>"#, pos(c.baseline_anchor(st.caption)), c.runs_xml(st, palette)))
 }
 
 /// Fonts used by kept label texts (for the CDXML font table).

@@ -70,11 +70,7 @@ pub fn atom_attributes(a: &Atom) -> String {
 /// (indices 0 and 1 are black and white; the table starts at 2) (WP-C).
 pub fn color_attribute(rgb: Option<[u8; 3]>, table: &mut Vec<[u8; 3]>) -> String {
     let Some(rgb) = rgb else { return String::new() };
-    let k = table.iter().position(|&c| c == rgb).unwrap_or_else(|| {
-        table.push(rgb);
-        table.len() - 1
-    });
-    format!(r#" color="{}""#, k + 2)
+    format!(r#" color="{}""#, crate::fidelity::color_index(table, rgb))
 }
 /// Object colour from a CDXML `color` attribute; black reads as Foreground.
 fn cdxml_color(n: roxmltree::Node, table: &[[u8; 3]]) -> Option<[u8; 3]> {
@@ -205,6 +201,7 @@ impl Doc {
                 n.2.link = None
             }
         }
+        crate::link_basis::sanitize(&mut d);
         for a in &mut d.atoms {
             if !a.label_angle.is_finite() {
                 a.label_angle = 0.
@@ -452,6 +449,8 @@ impl Doc {
                         d.figures.push(f);
                         objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
                     }
+                    // (A curve that draws nothing is kept as written, R11-4.)
+                    Ok(None) if crate::fidelity::degenerate_curve(n) => {}
                     Ok(None) | Err(_) => skipped.add(n.tag_name().name()),
                 },
                 "embeddedobject" => match crate::cdxml_compat::picture(n, scale) {
@@ -625,7 +624,8 @@ impl Doc {
         }
         ports.sort_unstable();
         ports.dedup();
-        d.remove(ports);
+        // Linked captions stay on their own atoms (R11-L).
+        crate::link_basis::remove_atoms(&mut d, ports);
         crate::cdxml_compat::repair(&mut d, &mut skipped);
         crate::resave::seal(&mut d);
         // A document with nothing Bondpaper can read opens empty; the

@@ -278,6 +278,14 @@ pub struct BracketData {
     /// Define Average Molecular Weight: replaces the mass of the contents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_mw: Option<f64>,
+    /// A ChemDraw group read without a `BracketUsage` (R11-0): written
+    /// without one while its usage stays Unspecified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_usage: bool,
+    /// `RepeatCount` read on a group whose usage is not Multiple Group
+    /// (R11-0): written back while the usage stays Unspecified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_count: Option<u16>,
 }
 
 /// Alternative group box: title R`number` and its R-Logic.
@@ -523,12 +531,15 @@ pub fn cdxml_extras(
         let f = &d.figures[k];
         let Some(b) = bracket(f) else { continue };
         let atoms: Vec<String> = ids.iter().map(|i| (i + 2).to_string()).collect();
-        let mut attr = format!(
-            r#" BracketedObjectIDs="{}" BracketUsage="{}""#,
-            atoms.join(" "),
-            b.usage.cdxml()
-        );
+        let mut attr = format!(r#" BracketedObjectIDs="{}""#, atoms.join(" "));
+        // (A ChemDraw group without a usage stays without one, R11-0.)
+        let unspecified = b.usage == Usage::Unspecified;
+        if !(unspecified && b.no_usage) {
+            attr += &format!(r#" BracketUsage="{}""#, b.usage.cdxml())
+        }
         if let Usage::Multiple(n) = b.usage {
+            attr += &format!(r#" RepeatCount="{n}""#)
+        } else if let Some(n) = b.kept_count.filter(|_| unspecified) {
             attr += &format!(r#" RepeatCount="{n}""#)
         }
         if b.usage.polymer() {
@@ -601,7 +612,10 @@ pub fn resolve_cdxml(
             .filter(|m| m.is_finite() && *m >= 0.);
         let k = bracket_for(d, &atoms);
         let f = &mut d.figures[k];
-        set_data(f, BracketData { usage, pattern, flip, avg_mw });
+        // (What ChemDraw wrote that Bondpaper's usage does not hold, R11-0.)
+        let no_usage = n.attribute("BracketUsage").is_none();
+        let kept_count = count.filter(|c| (1..=9999).contains(c) && !matches!(usage, Usage::Multiple(_)));
+        set_data(f, BracketData { usage, pattern, flip, avg_mw, no_usage, kept_count });
         if let Some(label) = n.attribute("SRULabel").filter(|_| usage == Usage::Sru) {
             f.label = label.chars().take(64).collect()
         }

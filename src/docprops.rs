@@ -3,15 +3,18 @@
 //! Whole Number or a Decimal and has a rule, Required, Recommended or
 //! Optional. The dialog shows a status per row and sorts by any column.
 //! Save holds back while a Required property is empty or a value does not
-//! match its type; an empty Recommended property is only flagged.
+//! match its type; an empty Recommended property asks before saving (R11-3).
 //!
-//! Properties are stored in .bond and written as CDXML `<property>` children
-//! of the page (`Name`, `Type`, `Value`, `Rule`, and `Required` for older
-//! Bondpaper readers), so CDX keeps them too (as a private object). No
-//! installed ChemDraw document or template carries document properties, so
-//! ChemDraw's own CDXML form could not be checked; this is Bondpaper's form.
-//! Files from before R10-4 (Text/Number/Date and a Required flag) are
-//! upgraded by [`crate::migrate::upgrade_doc_properties`].
+//! In CDXML and CDX properties are written in ChemDraw's own form (R11-3,
+//! checked against a file saved by ChemDraw 23): a `<DocumentProperties>`
+//! element as the last child of `<CDXML>`, holding one
+//! `<Property id Name Rule Type>value</Property>` per property, with the
+//! rules `Required` / `Recommended` / `Optional` and the types `String` /
+//! `Integer` / `Float` (Whole Number and Decimal here). In CDX these are
+//! objects 0x8030 and 0x8031 (see `cdx.rs`). Bondpaper's older form,
+//! `<property Name Type Value Rule Required/>` children of the page, is
+//! still read. Files from before R10-4 (Text/Number/Date and a Required
+//! flag) are upgraded by [`crate::migrate::upgrade_doc_properties`].
 use crate::{editor::Editor, model::Doc};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
@@ -249,37 +252,68 @@ pub fn sanitize(d: &mut Doc) {
     d.properties.truncate(MAX);
 }
 
-/// `<property>` elements for the CDXML page.
+/// ChemDraw's type token for a property type (`String`, `Integer`,
+/// `Float`). Types of files from before R10-4 map to the type they are
+/// upgraded to (a Number that is a whole number is upgraded on load, so
+/// only a fractional one is left here).
+pub fn chemdraw_type(t: PropType) -> &'static str {
+    match t {
+        PropType::WholeNumber => "Integer",
+        PropType::Decimal | PropType::Number => "Float",
+        PropType::Text | PropType::Date | PropType::String => "String",
+    }
+}
+/// The property type of ChemDraw's type token; `None` for a token ChemDraw
+/// does not write.
+pub fn from_chemdraw_type(s: &str) -> Option<PropType> {
+    match s.trim() {
+        "String" => Some(PropType::String),
+        "Integer" => Some(PropType::WholeNumber),
+        "Float" => Some(PropType::Decimal),
+        _ => None,
+    }
+}
+
+/// The document's `<DocumentProperties>` element in ChemDraw's form (empty
+/// when there are none). It goes after the page, as the last child of
+/// `<CDXML>`.
 pub fn cdxml(d: &Doc, next: &mut usize) -> String {
-    let mut s = String::new();
+    if d.properties.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("<DocumentProperties>");
     for p in &d.properties {
-        let rule = p.effective_rule();
         s += &format!(
-            r#"<property id="{next}" Name="{}" Type="{}" Value="{}" Rule="{}" Required="{}"/>"#,
+            r#"<Property id="{next}" Name="{}" Rule="{}" Type="{}">{}</Property>"#,
             crate::files::escape(&p.name),
-            p.kind.name(),
+            p.effective_rule().name(),
+            chemdraw_type(p.kind),
             crate::files::escape(&p.value),
-            rule.name(),
-            if rule == PropRule::Required { "yes" } else { "no" }
         );
         *next += 1
     }
-    s
+    s + "</DocumentProperties>"
 }
-/// Reads `<property>` elements of the page (or document).
+/// Reads ChemDraw's `<DocumentProperties>` (a child of `<CDXML>`) and
+/// Bondpaper's older `<property>` elements of the page (or document).
 pub fn read_cdxml(root: roxmltree::Node, d: &mut Doc) {
-    for n in root.descendants().filter(|n| n.has_tag_name("property")) {
-        let parent = n.parent_element().map(|p| p.tag_name().name().to_string());
-        if !matches!(parent.as_deref(), Some("page" | "CDXML")) {
-            continue;
+    for n in root.descendants().filter(|n| n.is_element()) {
+        let parent = n.parent_element();
+        let parent_is = |tag: &str| parent.is_some_and(|p| p.has_tag_name(tag));
+        if n.has_tag_name("Property") && parent_is("DocumentProperties") {
+            let kind = n.attribute("Type").map_or(PropType::String, |t| from_chemdraw_type(t).unwrap_or_else(|| PropType::from_name(t)));
+            let rule = n.attribute("Rule").and_then(PropRule::from_name).unwrap_or(PropRule::Optional);
+            let value: String = n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+            d.properties.push(DocProperty::new(n.attribute("Name").unwrap_or_default(), kind, &value, rule));
+        } else if n.has_tag_name("property") && (parent_is("page") || parent_is("CDXML")) {
+            d.properties.push(DocProperty {
+                name: n.attribute("Name").unwrap_or_default().to_string(),
+                kind: PropType::from_name(n.attribute("Type").unwrap_or_default()),
+                value: n.attribute("Value").unwrap_or_default().to_string(),
+                required: n.attribute("Required") == Some("yes"),
+                rule: n.attribute("Rule").and_then(PropRule::from_name),
+            })
         }
-        d.properties.push(DocProperty {
-            name: n.attribute("Name").unwrap_or_default().to_string(),
-            kind: PropType::from_name(n.attribute("Type").unwrap_or_default()),
-            value: n.attribute("Value").unwrap_or_default().to_string(),
-            required: n.attribute("Required") == Some("yes"),
-            rule: n.attribute("Rule").and_then(PropRule::from_name),
-        })
     }
     sanitize(d)
 }
@@ -338,6 +372,24 @@ pub struct Draft {
     pub save: Option<(bool, Option<&'static str>)>,
 }
 
+/// The question Save asks while Recommended properties are empty (R11-3):
+/// save anyway, fill them in, or cancel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recommended {
+    /// The empty Recommended properties, by name.
+    pub names: Vec<String>,
+    /// Save As, and the command to run after saving.
+    pub save_as: bool,
+    pub then: Option<&'static str>,
+}
+/// An answer to [`Recommended`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecommendedAnswer {
+    SaveAnyway,
+    FillIn,
+    Cancel,
+}
+
 impl Editor {
     /// Opens Document Properties; `save` is the save it holds back.
     pub fn open_doc_properties(&mut self, save: Option<(bool, Option<&'static str>)>) {
@@ -360,14 +412,66 @@ impl Editor {
     /// empty or a value of the wrong type, the dialog opens and the save
     /// waits for it. Returns true when the save is held back. Empty
     /// Recommended properties do not hold the save back.
+    ///
+    /// With every Required property filled in but a Recommended one empty,
+    /// Save asks first (R11-3): save anyway, fill them in, or cancel.
     pub fn hold_save_for_properties(&mut self, save_as: bool, then: Option<&'static str>) -> bool {
+        let past = std::mem::take(&mut self.r55.past_recommended);
         if problems(&self.doc.properties).is_empty() {
-            return false;
+            let names = suggestions(&self.doc.properties);
+            if past || names.is_empty() {
+                return false;
+            }
+            self.r55.recommended = Some(Recommended { names, save_as, then });
+            self.pending = None;
+            self.status = "Some recommended document properties are empty".into();
+            return true;
         }
         self.open_doc_properties(Some((save_as, then)));
         self.pending = None;
         self.status = "Fill in the required document properties to save".into();
         true
+    }
+    /// Answers the Recommended-properties question.
+    pub fn answer_recommended(&mut self, answer: RecommendedAnswer) {
+        let Some(q) = self.r55.recommended.take() else { return };
+        match answer {
+            RecommendedAnswer::SaveAnyway => {
+                self.r55.past_recommended = true;
+                self.save_native(q.save_as, q.then);
+                self.r55.past_recommended = false;
+            }
+            RecommendedAnswer::FillIn => self.open_doc_properties(Some((q.save_as, q.then))),
+            RecommendedAnswer::Cancel => self.status = "Save cancelled".into(),
+        }
+    }
+    /// The Recommended-properties question, while Save asks it.
+    pub fn recommended_properties_ui(&mut self, ctx: &Context) {
+        let Some(q) = self.r55.recommended.clone() else { return };
+        let mut answer = None;
+        Modal::new(Id::new("recommended-properties")).show(ctx, |ui| {
+            ui.heading("Recommended properties are empty");
+            ui.label(format!(
+                "This document recommends filling in {}. You can save it as it is, or fill {} in first.",
+                q.names.join(", "),
+                if q.names.len() == 1 { "it" } else { "them" }
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Save Anyway").clicked() {
+                    answer = Some(RecommendedAnswer::SaveAnyway)
+                }
+                if ui.button("Fill In…").clicked() {
+                    answer = Some(RecommendedAnswer::FillIn)
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(RecommendedAnswer::Cancel)
+                }
+            });
+        });
+        if let Some(a) = answer {
+            self.answer_recommended(a)
+        }
     }
     /// OK (or Save) in the dialog.
     pub fn finish_doc_properties(&mut self, draft: Draft) -> bool {
@@ -377,11 +481,15 @@ impl Editor {
         }
         self.set_doc_properties(draft.rows);
         if let Some((save_as, then)) = draft.save {
+            // The dialog has just shown any empty Recommended property.
+            self.r55.past_recommended = true;
             self.save_native(save_as, then);
+            self.r55.past_recommended = false;
         }
         true
     }
     pub fn doc_properties_ui(&mut self, ctx: &Context) {
+        self.recommended_properties_ui(ctx);
         let Some(mut draft) = self.r55.props.take() else {
             return;
         };

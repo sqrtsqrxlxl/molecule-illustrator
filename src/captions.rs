@@ -21,6 +21,10 @@ pub struct Face {
     pub flags: u8,
     pub size: Option<f32>,
     pub color: Option<[u8; 3]>,
+    /// The character came from a Symbol-font run of a ChemDraw document
+    /// (R11-2): written back in the Symbol font while it has a Symbol code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symbol: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Justify {
@@ -79,6 +83,10 @@ pub struct Format {
     /// written back (R9-X, `crate::node_display::line_heights_attr`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chem_heights: Vec<(String, String)>,
+    /// The `<s>` runs ChemDraw wrote, written back as they were while the
+    /// text and its formatting are unchanged (R11-2, `crate::kept_runs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_runs: Option<Box<crate::kept_runs::Kept>>,
 }
 pub fn is_auto(s: &LineSpacing) -> bool {
     *s == LineSpacing::Auto
@@ -616,19 +624,22 @@ impl Caption {
     }
     /// The `<s>` runs of the caption's text.
     pub fn runs_xml(&self, style: DrawingStyle, palette: &mut Vec<[u8; 3]>) -> String {
+        // ChemDraw's own runs while the text is unchanged (R11-2).
+        if let Some(k) = crate::kept_runs::current(self) {
+            return crate::kept_runs::xml(k, self.2.font.as_deref(), style, palette);
+        }
         let font = crate::fonts::cdxml_id(self.2.font.as_deref());
         let mut xml = String::new();
-        for (face, text) in self.chunks() {
+        for (face, text) in crate::kept_runs::symbol_split(&self.chunks()) {
+            let font = if face.symbol { crate::kept_runs::symbol_id() } else { font };
             let rgb = face.color.unwrap_or(style.ink);
-            let index = palette.iter().position(|&c| c == rgb).unwrap_or_else(|| {
-                palette.push(rgb);
-                palette.len() - 1
-            }) + 2;
+            // (The ink is ChemDraw's black, R11-4.)
+            let index = if rgb == style.ink { 0 } else { crate::fidelity::color_index(palette, rgb) };
             let size = face.size.unwrap_or(style.caption) * style.scale;
             xml += &format!(
                 r#"<s font="{font}" size="{size}" face="{}" color="{index}">{}</s>"#,
                 face.flags,
-                escape(text)
+                escape(&text)
             )
         }
         xml
@@ -709,19 +720,21 @@ impl Caption {
                 // (A size a .bond file can hold, review.)
                 .filter(|v| v.is_finite() && *v > 0.);
             // Colour 0 is black and 1 white before the table's own (R8-T:
-            // "CH3" red and "MgBr" color="0" in one label).
+            // "CH3" red and "MgBr" color="0" in one label). Black is the
+            // foreground ink, as it is for atoms and shapes (R11-4).
             let color = s.attribute("color").and_then(|v| v.parse::<usize>().ok()).and_then(|id| match id {
-                0 => Some([0, 0, 0]),
+                0 => Some(crate::fidelity::INK_RGB),
                 1 => Some([255, 255, 255]),
                 _ => palette.get(id - 2).copied(),
             });
             let base = (flags & 7) | style_bits;
+            let symbol = name.is_some_and(|f| crate::chemtext::is_symbol(f));
             for _ in text.chars() {
                 if faces.len() >= LIMIT {
                     return Err("Caption is too long".into());
                 }
                 // Formula runs (both script bits) are read in context below.
-                faces.push(Face { flags: base | (flags & SCRIPT), size, color });
+                faces.push(Face { flags: base | (flags & SCRIPT), size, color, symbol });
             }
             label.1 += &text;
         }
@@ -755,6 +768,9 @@ impl Caption {
             .unwrap_or(12.)
             * scale;
         label.set_baseline_anchor(at, default);
+        if styled && !crate::kept_runs::own_file(n.document().root_element()) {
+            label.2.kept_runs = crate::kept_runs::read(n, &fonts, scale, palette, &label).map(Box::new);
+        }
         Ok(label)
     }
 }

@@ -84,6 +84,11 @@ pub struct Link {
     /// (R10-3, `crate::positioning`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<crate::positioning::Kept>,
+    /// ChemDraw's own basis, Name, type and IsActive of a caption read from
+    /// a ChemDraw file (R11-L, `crate::link_basis`); `None` for captions
+    /// made in Bondpaper, which describe their whole molecule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chem: Option<crate::link_basis::Chem>,
 }
 
 fn fixed(v: f64, decimals: u8) -> String {
@@ -204,12 +209,16 @@ pub fn remap(notes: &mut [Caption], f: impl Fn(usize) -> Option<usize>) {
     for n in notes {
         let at = n.0;
         if let Some(l) = n.2.link.as_mut() {
-            match f(l.anchor) {
-                Some(a) => {
+            // A ChemDraw basis keeps the copied members (R11-L).
+            let had = crate::link_basis::has_atoms(l);
+            crate::link_basis::remap(l, &f, &|_, _| true);
+            let anchor = f(l.anchor).or_else(|| crate::link_basis::first_atom(l));
+            match anchor {
+                Some(a) if !(had && crate::link_basis::emptied(l)) => {
                     l.anchor = a;
                     l.at = at
                 }
-                None => n.2.link = None,
+                _ => n.2.link = None,
             }
         }
     }
@@ -224,8 +233,39 @@ pub fn copy_flags(src: &Doc, dst: &mut Doc, f: impl Fn(usize) -> Option<usize>) 
     }
 }
 
+/// The atom map of a merge (`transform::merge_atoms`): atoms before it, old
+/// atom to new atom, and a fingerprint of the result.
+type MergeMap = (usize, Vec<Option<usize>>, u64);
+thread_local! {
+    static MERGED: std::cell::RefCell<Option<MergeMap>> = const { std::cell::RefCell::new(None) };
+}
+
+fn atoms_fingerprint(d: &Doc) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for a in &d.atoms {
+        (a.p.x.to_bits(), a.p.y.to_bits(), &a.e).hash(&mut h)
+    }
+    d.bonds.len().hash(&mut h);
+    h.finish()
+}
+
+/// Notes the atom map of a merge of `before` atoms into `after` (review
+/// R11: a drag that drops a moved molecule onto another moves every atom
+/// and removes some in one edit, so atoms cannot be found by position).
+pub fn note_merge(before: usize, map: Vec<Option<usize>>, after: &Doc) {
+    MERGED.with(|m| *m.borrow_mut() = Some((before, map, atoms_fingerprint(after))))
+}
+
+/// The noted merge map, when it describes the edit from `old` to `new`.
+fn merge_map(old: &Doc, new: &Doc) -> Option<Vec<Option<usize>>> {
+    let (before, map, fp) = MERGED.with(|m| m.borrow_mut().take())?;
+    (before == old.atoms.len() && map.len() == before && fp == atoms_fingerprint(new)).then_some(map)
+}
+
 /// Keeps linked captions in step with an edit from `old` to `new`.
 pub fn after_edit(old: &Doc, new: &mut Doc) {
+    let merged = merge_map(old, new);
     if !new.notes.iter().any(|n| n.2.link.is_some()) {
         return;
     }
@@ -234,6 +274,9 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
         old.atoms[i].p == new.atoms[j].p && old.atoms[i].e == new.atoms[j].e
     };
     let find = |i: usize| -> Option<usize> {
+        if let Some(m) = &merged {
+            return m.get(i).copied().flatten().filter(|&j| j < new.atoms.len());
+        }
         if !removed && i < new.atoms.len() {
             return Some(i);
         }
@@ -243,6 +286,11 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
         (0..new.atoms.len()).find(|&j| same(i, j))
     };
     let mut drop = vec![];
+    let bonds: std::collections::HashSet<(usize, usize)> = if new.notes.iter().any(|n| n.2.link.as_ref().is_some_and(|l| l.chem.is_some())) {
+        new.bonds.iter().map(|b| (b.0.min(b.1), b.0.max(b.1))).collect()
+    } else {
+        Default::default()
+    };
     for k in 0..new.notes.len() {
         let Some(link) = new.notes[k].2.link.clone() else {
             continue;
@@ -254,7 +302,10 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
             }
             continue;
         }
+        // A ChemDraw basis (R11-L) is followed before the rest of the molecule.
+        let basis: Vec<usize> = crate::link_basis::atoms(old, &link);
         let survivor = std::iter::once(link.anchor)
+            .chain(basis.iter().copied().filter(|_| link.chem.is_some()))
             .chain(old.component(link.anchor))
             .find_map(|i| find(i).map(|j| (i, j)));
         let Some((was, now)) = survivor else {
@@ -266,6 +317,16 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
             note.0 = new.atoms[now].p + (link.at - old.atoms[was].p);
         }
         let mut l = link;
+        if l.chem.is_some() {
+            let had = crate::link_basis::has_atoms(&l);
+            crate::link_basis::remap(&mut l, &|i| if i < old.atoms.len() { find(i) } else { None }, &|a, b| bonds.contains(&(a.min(b), a.max(b))));
+            // A residue whose listed atoms are all deleted goes with them;
+            // it is never widened to the whole molecule.
+            if had && crate::link_basis::emptied(&l) {
+                drop.push(k);
+                continue;
+            }
+        }
         l.anchor = now;
         l.at = note.0;
         let ids = new.component(now);
@@ -355,6 +416,7 @@ impl Editor {
                     at,
                     absolute: None,
                     kept: None,
+                    chem: None,
                 });
                 d.notes.push(c);
                 added += 1
@@ -425,6 +487,7 @@ impl Editor {
                     at,
                     absolute: None,
                     kept: None,
+                    chem: None,
                 })
             }
         }

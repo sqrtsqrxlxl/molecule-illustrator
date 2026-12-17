@@ -7,10 +7,7 @@ use crate::{
 use emath::{vec2, Vec2};
 
 fn color_index(palette: &mut Vec<[u8; 3]>, rgb: [u8; 3]) -> usize {
-    palette.iter().position(|&c| c == rgb).unwrap_or_else(|| {
-        palette.push(rgb);
-        palette.len() - 1
-    }) + 2
+    crate::fidelity::color_index(palette, rgb)
 }
 fn tip_name(t: crate::figures::Tip) -> Option<&'static str> {
     use crate::figures::Tip;
@@ -203,13 +200,19 @@ pub fn to_xml(
 
 fn pen_from(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Pen {
     let mut pen = Pen::default();
-    let color = |attr: &str| {
-        n.attribute(attr)
-            .and_then(|v| v.parse::<usize>().ok())
-            .and_then(|i| i.checked_sub(2))
-            .and_then(|i| palette.get(i).copied())
+    // (Colour 1 is white: a white shape or a white fill, R11-4.)
+    let color = |attr: &str| n.attribute(attr).and_then(|v| crate::fidelity::table_color(v, palette));
+    // A shape without a colour of its own takes that of the object it is
+    // in (a curve in a blue table draws blue; verify-11), not the
+    // document's.
+    let inherited = || {
+        n.ancestors()
+            .skip(1)
+            .filter(|a| a.is_element() && a.parent_element().is_some())
+            .find_map(|a| a.attribute("color"))
+            .and_then(|v| crate::fidelity::table_color(v, palette))
     };
-    if let Some(c) = color("color") {
+    if let Some(c) = color("color").or_else(inherited) {
         pen.rgb = c
     }
     if let Some(w) = n.attribute("LineWidth").and_then(|v| v.parse::<f32>().ok()) {

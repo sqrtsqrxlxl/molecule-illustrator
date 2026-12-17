@@ -106,7 +106,34 @@ Result: 88 files, 0 failed, 2 inconclusive (left to the manual check).
 
 ## Visual check in ChemDraw (manual)
 
-Not done yet for the current files. The resaves were seen for R1–R4 on 2026-12-16, before the fixes; the 2026-12-17 attempt stopped when ChemDraw's streaming server hung. None of the 38 ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1, rows 01–38) exists yet. Follow tools/chemdraw_check.md, part 2, and record one row per file:
+ChemDraw 23, checked by the lead in ChemDraw's own window. Sessions:
+
+- 2026-12-16 (reverse check 1): the resaves of that day's build. It found R1–R4.
+- 2026-12-17 (reverse check 2): the 36 Samples resaved by build c16e070, plus mapped_reaction.
+- 2026-12-17 (round-10 resaves): built from 6becc24, compared side by side with the originals.
+
+Much of the 2026-12-17 time was lost when ChemDraw's streaming server hung, so tools/chemdraw_check.md part 2 is not complete. Still open: checklist B5 (the edited case), B7 (the CDX resaves), and C–G.
+
+ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1, rows 01–38): 1 of 38 is present, 33_document_properties (.cdx and .cdxml). `tests_r7_3` and `tests_r11_3` check it property by property.
+
+Bondpaper resaves of the Samples since round 11 have not been opened in the window yet. Their re-check list is in the round-11 package reports.
+
+"Not recorded" means that column was not noted in that session.
 
 | File | Opens without a warning | Analysis formula / MW | Looks equivalent | Notes |
 |---|---|---|---|---|
+| Alcohol Metabolism (c16e070 resave) | not recorded | not recorded | yes | R1 fixed: structures and text are above the gradient background. R2 fixed: the drawing stays on its page and "Excess ethanol…" fits. |
+| example_illustrations (c16e070) | yes, no "objects will not fit" prompt | not recorded | yes | R2 fixed: a new drawing two pages wide. |
+| Carbon Hybridization (c16e070 resave) | not recorded | not recorded | yes | R3 fixed: no red warning boxes. The caption overlaps are also in the original. |
+| Stereoisomerism (c16e070 resave) | not recorded | not recorded | yes, except the footer | R3 fixed: Newman front bonds present, no boxed atoms, axial and planar chirality clean. R5: α, β, Δ, Λ, ξ were written as Unicode instead of Symbol-font runs; fixed in round 11 (R11-2), not yet rechecked. |
+| Text size (c16e070 resaves) | — | — | yes | R4 fixed. |
+| mapped_reaction.cdx and .cdxml | not recorded | not recorded | yes | R6: the CDX atom-map tags 0x0c08/0x0c09 were swapped; fixed in 0612c02. Saved again from ChemDraw as CDXML, both keep the map pairs 2→5, 3→6, 4→7. |
+| Citric Acid Cycle (6becc24 resave) | not recorded | not recorded | yes | R7: the legend captions were squeezed (LineHeight="auto" was dropped and the document's CaptionLineHeight applied instead). Fixed in 6becc24; now identical. |
+| Cyclic Peptide (6becc24 resave) | not recorded | not recorded | no | R8: the ring-closure bond (Connectivity="Cyclic") is routed through the phenyl instead of around the residues. The cause was residue `<chemicalproperty>` elements written with the whole molecule as basis, IsActive="no" and no Name. Fixed in round 11 (R11-L); recheck the round-11 resave. |
+| Human Insulin (6becc24 resave) | not recorded | not recorded | no | R9: the gel axis shows "log(Mass/kDa)" linear 1.00–6.00, and the bands are dots labelled "2.30" and so on. The gel is written in Bondpaper's vocabulary instead of ChemDraw's. Open. |
+| pBI Plasmid (6becc24 resave) | not recorded | not recorded | yes, except the label font | R10: the plasmid marker labels change from Times New Roman to Arial. Fixed in round 11 (R11-2); not yet rechecked. |
+| Pituitary Hormones (6becc24 resave) | not recorded | not recorded | yes | Labels, residue boxes and stereo match. |
+| Vasopressin Peptides (6becc24 resave) | not recorded | not recorded | yes | The table, sequences and pictures match. |
+| PTEN Pathway (6becc24 resave) | not recorded | not recorded | yes | |
+| Solid-phase Peptide Synthesis (6becc24 resave) | not recorded | not recorded | yes | |
+| Endocrine System (6becc24 resave) | not recorded | not recorded | yes | |

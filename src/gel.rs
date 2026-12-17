@@ -83,6 +83,10 @@ pub struct Band {
     /// (R10-3, `crate::gel_marker`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker: Option<Box<crate::gel_marker::BandMarker>>,
+    /// ChemDraw's band attributes Bondpaper does not model (`CurveType`),
+    /// written back as read (verify-11, `crate::gel_values::KEPT_BAND`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<(String, String)>,
 }
 impl Default for Band {
     fn default() -> Self {
@@ -97,6 +101,7 @@ impl Default for Band {
             label_offset: V::ZERO,
             marked: false,
             marker: None,
+            kept: vec![],
         }
     }
 }
@@ -131,6 +136,10 @@ pub struct Gel {
     pub border: bool,
     pub transparent: bool,
     pub band_color: [u8; 3],
+    /// ChemDraw's plate attributes Bondpaper does not model (`UnitID`,
+    /// `AxisWidth`, `LabelsAngle`), written back as read (verify-11).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<(String, String)>,
 }
 impl Default for Gel {
     fn default() -> Self {
@@ -203,6 +212,7 @@ impl Gel {
             border: true,
             transparent: false,
             band_color: [40, 60, 110],
+            kept: vec![],
         };
         if n >= 2 {
             g.fill_ladder(0)
@@ -645,9 +655,8 @@ impl Gel {
             format!("{} {}", num(q.x), num(q.y))
         };
         let [a, b, c, e] = self.corners();
-        let (lo, hi) = self.range();
         let mut s = format!(
-            r#"<gepplate id="{id}" TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" ShowBorders="{}" ShowScale="{}" ShowLaneLabels="{}" Transparent="{}" Units="{}" MinRange="{}" MaxRange="{}" BondpaperMassRange="{} {}" BondpaperDistanceRange="{} {}" BondpaperWell="{}" BondpaperBottom="{}"{}>"#,
+            r#"<gepplate id="{id}" TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" ShowBorders="{}" ShowScale="{}" BondpaperLaneLabels="{}"{} BondpaperUnits="{}" StartRange="{}" EndRange="{}" BondpaperMassRange="{} {}" BondpaperDistanceRange="{} {}" BondpaperWell="{}" BondpaperBottom="{}"{}{}>"#,
             pt(a),
             pt(b),
             pt(c),
@@ -655,17 +664,19 @@ impl Gel {
             yes(self.border),
             yes(self.show_scale),
             yes(self.lane_labels),
-            yes(self.transparent),
+            if self.transparent { r#" Transparent="yes""# } else { "" },
             self.units.key(),
-            num(lo),
-            num(hi),
+            // ChemDraw places bands by value over this range (verify-11).
+            num(self.mass_range[0]),
+            num(self.mass_range[1]),
             self.mass_range[0],
             self.mass_range[1],
             self.dist_range[0],
             self.dist_range[1],
             num(self.well * k),
             num(self.bottom * k),
-            crate::files::color_attribute(Some(self.band_color), colors)
+            crate::files::color_attribute(Some(self.band_color), colors),
+            crate::gel_values::kept_xml(&self.kept)
         );
         *id += 1;
         for (l, lane) in self.lanes.iter().enumerate() {
@@ -674,14 +685,15 @@ impl Gel {
             *id += 1;
             for (b, band) in lane.bands.iter().enumerate() {
                 s += &format!(
-                    r#"<gepband id="{id}"{} Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}{}/>"#,
+                    r#"<gepband id="{id}"{} BondpaperT="{}" Width="{}" Height="{}" BondpaperShowSize="{}" BondpaperStyle="{}"{}{}{}{}/>"#,
                     crate::gel_values::band_attrs(self, band),
                     band.t,
-                    self.mass(band.t),
-                    num(band.width),
-                    num(band.height * k),
+                    // ChemDraw's CDX coordinates (1/65536 pt), verify-11.
+                    crate::gel_values::fixed(band.width * self.pitch() * k),
+                    crate::gel_values::fixed(band.height * k),
                     yes(band.show_size),
                     band.style.key(),
+                    crate::gel_values::kept_xml(&band.kept),
                     crate::files::color_attribute(band.color, colors),
                     band.image
                         .as_ref()
@@ -733,9 +745,11 @@ impl Gel {
         g.bottom = g.bottom.clamp(0., room * 0.5);
         g.border = on("ShowBorders", true);
         g.show_scale = on("ShowScale", true);
-        g.lane_labels = on("ShowLaneLabels", true);
+        g.lane_labels = on("BondpaperLaneLabels", on("ShowLaneLabels", true));
         g.transparent = on("Transparent", false);
-        g.units = n.attribute("Units").and_then(Units::from_key).unwrap_or_default();
+        g.units = n.attribute("BondpaperUnits").or(n.attribute("Units")).and_then(Units::from_key).unwrap_or_default();
+        g.kept = crate::gel_values::kept(n, crate::gel_values::KEPT_PLATE);
+        let pitch = g.size.x / n.children().filter(|l| l.has_tag_name("geplane")).take(64).count().max(1) as f32;
         if let Some(v) = nums("BondpaperMassRange").filter(|v| v.len() == 2) {
             g.mass_range = [v[0], v[1]]
         } else if let (Some(lo), Some(hi)) = (f(n, "MinRange"), f(n, "MaxRange")) {
@@ -752,6 +766,9 @@ impl Gel {
         crate::gel_values::read_plate(n, scale, &mut g);
         if let Some(c) = read_color(n, colors) {
             g.band_color = c
+        } else if n.attribute("BondpaperMassRange").is_none() {
+            // ChemDraw's plate without a colour draws in the foreground.
+            g.band_color = [0, 0, 0]
         }
         let lanes: Vec<GelLane> = n
             .children()
@@ -769,12 +786,13 @@ impl Gel {
                     .filter(|b| b.has_tag_name("gepband"))
                     .take(64)
                     .map(|b| Band {
-                        t: f(b, "Value")
+                        t: f(b, "BondpaperT")
+                            .or_else(|| f(b, "Value"))
                             .or_else(|| f(b, "Mass").and_then(|m| g.t_of_mass(m)))
                             .or_else(|| crate::gel_values::band_t(b, &g))
                             .unwrap_or(0.5)
                             .clamp(0., 1.),
-                        width: f(b, "Width").unwrap_or(0.7).clamp(0.1, 1.),
+                        width: crate::gel_values::band_width(b, pitch / scale.max(1e-6)).unwrap_or(0.7).clamp(0.1, 1.),
                         height: crate::gel_values::band_height(b).map_or(4., |h| h * scale).clamp(1., 30.),
                         style: b
                             .attribute("BondpaperStyle")
@@ -793,6 +811,7 @@ impl Gel {
                             .filter(|v| v.is_finite() && v.abs().max_elem() <= 500.)
                             .unwrap_or(V::ZERO),
                         marker: None,
+                        kept: crate::gel_values::kept(b, crate::gel_values::KEPT_BAND),
                     })
                     .collect(),
             })

@@ -101,6 +101,9 @@ pub struct KeptTag {
     /// Text size in drawing units.
     pub size: f32,
     pub visible: bool,
+    /// Text colour (none: black), R11-4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
 }
 
 /// Exact arrowhead geometry in ChemDraw units (hundredths of the arrow's
@@ -604,8 +607,10 @@ fn stereo_tag(item: Option<&(V, String)>, pos: &dyn Fn(V) -> String) -> String {
 fn tags_xml(d: &Doc, j: usize, pos: &dyn Fn(V) -> String, k: f32) -> String {
     let mut s = String::new();
     for t in d.display.tags.iter().filter(|t| t.atom == j) {
+        // (A colour gets its index when the file is finished, R11-4.)
+        let color = t.color.map_or(String::new(), |c| format!(r#" color="{}""#, crate::fidelity::rgb_value(c)));
         s += &format!(
-            r#"<objecttag TagType="Unknown" Name="{}"{}><t p="{}" CaptionLineHeight="variable"><s font="3" size="{}">{}</s></t></objecttag>"#,
+            r#"<objecttag TagType="Unknown" Name="{}"{}><t p="{}"{color} CaptionLineHeight="variable"><s font="3" size="{}"{color}>{}</s></t></objecttag>"#,
             escape(&t.name),
             if t.visible { "" } else { r#" Visible="no""# },
             pos(d.atoms[j].p + t.offset),
@@ -794,15 +799,38 @@ pub fn page_xml(
         }
         let mut members = d.component(l.anchor);
         members.sort_unstable();
-        let mut basis: Vec<usize> = members.iter().map(|&a| a + 2).collect();
-        for b in &d.bonds {
-            if members.binary_search(&b.0).is_ok() {
-                if let Some(&id) = bond_ids.get(&(b.0.min(b.1), b.0.max(b.1))) {
-                    basis.push(id)
+        // R11-L: ChemDraw's own basis (a residue's atoms and bonds) while
+        // any of it is left; else the whole molecule.
+        let kept = crate::link_basis::ids(d, l, &|a, b| bond_ids.get(&(a.min(b), a.max(b))).copied(), fragment.get(l.anchor).copied());
+        let basis = kept.clone().unwrap_or_else(|| {
+            let mut basis: Vec<usize> = members.iter().map(|&a| a + 2).collect();
+            for b in &d.bonds {
+                if members.binary_search(&b.0).is_ok() {
+                    if let Some(&id) = bond_ids.get(&(b.0.min(b.1), b.0.max(b.1))) {
+                        basis.push(id)
+                    }
                 }
             }
+            basis
+        });
+        // ChemDraw's reference box is that of the basis atoms.
+        let members = if kept.is_some() { crate::link_basis::atoms(d, l) } else { members };
+        let chem = l.chem.as_ref().filter(|_| kept.is_some());
+        let active = match chem {
+            Some(c) if c.auto == l.auto => c.active,
+            _ => Some(l.auto && l.prop == Prop::Name),
+        };
+        let mut stated = String::new();
+        if let Some(name) = chem.and_then(|c| c.name.as_ref()) {
+            stated += &format!(r#" Name="{}""#, crate::files::escape(name))
         }
-        let active = l.auto && l.prop == Prop::Name;
+        // (In ChemDraw's order: Name, IsActive, Type, positioning, basis;
+        // R11-0.)
+        if let Some(on) = active {
+            stated += &format!(r#" ChemicalPropertyIsActive="{}""#, if on { "yes" } else { "no" })
+        }
+        let kind = chem.and_then(|c| c.kind).unwrap_or(u32::from(prop_type(l.prop)));
+        stated += &format!(r#" ChemicalPropertyType="{kind}""#);
         // R9-X: absolute or offset positioning, with the caption's point
         // (absolute) or its offset from the structure's centre.
         let positioning = match l.absolute {
@@ -822,13 +850,12 @@ pub fn page_xml(
             }
         };
         s += &format!(
-            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}" ChemicalPropertyType="{}" ChemicalPropertyIsActive="{}" BasisObjects="{}"{positioning} BondpaperProperty="{:?}" BondpaperActive="{}" BondpaperDecimals="{}"/>"#,
-            prop_type(l.prop),
-            if active { "yes" } else { "no" },
+            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}"{stated}{positioning} BasisObjects="{}" BondpaperProperty="{:?}" BondpaperActive="{}" BondpaperDecimals="{}"{}/>"#,
             basis.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
             l.prop,
             if l.auto { "yes" } else { "no" },
-            l.decimals
+            l.decimals,
+            if chem.is_some() { r#" BondpaperBasis="yes""# } else { "" }
         );
         *next += 1
     }
@@ -1077,6 +1104,10 @@ pub fn read(
                 offset: p * scale - d.atoms[i].p,
                 size: size.clamp(1., 200.),
                 visible,
+                color: t
+                    .attribute("color")
+                    .or_else(|| t.descendants().find(|s| s.has_tag_name("s")).and_then(|s| s.attribute("color")))
+                    .and_then(|v| crate::fidelity::table_color(v, &palette)),
             })
         }
     }
@@ -1155,11 +1186,12 @@ pub fn read(
         .filter(|o| o.1 == Kind::Note)
         .filter_map(|&(node, _, i)| Some((doc.get_node(node)?.attribute("id")?, i)))
         .collect();
+    let mut basis_ids = None;
     for c in root.descendants().filter(|n| n.has_tag_name("chemicalproperty")) {
         let Some(&note) = c.attribute("ChemicalPropertyDisplayID").and_then(|id| note_of.get(id.trim())) else {
             continue;
         };
-        let Some(anchor) = c
+        let Some(first) = c
             .attribute("BasisObjects")
             .unwrap_or("")
             .split_whitespace()
@@ -1167,7 +1199,7 @@ pub fn read(
         else {
             continue;
         };
-        if note >= d.notes.len() || anchor >= d.atoms.len() || d.notes[note].2.link.is_some() {
+        if note >= d.notes.len() || first >= d.atoms.len() || d.notes[note].2.link.is_some() {
             continue;
         }
         let prop = prop_from(c);
@@ -1181,6 +1213,12 @@ pub fn read(
             .unwrap_or(2)
             .min(6);
         let at = d.notes[note].0;
+        // R11-L: ChemDraw's basis, Name, type and IsActive as read.
+        let ids = basis_ids.get_or_insert_with(|| crate::link_basis::Ids::new(root));
+        let chem = crate::link_basis::read(c, d, ids, map, auto);
+        let mut link = Link { prop, anchor: first, auto, decimals, at, absolute: None, kept: None, chem };
+        link.anchor = crate::link_basis::first_atom(&link).filter(|&a| a < d.atoms.len()).unwrap_or(first);
+        let basis_atoms = crate::link_basis::atoms(d, &link);
         let absolute = match c.attribute("PositioningType").map(str::trim) {
             Some("absolute") => Some(true),
             Some("offset") => Some(false),
@@ -1191,10 +1229,10 @@ pub fn read(
             let v: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
             (v.len() == 2).then(|| vec2(v[0], v[1])).filter(|v| v.is_finite())
         })) {
-            (Some(false), Some(off)) => crate::positioning::read(d, anchor, d.notes[note].baseline_anchor(d.style.caption), off * scale),
+            (Some(false), Some(off)) => crate::positioning::read(d, &basis_atoms, d.notes[note].baseline_anchor(d.style.caption), off * scale),
             _ => None,
         };
-        d.notes[note].2.link = Some(Link { prop, anchor, auto, decimals, at, absolute, kept })
+        d.notes[note].2.link = Some(Link { absolute, kept, ..link })
     }
 }
 /// True for a node whose inner fragment Bondpaper expanded (its id then

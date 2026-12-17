@@ -251,14 +251,11 @@ pub(crate) fn number(n: roxmltree::Node, k: &str) -> Option<f32> {
 }
 /// A CDXML colour index (`palette[i - 2]`).
 pub(crate) fn color(n: roxmltree::Node, k: &str, palette: &[[u8; 3]]) -> Option<[u8; 3]> {
-    n.attribute(k)?.trim().parse::<usize>().ok()?.checked_sub(2).and_then(|i| palette.get(i).copied())
+    crate::fidelity::table_color(n.attribute(k)?, palette)
 }
 /// A colour's CDXML index in the colour table being written.
 pub(crate) fn color_index(palette: &mut Vec<[u8; 3]>, rgb: [u8; 3]) -> usize {
-    palette.iter().position(|&c| c == rgb).unwrap_or_else(|| {
-        palette.push(rgb);
-        palette.len() - 1
-    }) + 2
+    crate::fidelity::color_index(palette, rgb)
 }
 /// Fill as ChemDraw writes it: `FillType`, or the value a CDX file stores
 /// under the same property number as `ArrowheadType` (1 = none, 2 = solid).

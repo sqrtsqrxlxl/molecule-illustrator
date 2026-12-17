@@ -194,7 +194,7 @@ fn linked_caption_positioning_round_trips_and_absolute_stays_put() {
     use crate::linked::{Link, Prop};
     let mut d = Doc::from_smiles("CCO").unwrap();
     let mut c = crate::captions::Caption::plain(eframe::egui::vec2(40., 80.), "C2H6O".into());
-    c.2.link = Some(Link { prop: Prop::Formula, anchor: 0, auto: true, decimals: 2, at: c.0, absolute: Some(true), kept: None });
+    c.2.link = Some(Link { prop: Prop::Formula, anchor: 0, auto: true, decimals: 2, at: c.0, absolute: Some(true), kept: None, chem: None });
     d.notes.push(c);
     let xml = d.cdxml();
     assert!(xml.contains(r#"PositioningType="absolute""#), "{xml}");

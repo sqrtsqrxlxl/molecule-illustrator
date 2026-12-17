@@ -436,9 +436,13 @@ pub fn merge_atoms(d: &mut Doc, pairs: &[(usize, usize)]) -> Vec<usize> {
     gone.sort_unstable();
     gone.dedup();
     d.remove(gone.clone());
-    (0..n)
+    let map: Vec<usize> = (0..n)
         .map(|i| to[i] - gone.partition_point(|&g| g < to[i]))
-        .collect()
+        .collect();
+    // Linked captions follow their atoms through the merge (review R11).
+    let hint = (0..n).map(|i| gone.binary_search(&to[i]).is_err().then_some(map[i])).collect();
+    crate::linked::note_merge(n, hint, d);
+    map
 }
 
 /// After a move: atoms of `ids` dropped onto other atoms merge into them.

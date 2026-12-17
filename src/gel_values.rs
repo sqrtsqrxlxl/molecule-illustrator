@@ -27,6 +27,7 @@ fn num(n: roxmltree::Node, k: &str) -> Option<f32> {
 /// Reads ChemDraw's range into a gel that has no Bondpaper range.
 pub fn read_plate(n: roxmltree::Node, scale: f32, g: &mut Gel) {
     if n.attribute("BondpaperMassRange").is_some() || n.attribute("MinRange").is_some() {
+        // (Bondpaper's own range; its StartRange/EndRange say the same.)
         return;
     }
     let (Some(lo), Some(hi)) = (num(n, "StartRange"), num(n, "EndRange")) else { return };
@@ -57,7 +58,7 @@ fn show_value(b: roxmltree::Node) -> bool {
 }
 /// Bondpaper prints the size: its own flag, or ChemDraw's without a marker.
 pub fn shows_size(b: roxmltree::Node) -> bool {
-    match b.attribute("ShowSize") {
+    match b.attribute("BondpaperShowSize").or(b.attribute("ShowSize")) {
         Some(v) => v == "yes",
         None => show_value(b) && !has_marker(b),
     }
@@ -67,6 +68,43 @@ pub fn shows_size(b: roxmltree::Node) -> bool {
 pub fn marked(b: roxmltree::Node) -> bool {
     show_value(b) && !shows_size(b)
 }
+/// ChemDraw plate and band attributes Bondpaper does not model, kept as
+/// read (verify-11).
+pub const KEPT_PLATE: &[&str] = &["UnitID", "AxisWidth", "LabelsAngle"];
+pub const KEPT_BAND: &[&str] = &["CurveType"];
+
+/// The attributes `names` of `n` that are short plain numbers.
+pub fn kept(n: roxmltree::Node, names: &[&str]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .filter_map(|k| {
+            let v = n.attribute(*k)?.trim();
+            (v.len() <= 16 && v.parse::<f64>().is_ok_and(f64::is_finite)).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// ` name="value"` for each kept attribute that is still a plain number.
+pub fn kept_xml(kept: &[(String, String)]) -> String {
+    kept.iter()
+        .filter(|(k, v)| (KEPT_PLATE.contains(&k.as_str()) || KEPT_BAND.contains(&k.as_str())) && v.len() <= 16 && v.parse::<f64>().is_ok_and(f64::is_finite))
+        .map(|(k, v)| format!(r#" {k}="{v}""#))
+        .collect()
+}
+
+/// A length in points as a CDX coordinate (1/65536 pt), as ChemDraw
+/// writes a band's `Width` and `Height`.
+pub fn fixed(pt: f32) -> i64 {
+    (pt * 65536.).round().clamp(0., i32::MAX as f32) as i64
+}
+
+/// Band width as a fraction of a lane `pitch` points wide: ChemDraw
+/// writes it in 1/65536 pt, Bondpaper's older files as the fraction.
+pub fn band_width(b: roxmltree::Node, pitch: f32) -> Option<f32> {
+    let w = num(b, "Width")?;
+    Some(if w > 4096. { w / 65536. / pitch.max(1e-3) } else { w })
+}
+
 /// Band height in points: ChemDraw writes it in 1/65536 pt.
 pub fn band_height(b: roxmltree::Node) -> Option<f32> {
     let h = num(b, "Height")?;
@@ -110,6 +148,6 @@ mod tests {
             assert!((back.gels[0].mass(b[0].t) - 10.).abs() < 0.01 && b[0].show_size && !b[1].show_size);
         }
         let out = d.cdxml();
-        assert!(out.contains(r#"BandValue="10" ShowValue="yes""#) && out.contains(r#"BandValue="100" Value"#), "{out}");
+        assert!(out.contains(r#"BandValue="10" ShowValue="yes""#) && out.contains(r#"BandValue="100" BondpaperT"#), "{out}");
     }
 }

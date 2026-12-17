@@ -39,6 +39,9 @@ pub struct Label {
     /// Other `<t>` attributes (justification…), written back unchanged.
     #[serde(default)]
     pub extra: Vec<(String, String)>,
+    /// Font name of the text as read (R11-2); `None` is Arial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
 }
 
 /// A region: an arc arrow along the ring.
@@ -102,6 +105,10 @@ pub struct PlasmidMap {
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub extra: Vec<(String, String)>,
+    /// ChemDraw's `<plasmidmap>` stated no `BoundingBox`: none is written
+    /// for it (ChemDraw works its bounds out; verify-11).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbounded: bool,
 }
 impl PlasmidMap {
     pub fn valid(&self) -> bool {
@@ -210,6 +217,7 @@ fn read_label(t: roxmltree::Node, f: &Figure, scale: f32, palette: &[[u8; 3]]) -
         anchor,
         rgb: first.and_then(|s| color(s, "color", palette)),
         extra,
+        font: first.and_then(|s| crate::fonts::read_table(t.document()).remove(s.attribute("font")?)).filter(|f| crate::kept_runs::sane_name(f)),
     })
 }
 fn keep(n: roxmltree::Node, skip: &[&str]) -> Vec<(String, String)> {
@@ -267,6 +275,7 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
         base_pairs: bp,
         ring: ring.is_some(),
         extra: keep(n, &["id", "p", "RingRadius", "NumberBasePairs", "BoundingBox", "Z", "color", "LineWidth"]),
+        unbounded: !n.has_attribute("BoundingBox"),
         ..Default::default()
     };
     map.title = n.children().find(|c| c.has_tag_name("t")).and_then(|t| read_label(t, &f, scale, palette));
@@ -478,10 +487,11 @@ fn label_xml(f: &Figure, l: &Label, next: &mut usize, at: &dyn Fn(V) -> V, k: f3
     let c = world(f, l.at);
     let color = l.rgb.map_or(String::new(), |rgb| format!(r#" color="{}""#, color_index(palette, rgb)));
     format!(
-        r#"<t id="{id}" p="{}" BoundingBox="{}"{}><s font="3" size="{}"{color}>{}</s></t>"#,
+        r#"<t id="{id}" p="{}" BoundingBox="{}"{}><s font="{}" size="{}"{color}>{}</s></t>"#,
         pt(at(c + l.anchor)),
         bbox(label_box(f, l), at),
         attrs(&l.extra, &[]),
+        crate::kept_runs::noted_id(l.font.as_deref()),
         crate::cdxml_doc::num(l.size * k),
         escape(&l.text)
     )
@@ -491,11 +501,13 @@ pub fn to_xml(f: &Figure, p: &PlasmidMap, next: &mut usize, at: &dyn Fn(V) -> V,
     *next += 1;
     let r = f.x.length();
     let mut x = format!(
-        r#"<plasmidmap id="{id}" p="{}" RingRadius="{}" BoundingBox="{}""#,
+        r#"<plasmidmap id="{id}" p="{}" RingRadius="{}""#,
         pt(at(f.center)),
         (r * k * 65536.).round().clamp(0., i32::MAX as f32) as i64,
-        bbox(crate::bioshapes::extent(f), at)
     );
+    if !p.unbounded {
+        x += &format!(r#" BoundingBox="{}""#, bbox(crate::bioshapes::extent(f), at))
+    }
     if let Some(n) = p.base_pairs {
         x += &format!(r#" NumberBasePairs="{n}""#)
     }
@@ -555,6 +567,10 @@ pub fn to_xml(f: &Figure, p: &PlasmidMap, next: &mut usize, at: &dyn Fn(V) -> V,
         }
         let rad = r + g.offset;
         let pts: Vec<V> = region_outline(f, g);
+        // The region's own frame: an offset region's axes reach its own
+        // ring (ring radius + offset), as ChemDraw writes them (verify-11).
+        let s = if r > 1e-6 { rad / r } else { 1. };
+        let frame = format!(r#" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0""#, pt(c), pt(at(f.center + f.x * s)), pt(at(f.center + f.y * s)));
         x += &format!(
             r#"<plasmidregion id="{rid}" BoundingBox="{}" color="{}" FillType="{}"{bp} Head3D="{} 0" Tail3D="{} 0"{frame}{}/>"#,
             bbox(pts, at),

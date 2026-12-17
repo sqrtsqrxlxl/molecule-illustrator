@@ -200,6 +200,8 @@ const READ_TAGS: &[&str] = &[
     "spectrum",
     // R7-1: linked captions.
     "chemicalproperty",
+    // R11-3: document properties in ChemDraw's form.
+    "DocumentProperties", "Property",
 ];
 /// Objects in CDXML text that Bondpaper drops on reading, as "2 spectrum,
 /// 1 curve" (element name and count), or `None`.

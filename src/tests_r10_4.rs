@@ -42,10 +42,11 @@ fn every_type_and_rule_round_trips_through_bond_cdxml_and_cdx() {
     // .bond
     let json = serde_json::to_string(&d).unwrap();
     assert_eq!(Doc::parse(&json, "bond").unwrap().properties, d.properties);
-    // CDXML: Type and Rule by name, Required kept for older readers.
+    // CDXML: ChemDraw's form since R11-3 (rule by name, types String /
+    // Integer / Float, the value as the element's text).
     let xml = d.cdxml();
-    assert!(xml.contains(r#"Type="Whole Number" Value="-11" Rule="Recommended" Required="no""#), "{xml}");
-    assert!(xml.contains(r#"Type="Decimal" Value="2.05" Rule="Required" Required="yes""#), "{xml}");
+    assert!(xml.contains(r#"Rule="Recommended" Type="Integer">-11</Property>"#), "{xml}");
+    assert!(xml.contains(r#"Rule="Required" Type="Float">2.05</Property>"#), "{xml}");
     assert!(xml.contains(r#"Type="String""#) && xml.contains(r#"Rule="Optional""#));
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().properties, d.properties);
     // CDX
@@ -121,14 +122,13 @@ fn old_bond_and_cdxml_properties_are_upgraded() {
     let mut list = vec![DocProperty { name: "N".into(), kind: Number, value: "-3".into(), required: false, rule: None }];
     crate::migrate::upgrade_doc_properties(&mut list);
     assert_eq!(list[0], DocProperty::new("N", WholeNumber, "-3", Optional));
-    // A CDXML written before R10-4 (no Rule attribute).
-    let mut d = Doc::from_smiles("CC").unwrap();
-    d.properties = vec![DocProperty::new("X", String, "1", Optional)];
-    let xml = d.cdxml().replace(r#"Type="String" Value="1" Rule="Optional" Required="no""#, r#"Type="Number" Value="1.25" Required="yes""#);
-    assert!(xml.contains(r#"Type="Number""#));
+    // A CDXML written before R10-4 (no Rule attribute). Bondpaper writes
+    // ChemDraw's form since R11-3, so the older form is written by hand.
+    let old = |attrs: &str| format!(r#"<CDXML><page id="1"><property id="2" Name="X" {attrs}/></page></CDXML>"#);
+    let xml = old(r#"Type="Number" Value="1.25" Required="yes""#);
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().properties, vec![DocProperty::new("X", Decimal, "1.25", Required)]);
     // Rule wins over the Required flag when both are present.
-    let xml = d.cdxml().replace(r#"Rule="Optional" Required="no""#, r#"Rule="Recommended" Required="yes""#);
+    let xml = old(r#"Type="String" Value="1" Rule="Recommended" Required="yes""#);
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().properties[0].effective_rule(), Recommended);
 }
 
@@ -189,10 +189,12 @@ fn required_blocks_save_recommended_does_not() {
     std::fs::write(&path, serde_json::to_string(&Doc::from_smiles("CCO").unwrap()).unwrap()).unwrap();
     let mut e = Editor::default();
     e.load(path.clone()).unwrap();
-    // An empty Recommended property: Save goes ahead.
+    // An empty Recommended property: Save asks, and Save Anyway goes
+    // ahead (R11-3; it went ahead silently before).
     e.set_doc_properties(vec![DocProperty::new("Notes", PropType::String, "", PropRule::Recommended)]);
     e.exec(Cmd::Save, &ctx);
     assert!(e.r55.props.is_none(), "no dialog for a recommended property");
+    e.answer_recommended(crate::docprops::RecommendedAnswer::SaveAnyway);
     let saved = Doc::parse(&std::fs::read_to_string(&path).unwrap(), "bond").unwrap();
     assert_eq!(saved.properties, e.doc.properties);
     // An empty Required one: Save holds and opens the dialog.

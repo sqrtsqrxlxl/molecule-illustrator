@@ -243,8 +243,9 @@ pub fn cdxml_table<'a>(names: impl Iterator<Item = Option<&'a str>>) -> String {
     }
     let mut s = String::from("<fonttable>");
     for (id, name) in seen {
+        // ChemDraw names no character set for the Symbol font (R11-2).
         let charset = if name.eq_ignore_ascii_case("symbol") {
-            "Symbol"
+            "Unknown"
         } else {
             "iso-8859-1"
         };

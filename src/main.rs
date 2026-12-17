@@ -9,6 +9,8 @@ mod attach;
 mod bonds;
 mod cage;
 mod captions;
+mod kept_runs;
+mod kept_fonts;
 mod capwrap;
 mod chemtext;
 mod labeltext;
@@ -43,6 +45,7 @@ mod gel_values;
 mod positioning;
 mod plasmid_marker;
 mod gel_marker;
+mod fidelity;
 mod fills;
 mod print;
 mod pagedef;
@@ -72,6 +75,7 @@ mod isotopes;
 mod label_attach;
 mod labels;
 mod linked;
+mod link_basis;
 mod iupac;
 mod iupac_ext;
 mod inchi;
@@ -706,3 +710,15 @@ mod tests_r10_5;
 mod tests_r10_v;
 #[cfg(test)]
 mod tests_r10_review;
+#[cfg(test)]
+mod tests_r11_l;
+#[cfg(test)]
+mod tests_r11_a2;
+#[cfg(test)]
+mod tests_r11_3;
+#[cfg(test)]
+mod tests_r11_a4;
+#[cfg(test)]
+mod tests_r11_0;
+#[cfg(test)]
+mod tests_verify11;

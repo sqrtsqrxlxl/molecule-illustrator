@@ -760,6 +760,7 @@ fn label(at: Vec2, text: &str, size: f32, flags: u8) -> Caption {
                     flags,
                     size: Some(size),
                     color: None,
+                    ..Default::default()
                 },
             )],
             ..Default::default()
