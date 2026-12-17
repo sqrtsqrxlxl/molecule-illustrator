@@ -319,3 +319,19 @@ fn old_documents_and_bondpaper_presets_are_unchanged() {
     let json = serde_json::to_string(&Doc::from_smiles("CCO").unwrap()).unwrap();
     assert!(!json.contains("display") && !json.contains("attach"));
 }
+
+#[test]
+fn a_manual_atom_map_is_written_under_chemdraws_manual_cdx_tag() {
+    // ChemDraw 23 reads CDX tag 0x0c08 as the automatic map and 0x0c09 as
+    // the manual one (checked in ChemDraw on 2026-12-17).
+    let d = Doc::from_smiles("[CH3:1][CH2:2][OH:3]>>[CH3:1][CH:2]=[O:3]").unwrap();
+    let xml = d.cdxml();
+    assert!(xml.contains("ReactionStepAtomMapManual="), "{xml}");
+    assert!(!xml.contains("ReactionStepAtomMapAuto="), "{xml}");
+    let cdx = d.to_cdx().unwrap();
+    let has = |t: u16| cdx.windows(2).any(|w| w == t.to_le_bytes());
+    assert!(has(0x0c09), "manual map tag missing");
+    assert!(!has(0x0c08), "manual map written under the automatic tag");
+    let back = via_cdx(&d);
+    assert!(back.cdxml().contains("ReactionStepAtomMapManual="));
+}

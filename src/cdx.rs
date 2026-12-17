@@ -526,8 +526,11 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("ReactionStepObjectsAboveArrow", 0x0c05, IdList),
     ("ReactionStepObjectsBelowArrow", 0x0c06, IdList),
     ("ReactionStepAtomMap", 0x0c07, IdList),
-    ("ReactionStepAtomMapManual", 0x0c08, IdList),
-    ("ReactionStepAtomMapAuto", 0x0c09, IdList),
+    // 0x0c08 is the automatic map and 0x0c09 the manual one: confirmed on
+    // 2026-12-17 by opening a Bondpaper CDX in ChemDraw 23 and saving it as
+    // CDXML (a map written under 0x0c08 came back as ReactionStepAtomMapAuto).
+    ("ReactionStepAtomMapAuto", 0x0c08, IdList),
+    ("ReactionStepAtomMapManual", 0x0c09, IdList),
     // Display attributes (R7-1). Numbers checked against the CDX in the
     // installed ChemDraw templates: 0x0205 on texts holds degrees × 65536,
     // 0x0705 on node labels 1–5 (Left, Center, Right, Above, Below), the
