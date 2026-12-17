@@ -368,10 +368,11 @@ fn xml_counts(text: &str) -> [usize; 3] {
     }
     let captions = x
         .descendants()
-        // Texts inside a plasmid map belong to the map (R6-5).
+        // Texts inside a plasmid map belong to the map (R6-5), and value
+        // markers to their gel band (R10-3).
         .filter(|n| {
             n.has_tag_name("t")
-                && !n.ancestors().any(|a| a.has_tag_name("n") || a.has_tag_name("objecttag") || a.has_tag_name("plasmidmap"))
+                && !n.ancestors().any(|a| a.has_tag_name("n") || a.has_tag_name("objecttag") || a.has_tag_name("plasmidmap") || a.has_tag_name("gepband"))
         })
         .count();
     [atoms, bonds, captions]
@@ -408,7 +409,7 @@ fn installed_samples_open_with_their_objects_and_save_back() {
         let x = roxmltree::Document::parse_with_options(&norm, roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 }).unwrap();
         let modelled = x
             .descendants()
-            .filter(|n| n.has_tag_name("arrow"))
+            .filter(|n| n.has_tag_name("arrow") && !n.ancestors().any(|a| a.has_tag_name("gepband")))
             .filter(|n| crate::arrows::Shaft::from_xml(*n, emath::Vec2::ZERO, emath::vec2(10., 0.)).is_ok())
             .count();
         assert_eq!(d.arrows.len(), modelled, "{name}");

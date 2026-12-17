@@ -275,7 +275,7 @@ impl Doc {
         };
         for n in root.descendants().filter(|n| n.is_element()) {
             // Plasmid map contents are read with the map (R6-5).
-            if inside_label(n, &labeled) || crate::plasmid::inside(n) {
+            if inside_label(n, &labeled) || crate::plasmid::inside(n) || crate::gel_marker::inside(n) {
                 continue;
             }
             match n.tag_name().name() {

@@ -808,19 +808,17 @@ pub fn page_xml(
         let positioning = match l.absolute {
             None => String::new(),
             Some(abs) => {
-                let p = place(c.baseline_anchor(d.style.caption));
-                let off = if abs {
-                    p
-                } else {
-                    let (lo, hi) = members.iter().fold((V::splat(f32::INFINITY), V::splat(f32::NEG_INFINITY)), |(lo, hi), &a| (lo.min(d.atoms[a].p), hi.max(d.atoms[a].p)));
-                    p - place((lo + hi) * 0.5)
-                };
-                format!(
-                    r#" PositioningType="{}" PositioningOffset="{} {}""#,
-                    if abs { "absolute" } else { "offset" },
-                    crate::cdxml_doc::num(off.x),
-                    crate::cdxml_doc::num(off.y)
-                )
+                // R10-3: as ChemDraw computes it (`crate::positioning`).
+                let p = c.baseline_anchor(d.style.caption);
+                let off = if abs { Some(place(p)) } else { crate::positioning::offset(d, &members, l.kept.as_ref(), p, place) };
+                off.map_or(String::new(), |off| {
+                    format!(
+                        r#" PositioningType="{}" PositioningOffset="{} {}""#,
+                        if abs { "absolute" } else { "offset" },
+                        crate::positioning::num2(off.x),
+                        crate::positioning::num2(off.y)
+                    )
+                })
             }
         };
         s += &format!(
@@ -1188,7 +1186,15 @@ pub fn read(
             Some("offset") => Some(false),
             _ => None,
         };
-        d.notes[note].2.link = Some(Link { prop, anchor, auto, decimals, at, absolute })
+        // R10-3: ChemDraw's reference point, kept while the molecule is unchanged.
+        let kept = match (absolute, c.attribute("PositioningOffset").and_then(|v| {
+            let v: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 2).then(|| vec2(v[0], v[1])).filter(|v| v.is_finite())
+        })) {
+            (Some(false), Some(off)) => crate::positioning::read(d, anchor, d.notes[note].baseline_anchor(d.style.caption), off * scale),
+            _ => None,
+        };
+        d.notes[note].2.link = Some(Link { prop, anchor, auto, decimals, at, absolute, kept })
     }
 }
 /// True for a node whose inner fragment Bondpaper expanded (its id then

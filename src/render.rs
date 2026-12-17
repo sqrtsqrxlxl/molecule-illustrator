@@ -100,6 +100,7 @@ impl Doc {
         items.extend(self.plates.iter().flat_map(|p| p.marks()));
         items.extend(crate::annotate::marks(self));
         items.extend(self.gels.iter().flat_map(|g| g.marks()));
+        items.extend(crate::gel_marker::marks(self));
         // Shapes, with the arrows and symbols ChemDraw draws among them (R8-V).
         let layers = crate::visual_fix::Layers::new(self);
         items.extend(layers.figure_marks(self));

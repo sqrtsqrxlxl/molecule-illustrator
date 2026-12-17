@@ -1,10 +1,17 @@
-//! File ▸ Document Properties… (R5-5): typed name/value pairs kept with the
-//! document. Each property is Text, Number or Date (YYYY-MM-DD) and may be
-//! required; Save asks for required properties that are still empty (or
-//! values that do not match their type) before it writes the file.
-//! Properties are stored in .bond and written as CDXML `<property>`
-//! children of the page (`Name`, `Type`, `Value`, `Required`), so CDX keeps
-//! them too.
+//! File ▸ Document Properties… (R5-5, ChemDraw's model since R10-4): typed
+//! name/value pairs kept with the document. Each property is a String, a
+//! Whole Number or a Decimal and has a rule, Required, Recommended or
+//! Optional. The dialog shows a status per row and sorts by any column.
+//! Save holds back while a Required property is empty or a value does not
+//! match its type; an empty Recommended property is only flagged.
+//!
+//! Properties are stored in .bond and written as CDXML `<property>` children
+//! of the page (`Name`, `Type`, `Value`, `Rule`, and `Required` for older
+//! Bondpaper readers), so CDX keeps them too (as a private object). No
+//! installed ChemDraw document or template carries document properties, so
+//! ChemDraw's own CDXML form could not be checked; this is Bondpaper's form.
+//! Files from before R10-4 (Text/Number/Date and a Required flag) are
+//! upgraded by [`crate::migrate::upgrade_doc_properties`].
 use crate::{editor::Editor, model::Doc};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
@@ -14,27 +21,89 @@ pub const MAX: usize = 100;
 const NAME_LIMIT: usize = 64;
 const VALUE_LIMIT: usize = 4096;
 
+/// The type of a property value. `Text`, `Number` and `Date` are the types
+/// of files from before R10-4; they load and are upgraded on load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PropType {
-    #[default]
     Text,
     Number,
     Date,
+    #[default]
+    String,
+    WholeNumber,
+    Decimal,
 }
 impl PropType {
-    pub const ALL: [Self; 3] = [Self::Text, Self::Number, Self::Date];
+    /// The types the dialog offers.
+    pub const ALL: [Self; 3] = [Self::String, Self::WholeNumber, Self::Decimal];
     pub fn name(self) -> &'static str {
         match self {
             Self::Text => "Text",
             Self::Number => "Number",
             Self::Date => "Date",
+            Self::String => "String",
+            Self::WholeNumber => "Whole Number",
+            Self::Decimal => "Decimal",
         }
     }
     pub fn from_name(s: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|t| t.name().eq_ignore_ascii_case(s.trim()))
-            .unwrap_or_default()
+        let key: String = s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        match key.as_str() {
+            "text" => Self::Text,
+            "number" => Self::Number,
+            "date" => Self::Date,
+            "wholenumber" | "integer" | "int" => Self::WholeNumber,
+            "decimal" | "float" | "double" | "real" => Self::Decimal,
+            _ => Self::String,
+        }
+    }
+}
+
+/// How much a property asks to be filled in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PropRule {
+    Required,
+    Recommended,
+    #[default]
+    Optional,
+}
+impl PropRule {
+    pub const ALL: [Self; 3] = [Self::Required, Self::Recommended, Self::Optional];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Required => "Required",
+            Self::Recommended => "Recommended",
+            Self::Optional => "Optional",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.name().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// What the Status column shows for a property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    /// A Required property without a value: Save holds back.
+    Missing,
+    /// A value that does not match the type: Save holds back.
+    Invalid,
+    /// A Recommended property without a value: shown, Save goes ahead.
+    Suggested,
+    Ok,
+}
+impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "Missing (required)",
+            Self::Invalid => "Invalid value",
+            Self::Suggested => "Missing (recommended)",
+            Self::Ok => "OK",
+        }
+    }
+    /// True when Save waits for this property.
+    pub fn blocks(self) -> bool {
+        matches!(self, Self::Missing | Self::Invalid)
     }
 }
 
@@ -44,9 +113,16 @@ pub struct DocProperty {
     pub name: String,
     pub kind: PropType,
     pub value: String,
+    /// Kept equal to `rule == Required` so older Bondpaper versions read it;
+    /// it alone decides the rule of a property saved before R10-4.
     pub required: bool,
+    /// Required / Recommended / Optional (R10-4). `None` only in files from
+    /// before R10-4; [`DocProperty::effective_rule`] reads `required` then.
+    #[serde(default)]
+    pub rule: Option<PropRule>,
 }
-/// True for a calendar date written YYYY-MM-DD.
+/// True for a calendar date written YYYY-MM-DD (a String value pasted from
+/// a pre-R10-4 Date property is accepted as is).
 pub fn valid_date(s: &str) -> bool {
     let p: Vec<&str> = s.split('-').collect();
     if p.len() != 3 || p[0].len() != 4 || p[1].len() != 2 || p[2].len() != 2 {
@@ -66,17 +142,72 @@ pub fn valid_date(s: &str) -> bool {
     };
     y >= 1 && (1..=days).contains(&d)
 }
+/// True for a whole number: an optional sign and digits, within 64 bits.
+pub fn valid_whole(s: &str) -> bool {
+    let t = s.trim();
+    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && t.parse::<i64>().is_ok()
+}
+/// True for a decimal number: sign, digits, one point and an optional
+/// exponent (no "inf" or "NaN").
+pub fn valid_decimal(s: &str) -> bool {
+    let t = s.trim();
+    t.chars().any(|c| c.is_ascii_digit())
+        && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+        && t.parse::<f64>().is_ok_and(f64::is_finite)
+}
 impl DocProperty {
-    /// What is wrong with the value, if anything.
-    pub fn problem(&self) -> Option<&'static str> {
+    /// A property of ChemDraw's model.
+    pub fn new(name: &str, kind: PropType, value: &str, rule: PropRule) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            value: value.into(),
+            required: rule == PropRule::Required,
+            rule: Some(rule),
+        }
+    }
+    /// The rule, reading the Required flag of a property saved before R10-4.
+    pub fn effective_rule(&self) -> PropRule {
+        self.rule.unwrap_or(if self.required { PropRule::Required } else { PropRule::Optional })
+    }
+    /// Sets the rule and keeps the Required flag in step.
+    pub fn set_rule(&mut self, rule: PropRule) {
+        self.rule = Some(rule);
+        self.required = rule == PropRule::Required;
+    }
+    pub fn status(&self) -> Status {
         let v = self.value.trim();
         if v.is_empty() {
-            return self.required.then_some("is required");
+            return match self.effective_rule() {
+                PropRule::Required => Status::Missing,
+                PropRule::Recommended => Status::Suggested,
+                PropRule::Optional => Status::Ok,
+            };
         }
-        match self.kind {
-            PropType::Text => None,
-            PropType::Number => (!v.parse::<f64>().is_ok_and(f64::is_finite)).then_some("is not a number"),
-            PropType::Date => (!valid_date(v)).then_some("is not a date (YYYY-MM-DD)"),
+        let ok = match self.kind {
+            PropType::Text | PropType::String => true,
+            PropType::WholeNumber => valid_whole(v),
+            PropType::Decimal | PropType::Number => valid_decimal(v),
+            PropType::Date => valid_date(v),
+        };
+        if ok {
+            Status::Ok
+        } else {
+            Status::Invalid
+        }
+    }
+    /// What is wrong with the value, if Save has to wait for it.
+    pub fn problem(&self) -> Option<&'static str> {
+        match self.status() {
+            Status::Missing => Some("is required"),
+            Status::Invalid => Some(match self.kind {
+                PropType::WholeNumber => "is not a whole number",
+                PropType::Decimal | PropType::Number => "is not a decimal number",
+                PropType::Date => "is not a date (YYYY-MM-DD)",
+                _ => "is not valid",
+            }),
+            _ => None,
         }
     }
 }
@@ -99,9 +230,15 @@ pub fn problems(list: &[DocProperty]) -> Vec<String> {
     }
     out
 }
-/// Cleans properties read from a file: names trimmed and unique, no
-/// control characters, lengths and count limited.
+/// Names of Recommended properties that are still empty.
+pub fn suggestions(list: &[DocProperty]) -> Vec<String> {
+    list.iter().filter(|p| p.status() == Status::Suggested).map(|p| p.name.trim().to_string()).collect()
+}
+/// Cleans properties read from a file or set by the dialog: old types and
+/// flags upgraded, names trimmed and unique, no control characters,
+/// lengths and count limited.
 pub fn sanitize(d: &mut Doc) {
+    crate::migrate::upgrade_doc_properties(&mut d.properties);
     let mut seen = std::collections::HashSet::new();
     let clean = |s: &str, n: usize| -> String { s.chars().filter(|c| !c.is_control()).take(n).collect() };
     d.properties.retain_mut(|p| {
@@ -116,12 +253,14 @@ pub fn sanitize(d: &mut Doc) {
 pub fn cdxml(d: &Doc, next: &mut usize) -> String {
     let mut s = String::new();
     for p in &d.properties {
+        let rule = p.effective_rule();
         s += &format!(
-            r#"<property id="{next}" Name="{}" Type="{}" Value="{}" Required="{}"/>"#,
+            r#"<property id="{next}" Name="{}" Type="{}" Value="{}" Rule="{}" Required="{}"/>"#,
             crate::files::escape(&p.name),
             p.kind.name(),
             crate::files::escape(&p.value),
-            if p.required { "yes" } else { "no" }
+            rule.name(),
+            if rule == PropRule::Required { "yes" } else { "no" }
         );
         *next += 1
     }
@@ -139,9 +278,55 @@ pub fn read_cdxml(root: roxmltree::Node, d: &mut Doc) {
             kind: PropType::from_name(n.attribute("Type").unwrap_or_default()),
             value: n.attribute("Value").unwrap_or_default().to_string(),
             required: n.attribute("Required") == Some("yes"),
+            rule: n.attribute("Rule").and_then(PropRule::from_name),
         })
     }
     sanitize(d)
+}
+
+/// A column of the dialog, for sorting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Type,
+    Value,
+    Rule,
+    Status,
+}
+impl Column {
+    pub const ALL: [Self; 5] = [Self::Name, Self::Type, Self::Value, Self::Rule, Self::Status];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Type => "Type",
+            Self::Value => "Value",
+            Self::Rule => "Rule",
+            Self::Status => "Status",
+        }
+    }
+}
+/// Sorts rows by a column, ascending; when they already are, descending.
+pub fn sort_rows(rows: &mut [DocProperty], col: Column) {
+    let key = |a: &DocProperty, b: &DocProperty| -> std::cmp::Ordering {
+        match col {
+            Column::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            Column::Type => a.kind.name().cmp(b.kind.name()),
+            Column::Value => match (a.value.trim().parse::<f64>(), b.value.trim().parse::<f64>()) {
+                (Ok(x), Ok(y)) => x.total_cmp(&y),
+                // Numbers before text, so the order stays total.
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                _ => a.value.to_lowercase().cmp(&b.value.to_lowercase()),
+            },
+            Column::Rule => a.effective_rule().cmp(&b.effective_rule()),
+            Column::Status => a.status().cmp(&b.status()),
+        }
+    };
+    if rows.windows(2).all(|w| key(&w[0], &w[1]) != std::cmp::Ordering::Greater) {
+        rows.sort_by(|a, b| key(b, a))
+    } else {
+        rows.sort_by(key)
+    }
 }
 
 /// The Document Properties dialog: rows being edited and, when Save
@@ -171,9 +356,10 @@ impl Editor {
             self.change(d)
         }
     }
-    /// Save checks the document properties first: with a required property
+    /// Save checks the document properties first: with a Required property
     /// empty or a value of the wrong type, the dialog opens and the save
-    /// waits for it. Returns true when the save is held back.
+    /// waits for it. Returns true when the save is held back. Empty
+    /// Recommended properties do not hold the save back.
     pub fn hold_save_for_properties(&mut self, save_as: bool, then: Option<&'static str>) -> bool {
         if problems(&self.doc.properties).is_empty() {
             return false;
@@ -201,52 +387,71 @@ impl Editor {
         };
         let mut answer = None;
         let mut open = true;
+        let red = Color32::from_rgb(180, 30, 30);
+        let amber = Color32::from_rgb(170, 90, 0);
         Window::new("Document Properties")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(520.)
+            .default_width(640.)
             .show(ctx, |ui| {
                 if draft.save.is_some() {
-                    ui.colored_label(
-                        Color32::from_rgb(170, 90, 0),
-                        "This document has required properties. Fill them in to save.",
-                    );
+                    ui.colored_label(amber, "This document has required properties. Fill them in to save.");
                 }
-                ui.small("Typed name and value pairs saved with the document. Dates are YYYY-MM-DD.");
+                ui.small("Typed name and value pairs saved with the document. Click a column heading to sort.");
                 let mut remove = None;
+                let mut sort = None;
                 ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                    Grid::new("doc_props").num_columns(5).spacing([6., 4.]).show(ui, |ui| {
-                        ui.strong("Name");
-                        ui.strong("Type");
-                        ui.strong("Value");
-                        ui.strong("Required");
+                    Grid::new("doc_props").num_columns(6).spacing([6., 4.]).show(ui, |ui| {
+                        for c in Column::ALL {
+                            if ui.add(Button::new(RichText::new(c.name()).strong()).frame(false)).clicked() {
+                                sort = Some(c)
+                            }
+                        }
                         ui.end_row();
                         for (i, p) in draft.rows.iter_mut().enumerate() {
                             ui.add(TextEdit::singleline(&mut p.name).desired_width(120.).char_limit(NAME_LIMIT));
                             ComboBox::from_id_salt(("prop type", i))
                                 .selected_text(p.kind.name())
-                                .width(80.)
+                                .width(100.)
                                 .show_ui(ui, |ui| {
                                     for t in PropType::ALL {
                                         ui.selectable_value(&mut p.kind, t, t.name());
                                     }
                                 });
                             let hint = match p.kind {
-                                PropType::Text => "",
-                                PropType::Number => "0.0",
+                                PropType::WholeNumber => "0",
+                                PropType::Decimal | PropType::Number => "0.0",
                                 PropType::Date => "YYYY-MM-DD",
+                                _ => "",
                             };
-                            let bad = p.problem().is_some();
+                            let status = p.status();
                             let mut edit = TextEdit::singleline(&mut p.value)
-                                .desired_width(190.)
+                                .desired_width(170.)
                                 .char_limit(VALUE_LIMIT)
                                 .hint_text(hint);
-                            if bad {
-                                edit = edit.text_color(Color32::from_rgb(180, 30, 30))
+                            if status == Status::Invalid {
+                                edit = edit.text_color(red)
                             }
                             ui.add(edit);
-                            ui.checkbox(&mut p.required, "");
+                            let mut rule = p.effective_rule();
+                            ComboBox::from_id_salt(("prop rule", i))
+                                .selected_text(rule.name())
+                                .width(100.)
+                                .show_ui(ui, |ui| {
+                                    for r in PropRule::ALL {
+                                        ui.selectable_value(&mut rule, r, r.name());
+                                    }
+                                });
+                            if Some(rule) != p.rule {
+                                p.set_rule(rule)
+                            }
+                            let color = match status {
+                                Status::Ok => ui.visuals().weak_text_color(),
+                                Status::Suggested => amber,
+                                _ => red,
+                            };
+                            ui.colored_label(color, status.name());
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i)
                             }
@@ -257,15 +462,22 @@ impl Editor {
                 if let Some(i) = remove {
                     draft.rows.remove(i);
                 }
+                if let Some(c) = sort {
+                    sort_rows(&mut draft.rows, c)
+                }
                 if ui
                     .add_enabled(draft.rows.len() < MAX, Button::new("Add Property"))
                     .clicked()
                 {
-                    draft.rows.push(DocProperty::default())
+                    draft.rows.push(DocProperty::new("", PropType::String, "", PropRule::Optional))
                 }
                 let issues = problems(&draft.rows);
                 for p in issues.iter().take(6) {
-                    ui.colored_label(Color32::from_rgb(180, 30, 30), p);
+                    ui.colored_label(red, p);
+                }
+                let later = suggestions(&draft.rows);
+                if !later.is_empty() {
+                    ui.colored_label(amber, format!("Recommended but empty: {}", later.join(", ")));
                 }
                 ui.separator();
                 ui.horizontal(|ui| {

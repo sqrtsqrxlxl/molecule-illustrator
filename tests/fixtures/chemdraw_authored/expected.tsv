@@ -33,3 +33,21 @@
 18_data_annotation      data=1 formula=C2H4O2
 19_two_pages            pages_across=2 formula=C20H42
 20_arrows_orbitals      arrows=6
+21_fills_shadows        figures=4 arrows=1
+22_orbital_palette      # generic checks only (the item count depends on the palette)
+23_arcs_brackets        figures=8
+24_wrapped_caption      captions=2 rotated_captions=1
+25_charge_symbols       symbols=3
+26_poster               pages_across=2 pages_down=2
+27_written_labels       # generic checks only
+28_perspective_highlight highlights=2 formula=C10H16
+29_mapped_reaction_cdx  maps=6 arrows=1 formula=C4H10O2
+30_property_positions   formula=C2H6O
+31_nickname_stereo      formula=C14H25N2O8
+32_reaction_schemes     arrows=3 schemes=2
+33_document_properties  # generic checks only (properties: tests_r10_4)
+34_annotated_objects    figures=1 formula=C4H8
+35_elliptical_arc       arrows=2
+36_page_definitions     # generic checks only
+37_gel_markers          gels=1 lanes=3
+38_plasmid_markers      # generic checks only

@@ -481,13 +481,12 @@ fn place_marker(f: &mut Figure, i: usize, angle: f32) {
     if let Some(l) = &mut mk.label {
         l.at = lc
     }
-    // R9-X: ChemDraw's leader length; 0 is a radial leader.
-    set(&mut mk.extra, "MarkerOffset", Some(marker_offset(LEADER, r).to_string()));
-    set(&mut mk.extra, "MarkerAngle", Some("0".into()));
+    // R10-3: ChemDraw's MarkerAngle and MarkerOffset for the label.
+    crate::plasmid_marker::sync(f, i)
 }
-/// ChemDraw `MarkerOffset` of a leader `len` long on a ring of radius `r`
-/// (16.16 fixed point, in twentieths of the radius; checked against the
-/// installed plasmid templates to within 2.5 %).
+/// ChemDraw `MarkerOffset` of a label anchor `len` beyond a ring of
+/// radius `r` (16.16 fixed point, in twentieths of the radius; exact on the
+/// installed pBI Plasmid sample, `crate::plasmid_marker`).
 pub fn marker_offset(len: f32, r: f32) -> i64 {
     if r <= 0. || !len.is_finite() {
         return 0;
@@ -535,9 +534,9 @@ pub fn move_marker_label(f: &mut Figure, i: usize, delta: V) {
             l.at = lc
         }
         mk.leader = Some((la, lb));
-        // R9-X: ChemDraw's leader length follows the moved label.
-        set(&mut mk.extra, "MarkerOffset", Some(marker_offset((end - ring).length(), r).to_string()));
     }
+    // R10-3: ChemDraw's MarkerAngle and MarkerOffset follow the moved label.
+    crate::plasmid_marker::sync(f, i)
 }
 pub fn set_marker_text(f: &mut Figure, i: usize, text: &str) {
     let text: String = text.chars().take(200).collect();

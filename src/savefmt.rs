@@ -222,7 +222,9 @@ pub fn unread_cdxml(text: &str) -> Option<String> {
         let name = n.tag_name().name();
         // Cell borders of a table are drawn as lines (R6-1).
         let cell_border = name == "border" && n.ancestors().any(|a| a.has_tag_name("table"));
-        if !READ_TAGS.contains(&name) && !cell_border {
+        // A gel band's value marker is read with its band (R10-3).
+        let band_marker = name == "marker" && n.parent_element().is_some_and(|p| p.has_tag_name("gepband"));
+        if !READ_TAGS.contains(&name) && !cell_border && !band_marker {
             note(name);
         }
     }

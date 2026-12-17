@@ -171,7 +171,8 @@ pub fn write(d: &Doc) -> String {
         }
     }
     s += &crate::fonts::cdxml_table(
-        d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)).chain([label_font.as_deref(), caption_font.as_deref()]),
+        d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)).chain([label_font.as_deref(), caption_font.as_deref()])
+            .chain(crate::gel_marker::fonts(d)),
     );
     let insert = s.len();
     // The reader keeps Bondpaper's bond length (`model_bond`), so the
@@ -370,7 +371,7 @@ pub fn write(d: &Doc) -> String {
         items.push((
             format!(
                 r#"<arrow id="{next}"{}{} Tail3D="{} 0" Head3D="{} 0" {props}/>"#,
-                crate::resave::object_marker(d, arrow.5.keep, &d.arrows[i]),
+                crate::resave::stacked_marker(d, arrow.5.keep, &d.arrows[i], d.arrows[i].5.z),
                 crate::pagedef_user::attr(arrow.5.page_def),
                 pos(arrow.0),
                 pos(arrow.1)
@@ -392,7 +393,7 @@ pub fn write(d: &Doc) -> String {
                 crate::figure_xml::to_xml(f, next - 1, &at, k, &mut colors)
             }
         };
-        crate::resave::insert_attrs(&mut xml, &crate::resave::object_marker(d, f.look.keep, f));
+        crate::resave::insert_attrs(&mut xml, &crate::resave::stacked_marker(d, f.look.keep, f, f.look.z));
         crate::resave::insert_attrs(&mut xml, &crate::pagedef_user::attr(f.look.page_def));
         items.push((xml, vec![(Kind::Figure, i)]));
     }
@@ -408,7 +409,7 @@ pub fn write(d: &Doc) -> String {
     items.extend(crate::table::cdxml(d, &mut next, &at, k, &mut colors).into_iter().map(|x| (x, vec![])));
     crate::annotate::cdxml_patch(d, &mut items, &mut next, &pos, k, &mut colors);
     for g in &d.gels {
-        items.push((g.to_cdxml(&mut next, k, &at, &mut colors), vec![]));
+        items.push((g.to_cdxml(&mut next, k, &at, &mut colors, d.style), vec![]));
     }
     // Polymer bracket S-groups and stereo flags (WP-I).
     let bond_id = |b: usize| d.bonds.get(b).and_then(|b| bond_ids.get(&(b.0.min(b.1), b.0.max(b.1))).copied());
@@ -468,8 +469,9 @@ pub fn write(d: &Doc) -> String {
         };
         let open = |g: usize, out: &mut String, next: &mut usize| {
             *out += &format!(
-                r#"<group id="{next}"{}>"#,
-                if d.groups[g].integral { r#" Integral="yes""# } else { "" }
+                r#"<group id="{next}"{}{}>"#,
+                if d.groups[g].integral { r#" Integral="yes""# } else { "" },
+                crate::resave::keep_marker(d, d.groups[g].keep)
             );
             *next += 1;
             emit(d, Some(g), items, home, next, out, level + 1);
@@ -499,7 +501,12 @@ pub fn write(d: &Doc) -> String {
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
-    let s = s + &crate::docprops::cdxml(d, &mut next) + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>";
+    // Document annotations go where the ChemDraw document had them: on
+    // its page, or (Bondpaper's own files) after it (R10-2).
+    let on_page = crate::resave::annotations_on_page(d);
+    let notes = crate::annotate::cdxml_document(d, &mut next);
+    let (inside, after) = if on_page { (notes, String::new()) } else { (String::new(), notes) };
+    let s = s + &crate::docprops::cdxml(d, &mut next) + &inside + "</page>" + &after + "</CDXML>";
     // Drawing order and kept attributes (R9-R).
     crate::resave::finish(s, d)
 }

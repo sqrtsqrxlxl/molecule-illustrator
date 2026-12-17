@@ -209,9 +209,11 @@ pub fn rebuild(xml: String, tables: &[KeptTable], zs: &[i64]) -> String {
     }
     // Bondpaper reads a cell's annotations as the document's: each is
     // written back in its cell instead (while the document still has it).
+    // (After the page, or on it when the document had its own there.)
     let mut doc_notes: Vec<(String, String, (usize, usize))> = doc
         .root_element()
         .children()
+        .chain(page.children())
         .filter(|n| n.has_tag_name("annotation"))
         .map(|n| (n.attribute("Keyword").unwrap_or("").to_string(), n.attribute("Content").unwrap_or("").to_string(), (n.range().start, n.range().end)))
         .collect();

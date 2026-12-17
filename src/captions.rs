@@ -698,7 +698,9 @@ impl Caption {
             let size = s
                 .attribute("size")
                 .and_then(|v| v.parse::<f32>().ok())
-                .map(|v| v * scale);
+                .map(|v| v * scale)
+                // (A size a .bond file can hold, review.)
+                .filter(|v| v.is_finite() && *v > 0.);
             // Colour 0 is black and 1 white before the table's own (R8-T:
             // "CH3" red and "MgBr" color="0" in one label).
             let color = s.attribute("color").and_then(|v| v.parse::<usize>().ok()).and_then(|id| match id {

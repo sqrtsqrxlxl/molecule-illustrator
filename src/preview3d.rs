@@ -8,7 +8,11 @@
 //! never touched. The model is rebuilt on a worker thread whenever the
 //! drawing or the selection changes, so the window follows every edit.
 //!
-//! Display styles: wireframe, sticks, ball and stick, space filling. Drag
+//! Display styles: wireframe, sticks, ball and stick, cylindrical bonds,
+//! space filling. Balls and cylinders are lit (ambient plus diffuse light
+//! from the upper left front, with a soft highlight); double and triple
+//! bonds are drawn as two or three parallel sticks in the plane of their
+//! neighbours; Labels shows the element symbol of every atom (R10-6). Drag
 //! to rotate, scroll to zoom; Rock swings the model to and fro, Spin turns
 //! it about the vertical axis.
 use crate::{editor::Editor, model::*};
@@ -29,15 +33,18 @@ pub enum Display {
     Sticks,
     #[default]
     BallAndStick,
+    /// Thick lit cylinders joined by balls of the same radius.
+    Cylinders,
     SpaceFilling,
 }
 impl Display {
-    pub const ALL: [Self; 4] = [Self::Wireframe, Self::Sticks, Self::BallAndStick, Self::SpaceFilling];
+    pub const ALL: [Self; 5] = [Self::Wireframe, Self::Sticks, Self::BallAndStick, Self::Cylinders, Self::SpaceFilling];
     pub fn name(self) -> &'static str {
         match self {
             Self::Wireframe => "Wireframe",
             Self::Sticks => "Sticks",
             Self::BallAndStick => "Ball and stick",
+            Self::Cylinders => "Cylindrical bonds",
             Self::SpaceFilling => "Space filling",
         }
     }
@@ -68,6 +75,8 @@ pub struct Preview {
     pub open: bool,
     pub display: Display,
     pub motion: Motion,
+    /// Show the element symbol of every atom.
+    pub labels: bool,
     rot: M3,
     zoom: f32,
     /// Rock: time since the motion started and the angle applied so far.
@@ -82,6 +91,7 @@ impl Default for Preview {
             open: false,
             display: Display::default(),
             motion: Motion::default(),
+            labels: false,
             rot: IDENTITY,
             zoom: 1.,
             rock: (0., 0.),
@@ -452,16 +462,17 @@ impl Preview {
         self.rot
     }
 
-    fn paint(&self, m: &Model, painter: &Painter, rect: Rect) {
-        painter.rect_filled(rect, 4., Color32::from_rgb(250, 251, 253));
+    /// What the preview paints for `m` in `rect`, far to near (R10-6).
+    pub fn scene(&self, m: &Model, rect: Rect) -> Vec<Prim> {
         if m.atoms.is_empty() {
-            return;
+            return vec![];
         }
         let pts: Vec<P3> = m.atoms.iter().map(|a| apply(&self.rot, a.0)).collect();
         let radius_of = |e: &str| match self.display {
             Display::Wireframe => 0.,
             Display::Sticks => 0.09,
             Display::BallAndStick => if e == "H" { 0.15 } else { 0.24 },
+            Display::Cylinders => 0.13,
             Display::SpaceFilling => vdw(e) / UNIT_A,
         };
         let extent = m
@@ -476,64 +487,289 @@ impl Preview {
             Display::Wireframe => 1.5,
             Display::Sticks => 0.18 * scale,
             Display::BallAndStick => 0.08 * scale,
+            Display::Cylinders => 0.26 * scale,
             Display::SpaceFilling => 0.,
         }
         .max(1.);
-        // Painter's order: far first (depth grows away from the viewer).
-        enum Item {
-            Atom(usize),
-            Bond(usize),
+        let lit = matches!(self.display, Display::BallAndStick | Display::Cylinders);
+        let mut degree = vec![0usize; m.atoms.len()];
+        for b in &m.bonds {
+            degree[b.0] += 1;
+            degree[b.1] += 1;
         }
-        let mut items: Vec<(f32, Item)> = vec![];
+        // Painter's order: far first (depth grows away from the viewer).
+        let mut items: Vec<(f32, Prim)> = vec![];
         for (i, p) in pts.iter().enumerate() {
-            items.push((p[2], Item::Atom(i)))
+            let e = &m.atoms[i].1;
+            let c = at(*p);
+            let color = atom_color(e);
+            let ball = match self.display {
+                Display::Wireframe => (degree[i] == 0).then_some((2.5, false, false)),
+                Display::Sticks => Some((stick * 0.5, false, false)),
+                Display::Cylinders if degree[i] > 0 => Some((stick * 0.5, true, false)),
+                Display::Cylinders => Some((0.24 * scale, true, true)),
+                _ => Some((radius_of(e) * scale, true, true)),
+            };
+            if let Some((r, lit, outline)) = ball {
+                items.push((p[2], Prim::Ball { c, r, color, lit, outline, atom: i }))
+            }
+            if self.labels {
+                // On a ball the symbol sits on it in a contrasting colour;
+                // on a line drawing it gets a backdrop, as a 2D label.
+                let on_ball = matches!(self.display, Display::BallAndStick | Display::SpaceFilling)
+                    || (self.display == Display::Cylinders && degree[i] == 0);
+                let lum = 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
+                let (text_color, backdrop) = if on_ball {
+                    (if lum > 150. { Color32::BLACK } else { Color32::WHITE }, None)
+                } else {
+                    (Color32::from_gray(20), Some(BACKGROUND))
+                };
+                items.push((
+                    p[2] - 1e-3,
+                    Prim::Label {
+                        at: c,
+                        text: e.clone(),
+                        size: (0.32 * scale).clamp(9., 18.),
+                        color: text_color,
+                        backdrop,
+                        atom: i,
+                    },
+                ))
+            }
         }
         if self.display != Display::SpaceFilling {
+            let dirs = offset_dirs(m);
             for (k, b) in m.bonds.iter().enumerate() {
-                // Bonds just behind the atoms they join.
-                items.push(((pts[b.0][2] + pts[b.1][2]) * 0.5 + 0.01, Item::Bond(k)))
+                let (pa, pb) = (pts[b.0], pts[b.1]);
+                let axis = sub3(pb, pa);
+                let len = norm(axis).max(1e-6);
+                let u = [axis[0] / len, axis[1] / len, axis[2] / len];
+                let n = sticks_of(b.2);
+                // The plane of the neighbours, turned with the view; a bond
+                // without one (acetylene) spreads across the screen.
+                let d = dirs[k].map(|d| apply(&self.rot, d)).unwrap_or_else(|| {
+                    let c = cross(u, [0., 0., 1.]);
+                    let l = norm(c);
+                    if l > 1e-4 { [c[0] / l, c[1] / l, c[2] / l] } else { [1., 0., 0.] }
+                });
+                let gap = if self.display == Display::Cylinders { 0.17 } else { 0.2 };
+                let w = if n > 1 && self.display != Display::Wireframe { stick.min(0.6 * gap * scale).max(1.) } else { stick };
+                let colors = [atom_color(&m.atoms[b.0].1), atom_color(&m.atoms[b.1].1)];
+                for s in 0..n {
+                    let off = (s as f32 - (n - 1) as f32 * 0.5) * gap;
+                    let shift = |p: P3| [p[0] + d[0] * off, p[1] + d[1] * off, p[2] + d[2] * off];
+                    // The second line of an aromatic bond is thinner.
+                    let w = if (b.2 - 1.5).abs() < 0.01 && s == 1 { (w * 0.6).max(1.) } else { w };
+                    // Bonds just behind the atoms they join.
+                    items.push((
+                        (pa[2] + pb[2]) * 0.5 + 0.01,
+                        Prim::Stick { a: at(shift(pa)), b: at(shift(pb)), axis: u, w, colors, lit, bond: k },
+                    ))
+                }
             }
         }
         items.sort_by(|a, b| b.0.total_cmp(&a.0));
+        items.into_iter().map(|(_, p)| p).collect()
+    }
+
+    fn paint(&self, m: &Model, painter: &Painter, rect: Rect) {
+        painter.rect_filled(rect, 4., BACKGROUND);
         let clip = painter.with_clip_rect(rect);
-        for (_, it) in items {
-            match it {
-                Item::Bond(k) => {
-                    let (a, b, _) = m.bonds[k];
-                    let (pa, pb) = (at(pts[a]), at(pts[b]));
-                    let mid = pa.lerp(pb, 0.5);
-                    for (p, i) in [(pa, a), (pb, b)] {
-                        let c = atom_color(&m.atoms[i].1);
-                        if self.display != Display::Wireframe {
-                            clip.line_segment([p, mid], Stroke::new(stick + 1.5, Color32::from_gray(40)));
-                        }
-                        clip.line_segment([p, mid], Stroke::new(stick, c));
+        let outline = Color32::from_gray(40);
+        for p in self.scene(m, rect) {
+            match p {
+                Prim::Stick { a, b, axis, w, colors, lit, .. } => {
+                    let mid = a.lerp(b, 0.5);
+                    if self.display != Display::Wireframe {
+                        clip.line_segment([a, b], Stroke::new(w + 1.5, outline));
+                    }
+                    if lit {
+                        clip.add(Shape::mesh(cylinder_mesh(a, mid, axis, w, colors[0])));
+                        clip.add(Shape::mesh(cylinder_mesh(mid, b, axis, w, colors[1])));
+                    } else {
+                        clip.line_segment([a, mid], Stroke::new(w, colors[0]));
+                        clip.line_segment([mid, b], Stroke::new(w, colors[1]));
                     }
                 }
-                Item::Atom(i) => {
-                    let e = &m.atoms[i].1;
-                    let c = at(pts[i]);
-                    let r = radius_of(e) * scale;
-                    let col = atom_color(e);
-                    if self.display == Display::Wireframe {
-                        if !m.bonds.iter().any(|b| b.0 == i || b.1 == i) {
-                            clip.circle_filled(c, 2.5, col);
-                        }
-                        continue;
+                Prim::Ball { c, r, color, lit, outline: edge, .. } => {
+                    if lit {
+                        clip.add(Shape::mesh(sphere_mesh(c, r, color)));
+                    } else {
+                        clip.circle_filled(c, r, color);
                     }
-                    if self.display == Display::Sticks {
-                        clip.circle_filled(c, stick * 0.5, col);
-                        continue;
+                    if edge {
+                        clip.circle_stroke(c, r, Stroke::new(1., outline));
                     }
-                    // A shaded ball: outline, body, soft highlight.
-                    clip.circle_filled(c, r, col);
-                    clip.circle_stroke(c, r, Stroke::new(1., Color32::from_gray(40)));
-                    let hl = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
-                    clip.circle_filled(c + vec2(-0.3, -0.3) * r, r * 0.35, hl);
+                }
+                Prim::Label { at, text, size, color, backdrop, .. } => {
+                    let font = FontId::proportional(size);
+                    if let Some(bg) = backdrop {
+                        let galley = clip.layout_no_wrap(text.clone(), font.clone(), color);
+                        let r = Rect::from_center_size(at, galley.size() + vec2(2., 0.));
+                        clip.rect_filled(r, 2., bg);
+                    }
+                    clip.text(at, Align2::CENTER_CENTER, text, font, color);
                 }
             }
         }
     }
+}
+
+const BACKGROUND: Color32 = Color32::from_rgb(250, 251, 253);
+
+/// One thing the preview paints, in screen points.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prim {
+    /// One stick of bond `bond` (a double bond has two): the half at `a`
+    /// in `colors[0]`, the half at `b` in `colors[1]`. `axis` is the bond
+    /// direction in view space (for the lighting).
+    Stick { a: Pos2, b: Pos2, axis: P3, w: f32, colors: [Color32; 2], lit: bool, bond: usize },
+    Ball { c: Pos2, r: f32, color: Color32, lit: bool, outline: bool, atom: usize },
+    Label { at: Pos2, text: String, size: f32, color: Color32, backdrop: Option<Color32>, atom: usize },
+}
+
+/// Number of parallel sticks of a bond of `order`: aromatic 1.5 gives two.
+pub fn sticks_of(order: f32) -> usize {
+    if (order - 1.5).abs() < 0.01 {
+        2
+    } else {
+        order.round().clamp(1., 4.) as usize
+    }
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn dot(a: P3, b: P3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn unit(a: P3) -> Option<P3> {
+    let l = norm(a);
+    (l > 1e-4).then(|| [a[0] / l, a[1] / l, a[2] / l])
+}
+
+/// For each bond drawn with more than one stick: the unit direction (in
+/// model space) across the bond, in the plane of the bond and a neighbour
+/// (a heavy one first). `None` for single bonds and for bonds whose
+/// neighbours all lie on, or within about 15° of, the bond's line.
+pub fn offset_dirs(m: &Model) -> Vec<Option<P3>> {
+    let mut adj = vec![vec![]; m.atoms.len()];
+    for b in &m.bonds {
+        adj[b.0].push(b.1);
+        adj[b.1].push(b.0);
+    }
+    m.bonds
+        .iter()
+        .map(|&(a, b, order)| {
+            if sticks_of(order) < 2 {
+                return None;
+            }
+            let u = unit(sub3(m.atoms[b].0, m.atoms[a].0))?;
+            let mut cands: Vec<(usize, usize)> = adj[a]
+                .iter()
+                .map(|&c| (a, c))
+                .chain(adj[b].iter().map(|&c| (b, c)))
+                .filter(|&(_, c)| c != a && c != b)
+                .collect();
+            cands.sort_by_key(|&(_, c)| m.atoms[c].1 == "H");
+            cands.into_iter().find_map(|(x, c)| {
+                let w = sub3(m.atoms[c].0, m.atoms[x].0);
+                let along = dot(w, u);
+                let across = [w[0] - along * u[0], w[1] - along * u[1], w[2] - along * u[2]];
+                // A neighbour within ~15° of the bond's line gives no plane.
+                (norm(across) > 0.25 * norm(w)).then(|| unit(across)).flatten()
+            })
+        })
+        .collect()
+}
+
+/// Direction toward the light, in view space (x right, y down, depth away
+/// from the viewer): upper left, in front.
+const LIGHT: P3 = [-0.4512, -0.5514, -0.7018];
+const AMBIENT: f32 = 0.38;
+const DIFFUSE: f32 = 0.72;
+
+/// The colour of a surface of colour `base` whose outward normal (view
+/// space) is `n`: ambient plus diffuse light, and a soft highlight.
+pub fn shade(base: Color32, n: P3) -> Color32 {
+    let lambert = dot(n, LIGHT).max(0.);
+    let f = AMBIENT + DIFFUSE * lambert;
+    // Blinn highlight; the viewer looks along +depth.
+    let h = unit([LIGHT[0], LIGHT[1], LIGHT[2] - 1.]).unwrap_or(LIGHT);
+    let spec = 0.35 * dot(n, h).max(0.).powi(24);
+    let ch = |c: u8| ((c as f32 * f) * (1. - spec) + 255. * spec).clamp(0., 255.) as u8;
+    Color32::from_rgb(ch(base.r()), ch(base.g()), ch(base.b()))
+}
+
+/// A lit ball: rings from the point facing the viewer out to the rim, each
+/// vertex coloured by `shade` with the sphere's normal there.
+pub fn sphere_mesh(c: Pos2, r: f32, color: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let rings = 8u32;
+    let seg = ((r * 0.8) as u32).clamp(12, 40);
+    mesh.colored_vertex(c, shade(color, [0., 0., -1.]));
+    for j in 1..=rings {
+        let s = (j as f32 / rings as f32 * std::f32::consts::FRAC_PI_2).sin();
+        let z = -(1. - s * s).max(0.).sqrt();
+        for k in 0..seg {
+            let t = k as f32 / seg as f32 * std::f32::consts::TAU;
+            let (sn, cs) = t.sin_cos();
+            mesh.colored_vertex(c + vec2(cs, sn) * r * s, shade(color, [s * cs, s * sn, z]));
+        }
+    }
+    for k in 0..seg {
+        mesh.add_triangle(0, 1 + k, 1 + (k + 1) % seg);
+    }
+    for j in 1..rings {
+        let (inner, outer) = (1 + (j - 1) * seg, 1 + j * seg);
+        for k in 0..seg {
+            let k1 = (k + 1) % seg;
+            mesh.add_triangle(inner + k, outer + k, outer + k1);
+            mesh.add_triangle(inner + k, outer + k1, inner + k1);
+        }
+    }
+    mesh
+}
+
+/// A lit stick from `a` to `b` (screen), `w` wide: a strip across its
+/// width, coloured by the cylinder's normal at each point across.
+pub fn cylinder_mesh(a: Pos2, b: Pos2, axis: P3, w: f32, color: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let along = b - a;
+    if along.length() < 0.5 {
+        return mesh;
+    }
+    let perp = along.normalized().rot90();
+    // Across the cylinder in view space, as seen on screen, and the
+    // direction facing the viewer.
+    let side = [perp.x, perp.y, 0.];
+    let e1 = unit(sub3(side, scale3(axis, dot(side, axis)))).unwrap_or(side);
+    let view = [0., 0., -1.];
+    let v = sub3(sub3(view, scale3(axis, dot(view, axis))), scale3(e1, dot(view, e1)));
+    let v = unit(v).unwrap_or(view);
+    let steps = 8u32;
+    for i in 0..=steps {
+        let s = i as f32 / steps as f32 * 2. - 1.;
+        let n = unit([
+            s * e1[0] + (1. - s * s).sqrt() * v[0],
+            s * e1[1] + (1. - s * s).sqrt() * v[1],
+            s * e1[2] + (1. - s * s).sqrt() * v[2],
+        ])
+        .unwrap_or(v);
+        let col = shade(color, n);
+        let o = perp * s * w * 0.5;
+        mesh.colored_vertex(a + o, col);
+        mesh.colored_vertex(b + o, col);
+    }
+    for i in 0..steps {
+        let (p, q) = (2 * i, 2 * i + 2);
+        mesh.add_triangle(p, p + 1, q + 1);
+        mesh.add_triangle(p, q + 1, q);
+    }
+    mesh
+}
+fn scale3(a: P3, k: f32) -> P3 {
+    [a[0] * k, a[1] * k, a[2] * k]
 }
 
 /// The View-menu row: View ▸ 3D Preview after the Analysis Window row.
@@ -577,6 +813,7 @@ impl Editor {
                     ui.selectable_value(&mut pv.motion, Motion::Still, "Still");
                     ui.selectable_value(&mut pv.motion, Motion::Rock, "Rock");
                     ui.selectable_value(&mut pv.motion, Motion::Spin, "Spin");
+                    ui.checkbox(&mut pv.labels, "Labels").on_hover_text("Show the element symbol of every atom");
                     if ui.button("Reset").on_hover_text("Front view, original size").clicked() {
                         pv.reset_view()
                     }
@@ -613,7 +850,7 @@ impl Editor {
                 match pv.model() {
                     Some(Ok(m)) => pv.paint(m, ui.painter(), rect),
                     _ => {
-                        ui.painter().rect_filled(rect, 4., Color32::from_rgb(250, 251, 253));
+                        ui.painter().rect_filled(rect, 4., BACKGROUND);
                     }
                 }
                 resp.on_hover_text("Drag to rotate, scroll to zoom. The preview never changes the drawing.");
@@ -801,9 +1038,12 @@ mod tests {
         wait(&mut e);
         assert_eq!(e.preview3d.model().unwrap().as_ref().unwrap().atoms.len(), 5);
         for display in Display::ALL {
-            e.preview3d.display = display;
-            e.preview3d.motion = Motion::Spin;
-            frame(&mut e);
+            for labels in [false, true] {
+                e.preview3d.display = display;
+                e.preview3d.labels = labels;
+                e.preview3d.motion = Motion::Spin;
+                frame(&mut e);
+            }
         }
         assert_eq!(e.doc, d, "the preview never changes the drawing");
         assert!(e.undo.is_empty());
@@ -838,5 +1078,144 @@ mod tests {
         d.add(vec2(20., 0.), "C");
         p.refresh(d, vec![], &ctx);
         assert!(p.busy());
+    }
+
+    fn sticks_of_bond(p: &Preview, m: &Model, k: usize) -> Vec<(Pos2, Pos2)> {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(400., 400.));
+        p.scene(m, rect)
+            .into_iter()
+            .filter_map(|x| match x {
+                Prim::Stick { a, b, bond, .. } if bond == k => Some((a, b)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// R10-6: a double bond is two parallel sticks and a triple bond three,
+    /// in every style that draws bonds; space filling draws none.
+    #[test]
+    fn double_and_triple_bonds_are_parallel_sticks() {
+        for (smi, order, want) in [("C=C", 2., 2usize), ("C#C", 3., 3), ("CC", 1., 1)] {
+            let m = model_of(&Doc::from_smiles(smi).unwrap(), &[]).unwrap();
+            let k = m.bonds.iter().position(|b| b.2 == order && m.atoms[b.0].1 == "C" && m.atoms[b.1].1 == "C").unwrap();
+            for display in [Display::Wireframe, Display::Sticks, Display::BallAndStick, Display::Cylinders] {
+                let mut p = Preview { display, ..Default::default() };
+                p.drag(35., 20.);
+                let s = sticks_of_bond(&p, &m, k);
+                assert_eq!(s.len(), want, "{smi} {display:?}");
+                // Every C–H bond is one stick.
+                for (j, b) in m.bonds.iter().enumerate() {
+                    if m.atoms[b.0].1 == "H" || m.atoms[b.1].1 == "H" {
+                        assert_eq!(sticks_of_bond(&p, &m, j).len(), 1);
+                    }
+                }
+                // Parallel, the same length, and apart from each other.
+                for w in s.windows(2) {
+                    let (u, v) = (w[0].1 - w[0].0, w[1].1 - w[1].0);
+                    assert!((u.length() - v.length()).abs() < 0.5, "{smi} {display:?}");
+                    assert!(u.normalized().dot(v.normalized()) > 0.999);
+                    let gap = (w[1].0 - w[0].0).length();
+                    assert!(gap > 3., "{smi} {display:?}: sticks {gap} apart");
+                }
+            }
+            let p = Preview { display: Display::SpaceFilling, ..Default::default() };
+            assert!(sticks_of_bond(&p, &m, k).is_empty());
+        }
+        // Ethylene: the second stick lies in the plane of the molecule.
+        let m = model_of(&Doc::from_smiles("C=C").unwrap(), &[]).unwrap();
+        let k = m.bonds.iter().position(|b| b.2 == 2.).unwrap();
+        let (a, b, _) = m.bonds[k];
+        let h = m.bonds.iter().find_map(|x| (x.0 == a && m.atoms[x.1].1 == "H").then_some(x.1)).unwrap();
+        let normal = unit(cross(sub3(m.atoms[b].0, m.atoms[a].0), sub3(m.atoms[h].0, m.atoms[a].0))).unwrap();
+        let d = offset_dirs(&m)[k].unwrap();
+        assert!(dot(d, normal).abs() < 0.1, "offset {d:?} out of the plane {normal:?}");
+        assert!(dot(d, unit(sub3(m.atoms[b].0, m.atoms[a].0)).unwrap()).abs() < 1e-3);
+        // Acetylene is linear: no neighbour plane, the sticks spread
+        // across the screen instead (checked above), whatever the view.
+        let m = model_of(&Doc::from_smiles("C#C").unwrap(), &[]).unwrap();
+        let k = m.bonds.iter().position(|b| b.2 == 3.).unwrap();
+        assert_eq!(offset_dirs(&m)[k], None);
+        assert_eq!(sticks_of(1.5), 2);
+        assert_eq!(sticks_of(1.), 1);
+    }
+
+    /// R10-6: Labels shows one element symbol per atom; off, none.
+    #[test]
+    fn labels_toggle() {
+        let m = model_of(&Doc::from_smiles("C=O").unwrap(), &[]).unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(300., 300.));
+        for display in Display::ALL {
+            let mut p = Preview { display, ..Default::default() };
+            let labels = |p: &Preview| -> Vec<String> {
+                p.scene(&m, rect)
+                    .into_iter()
+                    .filter_map(|x| match x {
+                        Prim::Label { text, .. } => Some(text),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert!(labels(&p).is_empty(), "{display:?}");
+            p.labels = true;
+            let mut l = labels(&p);
+            l.sort();
+            assert_eq!(l, ["C", "H", "H", "O"], "{display:?}");
+            p.labels = false;
+            assert!(labels(&p).is_empty());
+        }
+        // A label is drawn just after its own atom, so nearer atoms still
+        // cover it.
+        let p = Preview { display: Display::BallAndStick, labels: true, ..Default::default() };
+        let sc = p.scene(&m, rect);
+        for (i, x) in sc.iter().enumerate() {
+            if let Prim::Label { atom, .. } = x {
+                assert!(matches!(&sc[i - 1], Prim::Ball { atom: a, .. } if a == atom));
+            }
+        }
+    }
+
+    fn lum(c: Color32) -> f32 {
+        0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32
+    }
+    fn colour_near(mesh: &Mesh, p: Pos2) -> Color32 {
+        mesh.vertices.iter().min_by(|a, b| (a.pos - p).length().total_cmp(&(b.pos - p).length())).unwrap().color
+    }
+
+    /// R10-6: the side facing the light (upper left, in front) is brighter
+    /// than the side away from it, on balls and on sticks.
+    #[test]
+    fn lighting_makes_the_facing_side_brighter() {
+        let base = atom_color("C");
+        assert!(lum(shade(base, LIGHT)) > lum(shade(base, [0., 0., -1.])));
+        assert!(lum(shade(base, [0., 0., -1.])) > lum(shade(base, [0.45, 0.55, 0.7])));
+        // Ambient light: the dark side is not black.
+        assert!(lum(shade(base, [0.45, 0.55, 0.7])) >= AMBIENT * lum(base) - 1.);
+        // A ball: upper left brighter than lower right, centre than rim.
+        let c = pos2(100., 100.);
+        let ball = sphere_mesh(c, 40., base);
+        let ul = colour_near(&ball, c + vec2(-20., -20.));
+        let lr = colour_near(&ball, c + vec2(20., 20.));
+        assert!(lum(ul) > lum(lr) + 30., "{ul:?} {lr:?}");
+        assert!(lum(colour_near(&ball, c)) > lum(colour_near(&ball, c + vec2(39., 0.))));
+        assert!(ball.is_valid());
+        // A horizontal stick: its upper edge is brighter than its lower.
+        let stick = cylinder_mesh(pos2(0., 50.), pos2(100., 50.), [1., 0., 0.], 20., base);
+        assert!(stick.is_valid());
+        let top = colour_near(&stick, pos2(50., 42.));
+        let bottom = colour_near(&stick, pos2(50., 58.));
+        assert!(lum(top) > lum(bottom) + 20., "{top:?} {bottom:?}");
+        // Lit styles: ball and stick and cylinders; sticks stay flat.
+        let m = model_of(&Doc::from_smiles("CO").unwrap(), &[]).unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(300., 300.));
+        for (display, lit) in [(Display::BallAndStick, true), (Display::Cylinders, true), (Display::Sticks, false)] {
+            let p = Preview { display, ..Default::default() };
+            for x in p.scene(&m, rect) {
+                match x {
+                    Prim::Stick { lit: l, .. } => assert_eq!(l, lit, "{display:?}"),
+                    Prim::Ball { lit: l, .. } => assert_eq!(l, lit, "{display:?}"),
+                    _ => {}
+                }
+            }
+        }
     }
 }

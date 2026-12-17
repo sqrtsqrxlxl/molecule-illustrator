@@ -119,12 +119,12 @@ fn own_cdxml_and_cdx_hold_nothing_unread() {
     e.insert_plate(3);
     e.insert_gel(2);
     e.insert_table(vec2(300., 300.), 2, 3);
-    e.set_doc_properties(vec![crate::docprops::DocProperty {
-        name: "Project".into(),
-        kind: crate::docprops::PropType::Text,
-        value: "X".into(),
-        required: true,
-    }]);
+    e.set_doc_properties(vec![crate::docprops::DocProperty::new(
+        "Project",
+        crate::docprops::PropType::String,
+        "X",
+        crate::docprops::PropRule::Required,
+    )]);
     e.annotate(crate::annotate::Subject::Atom(0), vec![("Name".into(), "n".into())]);
     e.selection.atoms = (0..e.doc.atoms.len()).collect();
     e.exec(Cmd::Group, &Context::default());

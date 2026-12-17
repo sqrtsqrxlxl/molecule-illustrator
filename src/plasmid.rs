@@ -522,7 +522,8 @@ pub fn to_xml(f: &Figure, p: &PlasmidMap, next: &mut usize, at: &dyn Fn(V) -> V,
     for m in &p.markers {
         let mid = *next;
         *next += 1;
-        x += &format!(r#"<plasmidmarker id="{mid}"{}>"#, attrs(&m.extra, &[]));
+        // R10-3: MarkerAngle and MarkerOffset for the label as drawn.
+        x += &format!(r#"<plasmidmarker id="{mid}"{}>"#, attrs(&crate::plasmid_marker::synced(f, m, at), &[]));
         if let Some(l) = &m.label {
             x += &label_xml(f, l, next, at, k, palette)
         }

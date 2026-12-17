@@ -79,6 +79,10 @@ pub struct Band {
     /// (`ShowValue` with a `<marker>` child; R9-X, `crate::gel_values`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub marked: bool,
+    /// That marker, read from ChemDraw and written back inside the band
+    /// (R10-3, `crate::gel_marker`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<Box<crate::gel_marker::BandMarker>>,
 }
 impl Default for Band {
     fn default() -> Self {
@@ -92,6 +96,7 @@ impl Default for Band {
             image: None,
             label_offset: V::ZERO,
             marked: false,
+            marker: None,
         }
     }
 }
@@ -427,6 +432,11 @@ impl Gel {
                 }
             }
         }
+        // ChemDraw value markers (R10-3).
+        for c in crate::gel_marker::extent(self) {
+            lo = lo.min(c);
+            hi = hi.max(c);
+        }
         [lo, hi]
     }
     pub fn translate(&mut self, delta: V) {
@@ -615,7 +625,10 @@ impl Gel {
         }
         for b in s.lanes.iter_mut().flat_map(|l| &mut l.bands) {
             b.height = (b.height * k).clamp(1., 30.);
-            b.label_offset = (b.label_offset * k).clamp(V::splat(-500.), V::splat(500.))
+            b.label_offset = (b.label_offset * k).clamp(V::splat(-500.), V::splat(500.));
+            if let Some(m) = &mut b.marker {
+                crate::gel_marker::rescale(m, k)
+            }
         }
         if s.valid() {
             *self = s
@@ -625,7 +638,7 @@ impl Gel {
         }
     }
     /// CDXML `<gepplate>`: coordinates through `at`, lengths times `k`.
-    pub fn to_cdxml(&self, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>) -> String {
+    pub fn to_cdxml(&self, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>, style: crate::style::DrawingStyle) -> String {
         use crate::cdxml_doc::num;
         let pt = |v: V| {
             let q = at(v);
@@ -655,11 +668,11 @@ impl Gel {
             crate::files::color_attribute(Some(self.band_color), colors)
         );
         *id += 1;
-        for lane in &self.lanes {
+        for (l, lane) in self.lanes.iter().enumerate() {
             let shift = if lane.offset == 0. { String::new() } else { format!(r#" BondpaperOffset="{}""#, num(lane.offset * k)) };
             s += &format!(r#"<geplane id="{id}" BondpaperLabel="{}"{shift}>"#, crate::files::escape(&lane.label));
             *id += 1;
-            for band in &lane.bands {
+            for (b, band) in lane.bands.iter().enumerate() {
                 s += &format!(
                     r#"<gepband id="{id}"{} Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}{}/>"#,
                     crate::gel_values::band_attrs(self, band),
@@ -684,7 +697,13 @@ impl Gel {
                         )
                     }
                 );
-                *id += 1
+                *id += 1;
+                // R10-3: the value marker inside the band, as ChemDraw writes it.
+                let marker = crate::gel_marker::xml(self, l, b, id, at, colors, style);
+                if !marker.is_empty() {
+                    s.truncate(s.len() - 2);
+                    s += &format!(">{marker}</gepband>")
+                }
             }
             s += "</geplane>"
         }
@@ -773,11 +792,14 @@ impl Gel {
                             })
                             .filter(|v| v.is_finite() && v.abs().max_elem() <= 500.)
                             .unwrap_or(V::ZERO),
+                        marker: None,
                     })
                     .collect(),
             })
             .collect();
         g.lanes = if lanes.is_empty() { vec![GelLane::default()] } else { lanes };
+        // ChemDraw's value markers, now that the bands have their places (R10-3).
+        crate::gel_marker::read_all(n, &mut g, scale, colors);
         if !g.valid() {
             return Err("Invalid gel plate".into());
         }

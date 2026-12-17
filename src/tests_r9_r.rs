@@ -11,12 +11,12 @@ use crate::model::Doc;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-fn chemdraw_dir() -> Option<PathBuf> {
+pub(crate) fn chemdraw_dir() -> Option<PathBuf> {
     let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:/ProgramData"));
     let d = base.join("RevvitySignalsSoftware/ChemDrawApplications/ChemDraw");
     d.is_dir().then_some(d)
 }
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -27,12 +27,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn parse(s: &str) -> roxmltree::Document<'_> {
+pub(crate) fn parse(s: &str) -> roxmltree::Document<'_> {
     roxmltree::Document::parse_with_options(s, roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 }).unwrap()
 }
 
 /// Elements ChemDraw orders by `Z`.
-fn drawn<'a>(page: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a>>) {
+pub(crate) fn drawn<'a>(page: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a>>) {
     for c in page.children().filter(|c| c.is_element()) {
         match c.tag_name().name() {
             "group" => {
@@ -47,12 +47,10 @@ fn drawn<'a>(page: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a
                 out.push(c);
                 out.extend(c.children().filter(|x| matches!(x.tag_name().name(), "n" | "b" | "graphic" | "curve" | "arrow" | "t")))
             }
-            // Band markers of a gel plate are a caption and an arrow each;
-            // Bondpaper writes them as free objects with their Z.
-            "gepplate" | "tlcplate" => {
-                out.push(c);
-                out.extend(c.descendants().filter(|x| x.parent_element().is_some_and(|p| p.has_tag_name("marker")) && matches!(x.tag_name().name(), "t" | "arrow")))
-            }
+            // Band markers of a gel plate are written inside their band as
+            // ChemDraw writes them, without Z (R10-3); `tests_r10_3`
+            // compares them.
+            "gepplate" | "tlcplate" => out.push(c),
             // A table's cells are pages in cell coordinates.
             "table" => {
                 out.push(c);
@@ -69,7 +67,7 @@ fn drawn<'a>(page: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a
 /// A curve without points, with all of them in one place, or with one
 /// anchor and its two handles: it draws nothing, and Bondpaper does not
 /// keep it.
-fn point_curve(n: &roxmltree::Node) -> bool {
+pub(crate) fn point_curve(n: &roxmltree::Node) -> bool {
     if !n.has_tag_name("curve") {
         return false;
     }
@@ -77,10 +75,10 @@ fn point_curve(n: &roxmltree::Node) -> bool {
     v.len() < 4 || v.len() == 6 || v.chunks_exact(2).all(|c| (c[0] - v[0]).abs() < 1e-6 && (c[1] - v[1]).abs() < 1e-6)
 }
 
-fn nums(s: &str) -> Vec<f64> {
+pub(crate) fn nums(s: &str) -> Vec<f64> {
     s.split_whitespace().filter_map(|x| x.parse().ok()).collect()
 }
-fn near(a: &[f64], b: &[f64]) -> bool {
+pub(crate) fn near(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.01)
 }
 /// Grid cell of a coordinate list (its first four numbers).
@@ -137,7 +135,7 @@ fn compared(tag: &str, name: &str) -> bool {
 }
 
 /// Equal values: the same text, or the same numbers within 0.01.
-fn same(a: &str, b: Option<&str>) -> bool {
+pub(crate) fn same(a: &str, b: Option<&str>) -> bool {
     let Some(b) = b else { return false };
     if a == b {
         return true;
@@ -154,7 +152,23 @@ fn font_name<'a>(root: roxmltree::Node<'a, 'a>, id: &str) -> Option<String> {
 /// Differences of `out` (Bondpaper's resave) from `orig`, as short labels.
 pub fn compare(orig: &str, out: &str) -> Vec<String> {
     let (a, b) = (parse(orig), parse(out));
+    compare_docs(&a, &b).0
+}
+
+/// The objects [`compare_docs`] paired: original id to resave id (nodes,
+/// bonds, captions, shapes, arrows and tables), and the node pairs.
+#[derive(Default)]
+pub(crate) struct Matched<'a> {
+    pub ids: HashMap<String, String>,
+    pub nodes: Vec<(roxmltree::Node<'a, 'a>, roxmltree::Node<'a, 'a>)>,
+    pub bonds: Vec<(roxmltree::Node<'a, 'a>, roxmltree::Node<'a, 'a>, bool)>,
+    pub others: Vec<(roxmltree::Node<'a, 'a>, roxmltree::Node<'a, 'a>)>,
+}
+
+/// [`compare`] on parsed documents, with the pairs it found.
+pub(crate) fn compare_docs<'a>(a: &'a roxmltree::Document<'a>, b: &'a roxmltree::Document<'a>) -> (Vec<String>, Matched<'a>) {
     let (ra, rb) = (a.root_element(), b.root_element());
+    let mut matched = Matched::default();
     let mut diffs = vec![];
     for at in ra.attributes() {
         if matches!(at.name(), "color" | "bgcolor") && !matches!(at.value(), "0" | "1") {
@@ -171,7 +185,7 @@ pub fn compare(orig: &str, out: &str) -> Vec<String> {
     }
     let (Some(pa), Some(pb)) = (ra.children().find(|n| n.has_tag_name("page")), rb.children().find(|n| n.has_tag_name("page"))) else {
         diffs.push("page missing".into());
-        return diffs;
+        return (diffs, matched);
     };
     for at in pa.attributes().filter(|a| a.name() != "id") {
         if !same(at.value(), pb.attribute(at.name())) {
@@ -332,6 +346,10 @@ pub fn compare(orig: &str, out: &str) -> Vec<String> {
         let Some(g) = geometry(&n) else { continue };
         match grid.find(&g, &mut used) {
             Some(m) if m.tag_name() == n.tag_name() => {
+                if let (Some(i), Some(j)) = (n.attribute("id"), m.attribute("id")) {
+                    matched.ids.insert(i.to_string(), j.to_string());
+                }
+                matched.others.push((n, m));
                 for k in ["IgnoreWarnings"] {
                     if n.attribute(k) != m.attribute(k) {
                         diffs.push(format!("{} {k}", n.tag_name().name()))
@@ -356,11 +374,16 @@ pub fn compare(orig: &str, out: &str) -> Vec<String> {
             _ => diffs.push(format!("{} moved or lost", n.tag_name().name())),
         }
     }
-    diffs
+    for (k, v) in &id_map {
+        matched.ids.insert(k.to_string(), v.to_string());
+    }
+    matched.nodes = pairs;
+    matched.bonds = bond_pairs;
+    (diffs, matched)
 }
 
 /// Bondpaper's CDXML of `orig`, and that CDXML through CDX and back.
-fn resaves(orig: &str) -> Result<(String, String), String> {
+pub(crate) fn resaves(orig: &str) -> Result<(String, String), String> {
     let d = Doc::parse(orig, "cdxml")?;
     let xml = String::from_utf8(crate::savefmt::encode(&d, "cdxml", true, "")?).map_err(|e| e.to_string())?;
     let cdx = crate::savefmt::encode(&d, "cdx", true, "")?;

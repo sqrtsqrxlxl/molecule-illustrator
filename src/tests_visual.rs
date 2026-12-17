@@ -23,6 +23,14 @@ fn render_samples() {
                         Err(e) => println!("{name}: resave {e}"),
                     }
                 }
+                // With $RESAVE_CDX set, also write Bondpaper's CDX of each
+                // sample there.
+                if let Ok(dir) = std::env::var("RESAVE_CDX") {
+                    match crate::savefmt::encode(&d, "cdx", true, "") {
+                        Ok(b) => std::fs::write(format!("{dir}/{name}.cdx"), b).unwrap(),
+                        Err(e) => println!("{name}: resave cdx {e}"),
+                    }
+                }
                 let mut last = String::new();
                 let mut done = false;
                 for dpi in [150, 100, 72, 48, 32, 24] {

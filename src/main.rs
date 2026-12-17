@@ -40,6 +40,9 @@ mod page_exchange;
 mod pagedef_user;
 mod node_display;
 mod gel_values;
+mod positioning;
+mod plasmid_marker;
+mod gel_marker;
 mod fills;
 mod print;
 mod pagedef;
@@ -691,3 +694,15 @@ mod tests_r9_review;
 mod tests_r9_v;
 #[cfg(test)]
 mod tests_r9_x;
+#[cfg(test)]
+mod tests_r10_2;
+#[cfg(test)]
+mod tests_r10_3;
+#[cfg(test)]
+mod tests_r10_4;
+#[cfg(test)]
+mod tests_r10_5;
+#[cfg(test)]
+mod tests_r10_v;
+#[cfg(test)]
+mod tests_r10_review;

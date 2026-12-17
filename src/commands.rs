@@ -875,6 +875,9 @@ impl Editor {
                 }
             }
         }
+        if !keep_stereo {
+            crate::resave::mirrored(&mut d, &ids.atom_set(&self.doc));
+        }
         if keep_stereo {
             crate::perspective::turn_over(&mut d, &ids.atom_set(&self.doc));
             for b in &mut d.bonds {

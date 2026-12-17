@@ -803,14 +803,24 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
         // R5-5: typed document properties, and a template from an
         // imported ChemDraw template set placed with the Template tool.
         30 => {
-            use crate::docprops::{DocProperty, PropType};
+            use crate::docprops::{DocProperty, PropRule, PropType};
+            // R10-4: ChemDraw's types and rules; values sometimes empty or
+            // of the wrong type, and the dialog's column sort.
             let kind = PropType::ALL[r.below(3)];
-            let value = match kind {
-                PropType::Text => format!("t{}", r.below(9)),
-                PropType::Number => format!("{}", r.below(500)),
-                PropType::Date => format!("2026-0{}-1{}", 1 + r.below(9), r.below(10)),
+            let value = match (r.below(5), kind) {
+                (0, _) => String::new(),
+                (1, _) => "x1".into(),
+                (_, PropType::WholeNumber) => format!("{}", r.below(500)),
+                (_, PropType::Decimal) => format!("{}.{}", r.below(500), r.below(10)),
+                _ => format!("t{}", r.below(9)),
             };
-            e.set_doc_properties(vec![DocProperty { name: format!("P{}", r.below(3)), kind, value, required: r.below(2) == 0 }]);
+            let rule = PropRule::ALL[r.below(3)];
+            let mut rows = vec![
+                DocProperty::new(&format!("P{}", r.below(3)), kind, &value, rule),
+                DocProperty::new("Q", PropType::ALL[r.below(3)], &format!("{}", r.below(9)), PropRule::ALL[r.below(3)]),
+            ];
+            crate::docprops::sort_rows(&mut rows, crate::docprops::Column::ALL[r.below(5)]);
+            e.set_doc_properties(rows);
             let set = crate::migrate::split(&crate::tests_r5_5::template_doc());
             let (name, t) = set[r.below(set.len())].clone();
             e.choose_template(name.unwrap_or_default(), t);
@@ -2843,4 +2853,127 @@ fn hostile_kept_chemdraw_attributes_in_a_bond_file_are_harmless() {
             let _ = d.to_cdx();
         }
     }
+}
+
+
+/// Mutation fuzz of the round-10 readers and of what a resave keeps:
+/// label inner fragments, stereo descriptors and tags, reaction schemes,
+/// gel band markers, plasmid MarkerAngle/MarkerOffset, linked-caption
+/// PositioningOffset and document properties, set to hostile and
+/// in-domain values. Nothing panics, and whatever opens is written (as is
+/// and after a flip, a turn, a move, a relabel, a deletion and a paste) as
+/// a sound file: unique ids, one Z per drawn object, no private markers,
+/// and it reads back and validates.
+#[test]
+fn r10_mutated_files_never_panic_and_resave_soundly() {
+    use crate::tests_r10_review as f;
+    const NAMES: &[&str] = &[
+        "p", "BoundingBox", "Z", "id", "B", "E", "NodeType", "Element", "Charge", "NumHydrogens", "Display", "Order", "AS", "BS",
+        "Geometry", "BondOrdering", "MarkerAngle", "MarkerOffset", "RingRadius", "NumberBasePairs", "Center3D", "MajorAxisEnd3D",
+        "CurvePoints", "BandValue", "ShowValue", "Width", "Height", "StartRange", "EndRange", "UnitID", "TopLeft", "Head3D", "Tail3D",
+        "ReactionStepReactants", "ReactionStepProducts", "ReactionStepArrows", "ReactionStepObjectsBelowArrow", "PositioningType",
+        "PositioningOffset", "BasisObjects", "ChemicalPropertyDisplayID", "ChemicalPropertyType", "Name", "Type", "Value", "Rule",
+        "Required", "Isotope", "size",
+    ];
+    const HOSTILE: &[&str] = &[
+        "nan", "inf", "-inf", "-1", "1e39", "", "0", "1", "2", "3", "65535", "-32768", "x", "yes", "no", "R", "S", "E", "Z",
+        "Nickname", "ExternalConnectionPoint", "Fragment", "WedgeBegin", "WedgedHashEnd", "1e6 1e6", "0 0", "1 2 3", "3 4 5 6",
+        "2 7 41", "41 41", "9223372036854775807", "-9223372036854775808", "18446744073709551615", "Whole Number", "Decimal",
+        "String", "Required", "Recommended", "Optional", "absolute", "offset", "1.5", "-0", "100 kDa", "&lt;t&gt;", "99999999",
+    ];
+    let props = r#"<CDXML BondLength="14.4"><page id="1"><fragment id="2"><n id="3" p="100 100"/></fragment><property id="4" Name="Batch" Type="Whole Number" Value="12" Rule="Required" Required="yes"/><property id="5" Name="Yield" Type="Decimal" Value="0.5" Rule="Recommended" Required="no"/><property id="6" Name="Notes" Type="Text" Value="" Required="yes"/></page></CDXML>"#;
+    let sources = [f::VERTICAL, f::STEREO, f::PLASMID, f::GEL, f::SCHEME, f::LINKED, props];
+    let mut r = Rng(0x0010_F00D_5EED_2468);
+    let rounds = std::env::var("FUZZ_R10").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
+    let ctx = Context::default();
+    let mut opened = 0;
+    for round in 0..rounds {
+        let xml = sources[round % sources.len()];
+        let mut spots = vec![];
+        let mut k = 0;
+        while let Some(off) = xml[k..].find("=\"") {
+            let start = k + off + 2;
+            let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+            let name = &xml[name_start..k + off];
+            let Some(len) = xml[start..].find('"') else { break };
+            if NAMES.contains(&name) {
+                spots.push((name.to_string(), start, start + len));
+            }
+            k = start + len;
+        }
+        let mut s = String::with_capacity(xml.len());
+        let mut at = 0;
+        let mut picks: Vec<usize> = (0..1 + r.below(3)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let mut log = vec![];
+        for i in picks {
+            let (name, a, b) = &spots[i];
+            s.push_str(&xml[at..*a]);
+            // Hostile values, or another value of the same file.
+            let v = if r.below(4) == 0 {
+                let o = &spots[r.below(spots.len())];
+                xml[o.1..o.2].to_string()
+            } else {
+                HOSTILE[r.below(HOSTILE.len())].to_string()
+            };
+            log.push(format!("{name}={v:.40}"));
+            s.push_str(&v);
+            at = *b;
+        }
+        s.push_str(&xml[at..]);
+        let what = format!("round {round}: {}\nsource: {s}\n", log.join(", "));
+        let Ok(d) = Doc::parse(&s, "cdxml") else { continue };
+        opened += 1;
+        let check = |d: &Doc, step: &str| {
+            let x = d.cdxml();
+            for m in ["BondpaperKeep", "BondpaperLayer", "BondpaperZ", "BondpaperGeo", "BondpaperSig", "BondpaperStack", "BondpaperWrap"] {
+                assert!(!x.contains(m), "{what} {step}: {m}\n{x}");
+            }
+            f::sound(&x, &format!("{what} {step}"));
+            if let Ok(cdx) = d.to_cdx() {
+                let back = Doc::from_cdx(&cdx).unwrap_or_else(|e| panic!("{what} {step}: CDX: {e}"));
+                f::sound(&back.cdxml(), &format!("{what} {step} via CDX"));
+            }
+            let json = serde_json::to_string(d).unwrap();
+            let again = Doc::parse(&json, "bond").unwrap_or_else(|e| panic!("{what} {step}: .bond: {e}"));
+            assert_eq!(again.cdxml(), x, "{what} {step}: .bond round trip");
+        };
+        check(&d, "as read");
+        let mut e = editor(d.clone());
+        e.selection = crate::selection::Selection::all(&e.doc);
+        match r.below(6) {
+            0 => {
+                e.exec(Cmd::FlipH, &ctx);
+            }
+            1 => e.rotate_selection(r.f(-3.2, 3.2)),
+            2 => {
+                let mut m = e.doc.clone();
+                let dv = vec2(r.f(-50., 50.), r.f(-50., 50.));
+                for a in &mut m.atoms {
+                    a.p += dv
+                }
+                e.change(m)
+            }
+            3 if !e.doc.atoms.is_empty() => {
+                let mut m = e.doc.clone();
+                let i = r.below(m.atoms.len());
+                m.set_label(i, ["Gly", "OMe", "N", "", "CO2-"][r.below(5)]);
+                e.change(m)
+            }
+            4 if !e.doc.atoms.is_empty() => {
+                e.selection = crate::selection::Selection::default();
+                e.selection.atoms.push(r.below(e.doc.atoms.len()));
+                e.exec(Cmd::Clear, &ctx);
+            }
+            _ => {
+                e.copy();
+                e.paste();
+            }
+        }
+        check(&e.doc, "edited");
+        e.exec(Cmd::Undo, &ctx);
+        check(&e.doc, "undone");
+    }
+    assert!(opened > rounds / 2, "{opened} of {rounds} opened");
 }

@@ -3,7 +3,7 @@
 //! the welcome panel.
 use crate::{
     commands::{Cmd, Menu},
-    docprops::{problems, valid_date, DocProperty, PropType},
+    docprops::{problems, valid_date, DocProperty, PropRule, PropType},
     editor::{Editor, Tool},
     menus::{flat_acts, flat_cmds, menu_layout, submenu, Act},
     migrate::{self, MAct},
@@ -252,9 +252,11 @@ fn large_theme_scales_the_interface() {
 
 fn props() -> Vec<DocProperty> {
     vec![
-        DocProperty { name: "Notebook".into(), kind: PropType::Text, value: "NB-12 p. 34".into(), required: true },
-        DocProperty { name: "Yield".into(), kind: PropType::Number, value: "87.5".into(), required: false },
-        DocProperty { name: "Date".into(), kind: PropType::Date, value: "2026-12-16".into(), required: true },
+        // R10-4: ChemDraw's types and rules (was Text/Number/Date with a
+        // Required flag).
+        DocProperty::new("Notebook", PropType::String, "NB-12 p. 34", PropRule::Required),
+        DocProperty::new("Yield", PropType::Decimal, "87.5", PropRule::Optional),
+        DocProperty::new("Batch", PropType::WholeNumber, "12", PropRule::Required),
     ]
 }
 
@@ -266,7 +268,7 @@ fn document_properties_are_typed_and_exchanged() {
     let mut bad = props();
     bad[0].value.clear();
     bad[1].value = "eighty".into();
-    bad[2].value = "2026-02-30".into();
+    bad[2].value = "12.5".into();
     let p = problems(&bad);
     assert_eq!(p.len(), 3, "{p:?}");
     assert!(p[0].contains("Notebook") && p[0].contains("required"));
@@ -283,7 +285,7 @@ fn document_properties_are_typed_and_exchanged() {
     d.properties = props();
     // CDXML: <property> children of the page.
     let xml = d.cdxml();
-    assert!(xml.contains(r#"<property id="#) && xml.contains(r#"Name="Notebook" Type="Text" Value="NB-12 p. 34" Required="yes""#), "{xml}");
+    assert!(xml.contains(r#"<property id="#) && xml.contains(r#"Name="Notebook" Type="String" Value="NB-12 p. 34" Rule="Required" Required="yes""#), "{xml}");
     let page_end = xml.find("</page>").unwrap();
     assert!(xml.find("<property").unwrap() < page_end);
     assert_eq!(Doc::parse(&xml, "cdxml").unwrap().properties, props());

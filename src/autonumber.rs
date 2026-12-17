@@ -327,6 +327,7 @@ impl Doc {
                     decimals: 0,
                     at,
                     absolute: None,
+                    kept: None,
                 });
                 self.notes.push(c);
                 placed += 1

@@ -62,6 +62,24 @@ Files that are missing are skipped. Fixtures:
 - `18_data_annotation`: acetic acid with attached data "pKa" = 4.76, plus an annotation on the structure.
 - `19_two_pages`: Document Setup with 2 pages across and 1 down, and an icosane chain (20 carbons) that spans both pages.
 - `20_arrows_orbitals`: six arrows (plain, equilibrium, retrosynthetic, curved electron-pushing, "no-go" crossed, resonance), a p orbital and a d orbital.
+- `21_fills_shadows`: an oval Filled, an oval Shaded, a rounded rectangle Shaded with Shadow, a Faded box, and a block (hollow, wide-shaft) arrow.
+- `22_orbital_palette`: one of each item of the Orbitals palette (s, σ, sp lobe, p, sp³ lobe twice, dxy, dz² twice), drawn Open, Shaded and Solid.
+- `23_arcs_brackets`: a 90°, a 180° and a 270° arc, a single square bracket, a single round bracket, a single curly bracket, a dagger and a double dagger.
+- `24_wrapped_caption`: one caption narrowed with its right handle until it wraps onto 3 lines, and a second caption rotated by 45°.
+- `25_charge_symbols`: an uncharged N with a ⊕ symbol attached, a charged atom showing its circled charge symbol, and a lone pair.
+- `26_poster`: File ▸ Document Settings ▸ Layout set to Poster, 2 × 2 pages, with overlap and trim marks on.
+- `27_written_labels`: captions KMnO4 and NaIO4; atom labels "CO2H" right-justified, "OH" and "HO", D and T, "NH" Stacked Below, and three atoms with label display Center, Left and Right.
+- `28_perspective_highlight`: adamantane with Show Perspective on, two atoms and one bond highlighted.
+- `29_mapped_reaction_cdx`: the drawing of `08_mapped_reaction`, saved **only** as `.cdx` (it confirms the CDX map tags).
+- `30_property_positions`: ethanol with its Formula and Molecular Weight properties shown, one positioned Absolute and one Offset.
+- `31_nickname_stereo`: Boc-L-Ala-L-Ser-OMe drawn with the residue nicknames Ala and Ser, one of them expanded and one not, and beside it acetate drawn as CH3 with a CO2⁻ nickname.
+- `32_reaction_schemes`: a two-step scheme A → B → C with reagents above and below both arrows, plus one arrow that has only a product, with Reaction Interpretation on.
+- `33_document_properties`: File ▸ Document Properties with one property of each type (String, Whole Number, Decimal) and each rule (Required, Recommended, Optional).
+- `34_annotated_objects`: a rectangle and a group, each with Annotate entries (Name, Description), and (E)-but-2-ene with its E/Z indicator shown.
+- `35_elliptical_arc`: two arc arrows drawn on a flattened ellipse, one of 90° and one of 180°.
+- `36_page_definitions`: File ▸ Page Definition set to a preset other than the default; save a second file, `36_page_definitions_user`, with a user-defined definition.
+- `37_gel_markers`: a gel with 3 lanes, one of them a marker lane, with band values shown.
+- `38_plasmid_markers`: a plasmid map with 3 markers, one marker label dragged to a new angle.
 
 After you add files, run the tests. A failure names the file and the count or formula that differs. Decide whether Bondpaper or the row in `expected.tsv` is wrong. Fix the reader if Bondpaper misreads the file. Otherwise correct the row.
 

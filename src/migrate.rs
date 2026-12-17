@@ -803,3 +803,25 @@ impl Editor {
         out
     }
 }
+
+// ------------------------------------------------------------ document properties
+
+/// Upgrades document properties saved before R10-4 to ChemDraw's model
+/// (R10-4): Text and Date become String, Number becomes Whole Number when
+/// its value is a whole number and Decimal otherwise, and the Required flag
+/// becomes the Required rule (Optional without it). Properties already in
+/// the new model are left alone, except that the Required flag is kept in
+/// step with the rule.
+pub fn upgrade_doc_properties(list: &mut [crate::docprops::DocProperty]) {
+    use crate::docprops::{valid_whole, PropType};
+    for p in list {
+        p.kind = match p.kind {
+            PropType::Text | PropType::Date => PropType::String,
+            PropType::Number if valid_whole(&p.value) => PropType::WholeNumber,
+            PropType::Number => PropType::Decimal,
+            k => k,
+        };
+        let rule = p.effective_rule();
+        p.set_rule(rule);
+    }
+}

@@ -76,6 +76,21 @@ pub struct Source {
     /// paper ([`place`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<[f32; 3]>,
+    /// The document's `<scheme>` elements as ChemDraw wrote them (arrows
+    /// that a legacy graphic stood for named by the arrow that supersedes
+    /// it), written back with this file's ids while every object they name
+    /// is still there (R10-2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<String>,
+    /// The document's annotations were on its page (ChemDraw) rather than
+    /// after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_annotations: bool,
+}
+
+/// Whether the document annotations are written on the page (R10-2).
+pub fn annotations_on_page(d: &Doc) -> bool {
+    d.source.as_ref().is_some_and(|s| s.page_annotations)
 }
 
 /// Paper width, height and margin of `d` (see `Source::paper`).
@@ -144,6 +159,7 @@ pub fn owned(tag: &str, name: &str) -> bool {
         "graphic" | "curve" => OWNED_GRAPHIC,
         "arrow" => OWNED_ARROW,
         "fragment" => &["Z"],
+        "group" => &["Integral", "Z"],
         // Bondpaper writes a bioshape's fill; `ArrowheadType` on one is the
         // fill as Bondpaper's CDX reader names it.
         "bioshape" => &["FillType", "ArrowheadType"],
@@ -323,6 +339,20 @@ fn kept(n: roxmltree::Node) -> Vec<(String, String)> {
     if let Some(z) = n.attribute("Z") {
         set.push(("Z".to_string(), z.to_string()))
     }
+    // A chemical symbol's `<represent>` links as ChemDraw wrote them
+    // (`attribute=object` …, empty for none): a lone pair names its atom, a
+    // free charge names nothing, and some name a caption.
+    if tag == "graphic" && n.attribute("GraphicType") == Some("Symbol") {
+        let reps: Vec<String> = n
+            .children()
+            .filter(|c| c.has_tag_name("represent"))
+            .filter_map(|r| {
+                let (a, o) = (r.attribute("attribute")?, r.attribute("object")?);
+                (xml_name(a) && o.parse::<u64>().is_ok()).then(|| format!("{a}={o}"))
+            })
+            .collect();
+        set.push(("@rep".to_string(), reps.join(" ")))
+    }
     for a in n.attributes() {
         let k = a.name();
         if k == "Z" || owned(tag, k) || GEOMETRY.contains(&k) || !xml_name(k) {
@@ -391,6 +421,15 @@ pub fn bond_sig(d: &Doc, i: usize) -> u64 {
     let mut m = d.meta(i);
     m.keep = 0;
     geo_hash(&(k, m, &d.atoms[a].e, &d.atoms[b].e))
+}
+/// What a bond's own attributes depend on: its kind and display data. A
+/// bond whose end atom was relabelled keeps its original order, display
+/// and widths while this is unchanged (R10-5).
+pub fn bond_own_sig(d: &Doc, i: usize) -> u64 {
+    let crate::model::Bond(_, _, k) = d.bonds[i];
+    let mut m = d.meta(i);
+    m.keep = 0;
+    geo_hash(&(k, m))
 }
 
 /// Centre of a `BoundingBox` in hundredths of a point.
@@ -497,16 +536,37 @@ pub fn read(
         // The expanded structure of a contracted label, for writing it back
         // while the label is unchanged.
         // (Every fragment: an alternative group has one per alternative.)
-        let inner: String = n.children().filter(|c| c.has_tag_name("fragment")).map(|f| &doc.input_text()[f.range()]).collect();
+        // (Only a sound one: ids unique, every bond between two nodes of
+        // its fragment, every point two numbers; review.)
+        let frags: Vec<roxmltree::Node> = n.children().filter(|c| c.has_tag_name("fragment")).collect();
+        let inner: String = if frags.iter().all(|f| sound_inner(*f)) && unique_ids(&frags) { frags.iter().map(|f| &doc.input_text()[f.range()]).collect() } else { String::new() };
+        // Object tags (shown stereo, residue ids …) as ChemDraw wrote them.
+        let tags = children_text(n, &["objecttag"]);
         if !inner.is_empty() {
             set.push(("@inner".into(), inner));
+            // The label's own text (a terminus "H" over a hydrogen atom
+            // that Bondpaper reads in its place), for when the writer has
+            // none for it.
+            if let Some(t) = n.children().find(|c| c.has_tag_name("t")) {
+                set.push(("@label".into(), doc.input_text()[t.range()].to_string()));
+            }
+        }
+        if !tags.is_empty() {
+            set.push(("@tags".into(), tags));
+        }
+        // (And where a stereocentre's neighbours were: ChemDraw's
+        // descriptor holds while they are still there, review.)
+        if set.iter().any(|a| a.0 == "@inner" || a.0 == "@tags") || n.attribute("AS").is_some() {
             // Where the label was: the expanded structure moves with it.
             set.push(("@at".into(), n.attribute("p").unwrap_or("").to_string()));
-            set.push(("@near".into(), near_text(n, p)))
+            set.push(("@near".into(), near_text(n, p, &|id| id.to_string())))
         }
         if let Some(&h) = frag_of.get(&n.id()) {
             set.push(("@frag".into(), h.to_string()))
         }
+        // How many bonds the atom had: its geometry and bond ordering hold
+        // while it has as many (R10-5).
+        set.push(("@deg".into(), degree_of(n).to_string()));
         let warn_off = n.attribute("IgnoreWarnings") == Some("yes");
         let h = intern(&mut src, set);
         let a = &mut d.atoms[i];
@@ -520,6 +580,24 @@ pub fn read(
         if i < d.bonds.len() {
             let mut set = kept(n);
             set.extend(originals(n, OVERRIDE_B));
+            // Object tags (the shown E/Z indicator), with where the bond's
+            // ends were.
+            let tags = children_text(n, &["objecttag"]);
+            if !tags.is_empty() {
+                let end = |k: &str| n.attribute(k).and_then(|id| n.parent()?.children().find(|c| c.has_tag_name("n") && c.attribute("id") == Some(id))).and_then(|c| c.attribute("p"));
+                if let (Some(b), Some(e)) = (end("B"), end("E")) {
+                    set.push(("@tags".into(), tags));
+                    set.push(("@ends".into(), format!("{b} {e}")));
+                }
+            }
+            // Where the bond's ends and their neighbours were: ChemDraw's
+            // E/Z descriptor and indicator hold while they are still there
+            // (review).
+            if n.attribute("BS").is_some() || set.iter().any(|a| a.0 == "@tags") {
+                if let Some(env) = env_text(n, &|id| id.to_string()) {
+                    set.push(("@env".into(), env))
+                }
+            }
             if reverse {
                 set.push(("@rev".into(), "1".into()))
             }
@@ -550,9 +628,25 @@ pub fn read(
     for &(node, kind, i) in objects {
         let Some(n) = doc.get_node(node) else { continue };
         let mut set = kept(n);
-        if let Some(o) = n.attribute("id").and_then(|id| by_id.get(id)).filter(|o| o.tag_name().name() == n.tag_name().name()) {
+        // Object tags (Annotate's Name, Description …).
+        let tags = children_text(n, &["objecttag"]);
+        if !tags.is_empty() {
+            set.push(("@tags".into(), tags));
+        }
+        let original = n.attribute("id").and_then(|id| by_id.get(id)).filter(|o| o.tag_name().name() == n.tag_name().name());
+        if let Some(o) = original {
             set.retain(|a| !a.0.starts_with("@geo:") && a.0 != "@tag");
             set.extend(kept(*o).into_iter().filter(|a| a.0.starts_with("@geo:") || a.0 == "@tag"));
+        }
+        // A shape ChemDraw keeps in a fragment of its own (no atoms; a
+        // reaction step may name that fragment): written in it again.
+        if let Some(f) = original.copied().unwrap_or(n).parent_element().filter(|f| {
+            f.has_tag_name("fragment") && !f.children().any(|c| c.has_tag_name("n")) && f.parent_element().is_some_and(|p| p.has_tag_name("page") || p.has_tag_name("group"))
+        }) {
+            let w = intern(&mut src, kept(f));
+            if w != 0 {
+                set.push(("@wrap".into(), w.to_string()))
+            }
         }
         let h = intern(&mut src, set);
         match kind {
@@ -574,7 +668,87 @@ pub fn read(
             Kind::Atom => {}
         }
     }
+    // Groups (`d.groups` is in document order): their attributes,
+    // annotations and object tags.
+    for (i, g) in root.descendants().filter(|n| n.has_tag_name("group")).enumerate() {
+        if i >= d.groups.len() {
+            break;
+        }
+        let mut set = kept(g);
+        let children = children_text(g, &["objecttag", "annotation"]);
+        if !children.is_empty() {
+            set.push(("@children".into(), children));
+        }
+        d.groups[i].keep = intern(&mut src, set);
+    }
+    src.schemes = kept_schemes(root, first.as_ref().map(|f| f.root_element()));
+    // (As the file has it: the reader may move a table cell's contents to
+    // the page.)
+    let as_read = first.as_ref().map_or(root, |f| f.root_element());
+    src.page_annotations = as_read.children().find(|n| n.has_tag_name("page")).is_some_and(|p| p.children().any(|c| c.has_tag_name("annotation")));
     d.source = Some(Box::new(src));
+}
+
+/// Whether ChemDraw's expanded structure `f` can be written back as it
+/// is: each bond names two nodes of its own fragment, and each point is two
+/// finite numbers (nested fragments too).
+fn sound_inner(f: roxmltree::Node) -> bool {
+    let nodes: std::collections::HashSet<&str> = f.children().filter(|c| c.has_tag_name("n")).filter_map(|c| c.attribute("id")).collect();
+    let bonds_ok = f.children().filter(|c| c.has_tag_name("b")).all(|b| {
+        let (x, y) = (b.attribute("B"), b.attribute("E"));
+        x.is_some_and(|x| nodes.contains(x)) && y.is_some_and(|y| nodes.contains(y))
+    });
+    let points_ok = f.descendants().filter_map(|e| e.attribute("p")).all(|p| {
+        let v: Vec<f64> = p.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).filter(|x| x.is_finite()).collect();
+        v.len() == 2 && p.split_whitespace().count() == 2
+    });
+    bonds_ok && points_ok && f.children().filter(|c| c.has_tag_name("n")).flat_map(|n| n.children().filter(|c| c.has_tag_name("fragment"))).all(sound_inner)
+}
+
+/// No id twice in the elements under `roots` (0, the CDX reader's id of
+/// an object without one, aside).
+fn unique_ids(roots: &[roxmltree::Node]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    roots.iter().flat_map(|r| r.descendants()).filter_map(|e| e.attribute("id")).filter(|id| *id != "0").all(|id| seen.insert(id))
+}
+
+/// The raw text of `n`'s child elements named in `tags`.
+fn children_text(n: roxmltree::Node, tags: &[&str]) -> String {
+    let text = n.document().input_text();
+    n.children().filter(|c| c.is_element() && tags.contains(&c.tag_name().name())).map(|c| &text[c.range()]).collect()
+}
+
+/// The `<scheme>` elements of the document as text, each step's arrows
+/// named by the arrow that supersedes a legacy graphic (ChemDraw draws, and
+/// Bondpaper keeps, that arrow).
+fn kept_schemes(root: roxmltree::Node, first: Option<roxmltree::Node>) -> Vec<String> {
+    let mut sup: HashMap<&str, &str> = HashMap::new();
+    for r in [Some(root), first].into_iter().flatten() {
+        for g in r.descendants() {
+            if let (Some(id), Some(by)) = (g.attribute("id"), g.attribute("SupersededBy")) {
+                sup.entry(id).or_insert(by);
+            }
+        }
+    }
+    let mut out = vec![];
+    for s in root.descendants().filter(|n| n.has_tag_name("scheme")) {
+        let mut text = String::from("<scheme>");
+        for st in s.children().filter(|c| c.has_tag_name("step")) {
+            text += "<step";
+            for a in st.attributes().filter(|a| a.name() != "id" && xml_name(a.name())) {
+                let v = if a.name() == "ReactionStepArrows" {
+                    a.value().split_whitespace().map(|x| *sup.get(x).unwrap_or(&x)).collect::<Vec<_>>().join(" ")
+                } else {
+                    a.value().to_string()
+                };
+                text += &format!(r#" {}="{}""#, a.name(), escape(&v))
+            }
+            text += "/>"
+        }
+        text += "</scheme>";
+        out.push(text)
+    }
+    out
 }
 
 /// Called once a ChemDraw document is completely read: remembers the
@@ -591,25 +765,28 @@ pub fn seal(d: &mut Doc) {
     for h in d.figures.iter().map(|f| f.look.keep).chain(d.arrows.iter().map(|a| a.5.keep)).chain(d.notes.iter().map(|c| c.2.keep)) {
         *uses.entry(h).or_default() += 1
     }
-    let mut stamp = |h: u64, g: u64| {
+    // (With the drawing order it was read in: an object moved or restyled
+    // later keeps its `Z` while that is unchanged, R10-5.)
+    let mut stamp = |h: u64, g: u64, z: Option<i64>| {
         if uses.get(&h).copied().unwrap_or(0) > 1 {
             return;
         }
         if let Some(set) = s.sets.get_mut(&h) {
             if set.iter().any(|a| a.0.starts_with("@geo:")) {
-                set.retain(|a| a.0 != "@geo");
-                set.push(("@geo".into(), g.to_string()))
+                set.retain(|a| a.0 != "@geo" && a.0 != "@stack");
+                set.push(("@geo".into(), g.to_string()));
+                set.push(("@stack".into(), stack_value(z)))
             }
         }
     };
     for f in &d.figures {
-        stamp(f.look.keep, geo_hash(f))
+        stamp(f.look.keep, geo_hash(f), f.look.z)
     }
     for a in &d.arrows {
-        stamp(a.5.keep, geo_hash(a))
+        stamp(a.5.keep, geo_hash(a), a.5.z)
     }
     for c in &d.notes {
-        stamp(c.2.keep, geo_hash(c))
+        stamp(c.2.keep, geo_hash(c), None)
     }
     // The state each atom and bond was read in.
     let mut sign = |h: u64, g: u64| {
@@ -626,7 +803,19 @@ pub fn seal(d: &mut Doc) {
     for i in 0..d.bonds.len() {
         sign(d.meta(i).keep, bond_sig(d, i))
     }
+    // A bond's own state, without its ends' labels (R10-5).
+    for i in 0..d.bonds.len() {
+        if let Some(set) = s.sets.get_mut(&d.meta(i).keep).filter(|set| set.iter().any(|a| a.0 == "@ovr")) {
+            set.retain(|a| a.0 != "@own");
+            set.push(("@own".into(), bond_own_sig(d, i).to_string()))
+        }
+    }
     d.source = Some(s);
+}
+
+/// The `@stack` value of a drawing order.
+fn stack_value(z: Option<i64>) -> String {
+    z.map_or_else(|| "-".to_string(), |z| z.to_string())
 }
 
 /// Fingerprint of the document settings Bondpaper writes on the root.
@@ -696,6 +885,18 @@ pub fn object_marker<T: Serialize>(d: &Doc, h: u64, x: &T) -> String {
     }
 }
 
+/// [`object_marker`] of a shape or arrow with its drawing order `z`: moved
+/// or restyled, it keeps its original `Z` while `z` is the one it was read
+/// with (not brought to front, sent to back or pasted) (R10-5).
+pub fn stacked_marker<T: Serialize>(d: &Doc, h: u64, x: &T, z: Option<i64>) -> String {
+    let m = object_marker(d, h, x);
+    if m.contains(" BondpaperGeo=") {
+        m + &format!(r#" BondpaperStack="{}""#, stack_value(z))
+    } else {
+        m
+    }
+}
+
 /// The kept set `h` of a caption brought to front or sent to back: the
 /// same attributes, but marked as moved in the drawing order, so that
 /// [`finish`] places it by Bondpaper's order instead of its original `Z`
@@ -727,6 +928,9 @@ pub fn sanitize(d: &mut Doc) {
     for set in s.sets.values_mut() {
         set.retain(ok)
     }
+    // Kept reaction schemes (R10-2): at most as many as a document holds.
+    s.schemes.retain(|x| x.len() < 1 << 20);
+    s.schemes.truncate(4096);
     if s.bounds.is_some_and(|b| b.iter().any(|v| !v.is_finite())) {
         s.bounds = None
     }
@@ -1015,6 +1219,27 @@ pub fn keep_marker(d: &Doc, h: u64) -> String {
     }
 }
 
+/// Atoms `atoms` were mirrored (Flip, which makes the other enantiomer):
+/// the kept data that describes their handedness (a label's expanded
+/// structure, a stereo descriptor and its tag) no longer holds, even where
+/// their neighbourhood looks the same (review).
+pub fn mirrored(d: &mut Doc, atoms: &[usize]) {
+    let Some(src) = d.source.as_mut() else { return };
+    for &i in atoms {
+        let Some(a) = d.atoms.get_mut(i) else { continue };
+        let Some(set) = src.sets.get(&a.keep) else { continue };
+        if set.iter().any(|x| x.0 == "@mirrored") || !set.iter().any(|x| matches!(x.0.as_str(), "@inner" | "@tags" | "AS")) {
+            continue;
+        }
+        let mut set = set.clone();
+        set.push(("@mirrored".into(), "1".into()));
+        let h = intern(src, set);
+        if h != 0 {
+            a.keep = h
+        }
+    }
+}
+
 /// The fragment set named by atom `i`'s kept set.
 pub fn fragment_handle(d: &Doc, i: usize) -> u64 {
     let Some(s) = &d.source else { return 0 };
@@ -1035,6 +1260,9 @@ const L_ARROW: u8 = 50;
 const L_SYMBOL: u8 = 60;
 const L_CAPTION: u8 = 70;
 const L_TOP: u8 = 80;
+
+/// Kept attribute sets by handle (`Source::sets`).
+type Sets = BTreeMap<u64, Vec<(String, String)>>;
 
 struct El {
     node: roxmltree::NodeId,
@@ -1072,7 +1300,8 @@ pub fn finish(xml: String, d: &Doc) -> String {
         els: &mut Vec<El>,
         groups: &mut Vec<roxmltree::NodeId>,
         figure_at: &mut HashMap<&'a str, usize>,
-        sets: &BTreeMap<u64, Vec<(String, String)>>,
+        // Kept sets, and how many elements carry each (R10-5).
+        (sets, copies): (&Sets, &HashMap<u64, usize>),
         symbols: &mut HashMap<(i64, i64), Vec<u64>>,
     ) {
         for c in n.children().filter(|c| c.is_element()) {
@@ -1128,23 +1357,31 @@ pub fn finish(xml: String, d: &Doc) -> String {
             let marker_z = c.attribute("BondpaperZ").and_then(|v| v.parse::<i64>().ok());
             let mut set = sets.get(&keep);
             // A shape, arrow or caption changed since it was read (moved,
-            // restyled, brought to front) is placed like a new object.
+            // restyled) is written from the drawing, in its original place
+            // in the drawing order while that is unchanged (R10-5); one
+            // brought to front, sent to back or pasted is placed like a new
+            // object.
             let changed = set.and_then(|s| attr(s, "@geo")).is_some_and(|g| c.attribute("BondpaperGeo") != Some(g)) && layer != Some("symbol");
+            let moved_z = set
+                .filter(|s| changed && attr(s, "@geo") != Some("restacked") && attr(s, "@stack") == Some(c.attribute("BondpaperStack").unwrap_or("-")))
+                .filter(|_| copies.get(&keep).copied().unwrap_or(0) == 1)
+                .and_then(|s| attr(s, "Z"))
+                .and_then(|v| v.trim().parse::<i64>().ok());
             if changed {
                 set = None
             }
-            let kz = set.and_then(|s| attr(s, "Z")).and_then(|v| v.trim().parse::<i64>().ok()).or(marker_z);
+            let kz = set.and_then(|s| attr(s, "Z")).and_then(|v| v.trim().parse::<i64>().ok()).or(moved_z).or(marker_z);
             if let Some((cl, a, b)) = class {
-                els.push(El { node: c.id(), rank: (cl, a, b, order), keep, kz, kept: set.is_some() || marker_z.is_some(), drawn: true })
+                els.push(El { node: c.id(), rank: (cl, a, b, order), keep, kz, kept: set.is_some() || moved_z.is_some() || marker_z.is_some(), drawn: true })
             } else if keep != 0 || layer.is_some() || marker_z.is_some() || geo {
                 els.push(El { node: c.id(), rank: (0, 0, 0, order), keep, kz: None, kept: false, drawn: false })
             }
             match tag {
                 "group" => {
                     groups.push(c.id());
-                    visit(c, false, els, groups, figure_at, sets, symbols)
+                    visit(c, false, els, groups, figure_at, (sets, copies), symbols)
                 }
-                "fragment" if !in_fragment => visit(c, true, els, groups, figure_at, sets, symbols),
+                "fragment" if !in_fragment => visit(c, true, els, groups, figure_at, (sets, copies), symbols),
                 _ => {}
             }
         }
@@ -1153,7 +1390,13 @@ pub fn finish(xml: String, d: &Doc) -> String {
     for &(x, y, h) in d.source.as_ref().map_or(&[][..], |s| &s.symbols[..]) {
         symbols.entry((x, y)).or_default().push(h)
     }
-    visit(page, false, &mut els, &mut groups, &mut figure_at, sets, &mut symbols);
+    // How many elements were written for each kept set (an original and
+    // its pasted copies share one).
+    let mut copies: HashMap<u64, usize> = HashMap::new();
+    for h in doc.descendants().filter_map(|n| n.attribute("BondpaperKeep")?.parse::<u64>().ok()) {
+        *copies.entry(h).or_default() += 1
+    }
+    visit(page, false, &mut els, &mut groups, &mut figure_at, (sets, &copies), &mut symbols);
     // A plate where the original had the same one keeps its Z (each
     // original plate once).
     let mut plates: Vec<(String, i64, i64, i64)> = d.source.as_ref().map_or(vec![], |s| s.plates.clone());
@@ -1314,10 +1557,9 @@ pub fn finish(xml: String, d: &Doc) -> String {
         }
     }
     // Ids: original id (kept `@id`) to the id written now.
+    let mut next_id = doc.descendants().filter_map(|n| n.attribute("id")?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
     let mut renumber: HashMap<String, Option<String>> = HashMap::new();
-    for e in &els {
-        let Some(set) = sets.get(&e.keep) else { continue };
-        let (Some(old), Some(new)) = (attr(set, "@id"), doc.get_node(e.node).and_then(|n| n.attribute("id"))) else { continue };
+    let note = |renumber: &mut HashMap<String, Option<String>>, old: &str, new: &str| {
         renumber
             .entry(old.to_string())
             .and_modify(|v| {
@@ -1326,13 +1568,74 @@ pub fn finish(xml: String, d: &Doc) -> String {
                 }
             })
             .or_insert(Some(new.to_string()));
+    };
+    // The reverse: the original id of each element written now.
+    let mut orig_of: HashMap<String, String> = HashMap::new();
+    for e in &els {
+        let Some(set) = sets.get(&e.keep) else { continue };
+        let (Some(old), Some(new)) = (attr(set, "@id"), doc.get_node(e.node).and_then(|n| n.attribute("id"))) else { continue };
+        note(&mut renumber, old, new);
+        orig_of.insert(new.to_string(), old.to_string());
         marked.push(e.node);
+    }
+    let name_of = |id: &str| orig_of.get(id).cloned().unwrap_or_else(|| "new".into());
+    // Groups read from ChemDraw (R10-2).
+    let group_set = |n: roxmltree::Node| n.attribute("BondpaperKeep").and_then(|v| v.parse::<u64>().ok()).and_then(|h| sets.get(&h));
+    for &g in &groups {
+        let Some(n) = doc.get_node(g) else { continue };
+        if let (Some(old), Some(new)) = (group_set(n).and_then(|s| attr(s, "@id")), n.attribute("id")) {
+            note(&mut renumber, old, new)
+        }
+    }
+    // Shapes ChemDraw kept in a fragment of their own, by that fragment:
+    // the fragment is written again around them when they are still
+    // side by side ([`wrap_fragments`]).
+    let mut wrap_of: HashMap<roxmltree::NodeId, String> = HashMap::new();
+    let mut wrappers: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    {
+        let mut by_wrap: BTreeMap<u64, Vec<roxmltree::NodeId>> = BTreeMap::new();
+        for e in &els {
+            if let Some(w) = sets.get(&e.keep).and_then(|s| attr(s, "@wrap")).and_then(|v| v.parse::<u64>().ok()).filter(|w| sets.contains_key(w)) {
+                by_wrap.entry(w).or_default().push(e.node)
+            }
+        }
+        for (w, members) in by_wrap {
+            let parents: std::collections::HashSet<_> = members.iter().filter_map(|&m| doc.get_node(m)?.parent_element().map(|p| p.id())).collect();
+            if parents.len() != 1 || members.iter().any(|m| cell_marks.contains_key(m)) {
+                continue;
+            }
+            let id = next_id.to_string();
+            next_id += 1;
+            let set = &sets[&w];
+            if let Some(old) = attr(set, "@id") {
+                note(&mut renumber, old, &id)
+            }
+            for m in members {
+                wrap_of.insert(m, id.clone());
+            }
+            wrappers.insert(id, set.iter().filter(|a| !a.0.starts_with('@') && a.0 != "Z" && !ID_REFS.contains(&a.0.as_str())).cloned().collect());
+        }
+    }
+    // Where each node is written, for object tags that follow their bond.
+    let node_at: HashMap<&str, V> = doc.descendants().filter(|n| n.has_tag_name("n")).filter_map(|n| Some((n.attribute("id")?, n.attribute("p").and_then(point)?))).collect();
+    // Original ids of shapes and arrows changed since they were read: a
+    // reaction scheme naming one is Bondpaper's again.
+    let mut changed_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for e in &els {
+        let Some(set) = sets.get(&e.keep) else { continue };
+        let now = doc.get_node(e.node).and_then(|n| n.attribute("BondpaperGeo"));
+        if attr(set, "@geo").is_some_and(|g| now != Some(g)) {
+            changed_ids.extend(attr(set, "@id"))
+        }
     }
     // Edits: (start, end, replacement) on the text.
     let mut edits: Vec<(usize, usize, String)> = vec![];
-    let mut next_id = doc.descendants().filter_map(|n| n.attribute("id")?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
     for e in &els {
         let Some(n) = doc.get_node(e.node) else { continue };
+        // (Groups are written below.)
+        if n.has_tag_name("group") {
+            continue;
+        }
         let set = sets.get(&e.keep);
         let mut attrs: Vec<(String, String)> = n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect();
         // New attributes go at the end; a new Z right after the id, where
@@ -1347,10 +1650,34 @@ pub fn finish(xml: String, d: &Doc) -> String {
         };
         let mut name = n.tag_name().name().to_string();
         let mut inner: Option<String> = None;
+        // Children added to the element (kept object tags, R10-2).
+        let mut extra = String::new();
         if let Some(set) = set {
             // An unchanged shape, arrow or caption gets its original geometry.
             let symbol = n.attribute("BondpaperLayer") == Some("symbol");
-            if symbol || attr(set, "@geo").is_some_and(|g| n.attribute("BondpaperGeo") == Some(g)) {
+            let same_geo = symbol || attr(set, "@geo").is_some_and(|g| n.attribute("BondpaperGeo") == Some(g));
+            // Object tags of a shape, arrow or caption: those without text
+            // of their own (Annotate's entries) always, shown ones while the
+            // object is unchanged.
+            if !matches!(name.as_str(), "n" | "b") {
+                if let Some(t) = attr(set, "@tags").filter(|t| same_geo || !t.contains("<t")) {
+                    extra += &renumber_inner(t, &mut next_id)
+                }
+            }
+            // A symbol where the original had the same one links what the
+            // original linked (its atom or caption in this file's ids, or
+            // nothing), not the atom Bondpaper attached it to.
+            if let Some(rep) = attr(set, "@rep").filter(|_| symbol) {
+                for c in n.children().filter(|c| c.has_tag_name("represent")) {
+                    edits.push((c.range().start, c.range().end, String::new()))
+                }
+                for (a, o) in rep.split_whitespace().filter_map(|r| r.split_once('=')) {
+                    if let Some(new) = renumber.get(o).cloned().flatten() {
+                        extra += &format!(r#"<represent attribute="{}" object="{new}"/>"#, escape(a))
+                    }
+                }
+            }
+            if same_geo {
                 let tag = attr(set, "@tag").unwrap_or("");
                 if SHAPES.contains(&tag) && SHAPES.contains(&name.as_str()) {
                     // A shape as ChemDraw wrote it: its tag and attributes,
@@ -1407,10 +1734,63 @@ pub fn finish(xml: String, d: &Doc) -> String {
             }
             // An unchanged atom or bond gets its original chemistry.
             let unchanged = attr(set, "@sig").is_some_and(|g| n.attribute("BondpaperSig") == Some(g));
-            if !unchanged && els_in_fragment(n) {
+            // A bond changed only by a relabelled end atom keeps its own
+            // order, display and widths (R10-5).
+            let own = !unchanged && name == "b" && attr(set, "@own").is_some_and(|g| n.attribute("BondpaperOwn") == Some(g));
+            if !unchanged && !own && els_in_fragment(n) {
                 stereo_off(&mut attrs, &name, d);
             }
+            if own {
+                for k in OVERRIDE_B.iter().filter(|k| !matches!(**k, "BeginAttach" | "EndAttach")) {
+                    match attr(set, &format!("@o:{k}")) {
+                        Some(v) => set_attr(&mut attrs, k, v.to_string()),
+                        None => attrs.retain(|a| a.0 != *k),
+                    }
+                }
+                if attr(set, "@rev").is_some() {
+                    // Written in the original's direction; Bondpaper's
+                    // label attachments follow their atoms.
+                    for (x, y) in [("B", "E"), ("BeginAttach", "EndAttach")] {
+                        let (vx, vy) = (attr(&attrs, x).map(String::from), attr(&attrs, y).map(String::from));
+                        attrs.retain(|a| (a.0 != x || vy.is_some()) && (a.0 != y || vx.is_some()));
+                        if let Some(v) = vy {
+                            set_attr(&mut attrs, x, v)
+                        }
+                        if let Some(v) = vx {
+                            set_attr(&mut attrs, y, v)
+                        }
+                    }
+                }
+            }
+            // Whether the neighbourhood the kept stereo data describes is
+            // still there: the same neighbours at the same places around
+            // the atom or bond, and not mirrored (review).
+            let still = attr(set, "@mirrored").is_none()
+                && match name.as_str() {
+                    "n" => attr(set, "@near").is_none_or(|v| n.attribute("p").and_then(point).is_some_and(|now| same_near(v, &near_text(n, now, &name_of)))),
+                    "b" => attr(set, "@env").is_none_or(|v| env_text(n, &name_of).is_some_and(|now| same_near(v, &now))),
+                    _ => true,
+                };
             if unchanged {
+                // The object tags ChemDraw wrote (its shown stereo, residue
+                // ids …) where the atom or bond is still in its place;
+                // otherwise Bondpaper's own.
+                let tags = attr(set, "@tags").unwrap_or("");
+                let placed = if tags.is_empty() {
+                    Some(String::new())
+                } else if !still {
+                    None
+                } else if name == "n" {
+                    inner_at(tags, attr(set, "@at"), n)
+                } else {
+                    bond_shift(set, n, &node_at).and_then(|v| shift_xml(tags, v))
+                };
+                if let Some(t) = placed {
+                    for c in n.children().filter(|c| c.has_tag_name("objecttag")) {
+                        edits.push((c.range().start, c.range().end, String::new()))
+                    }
+                    extra += &renumber_inner(&t, &mut next_id)
+                }
                 let list = if name == "b" { OVERRIDE_B } else { OVERRIDE_N };
                 for k in list {
                     match attr(set, &format!("@o:{k}")) {
@@ -1444,24 +1824,45 @@ pub fn finish(xml: String, d: &Doc) -> String {
                     // ChemDraw's expanded structure follows a label that was
                     // moved with its neighbours; otherwise Bondpaper's own
                     // expansion is written (R9 review).
-                    let x = attr(set, "@inner").and_then(|x| inner_at(x, attr(set, "@at"), attr(set, "@near"), n));
+                    let x = attr(set, "@inner").filter(|_| still).and_then(|x| inner_at(x, attr(set, "@at"), n));
+                    // The label's own text where Bondpaper wrote none.
+                    let label = x
+                        .as_ref()
+                        .filter(|_| !n.children().any(|c| c.has_tag_name("t")))
+                        .and_then(|_| attr(set, "@label"))
+                        .and_then(|t| inner_at(t, attr(set, "@at"), n))
+                        .unwrap_or_default();
                     match (x.as_deref(), written) {
-                        (Some(x), None) => inner = Some(renumber_inner(x, &mut next_id)),
-                        (None, Some(r)) => edits.push((r.start, r.end, String::new())),
+                        (Some(x), None) => inner = Some(renumber_inner(x, &mut next_id) + &renumber_inner(&label, &mut next_id)),
+                        // (The original had none: neither has the label now.
+                        // ChemDraw's no longer fits it: Bondpaper's own.)
+                        (None, Some(r)) if attr(set, "@inner").is_none() => edits.push((r.start, r.end, String::new())),
                         // The label is unchanged: ChemDraw's own expanded
                         // structure, not Bondpaper's expansion of the label.
                         (Some(x), Some(r)) => {
                             let kept = renumber_inner(x, &mut next_id);
                             if !kept.is_empty() {
-                                edits.push((r.start, r.end, kept))
+                                edits.push((r.start, r.end, kept + &renumber_inner(&label, &mut next_id)))
                             }
                         }
                         _ => {}
                     }
                 }
             }
+            // What an edit makes wrong is not written back (R10-5).
+            let edited = match name.as_str() {
+                "n" | "b" => !unchanged,
+                _ => attr(set, "@geo").is_some_and(|g| n.attribute("BondpaperGeo") != Some(g)) && n.attribute("BondpaperLayer") != Some("symbol"),
+            };
             for (k, v) in set {
                 if k.starts_with('@') || k == "Z" || attrs.iter().any(|a| a.0 == *k) {
+                    continue;
+                }
+                if edited && invalidated(&name, k, set, n, &attrs, own) {
+                    continue;
+                }
+                // A stereo descriptor whose neighbourhood changed (review).
+                if !still && matches!((name.as_str(), k.as_str()), ("n", "AS") | ("b", "BS")) {
                     continue;
                 }
                 let v = if ID_REFS.contains(&k.as_str()) {
@@ -1478,24 +1879,80 @@ pub fn finish(xml: String, d: &Doc) -> String {
         if set.is_none() && els_in_fragment(n) {
             stereo_off(&mut attrs, &name, d);
         }
-        attrs.retain(|a| !matches!(a.0.as_str(), "BondpaperKeep" | "BondpaperLayer" | "BondpaperZ" | "BondpaperGeo" | "BondpaperSig"));
+        attrs.retain(|a| !matches!(a.0.as_str(), "BondpaperKeep" | "BondpaperLayer" | "BondpaperZ" | "BondpaperGeo" | "BondpaperSig" | "BondpaperStack" | "BondpaperOwn"));
         if let Some(z) = z_of.get(&e.node) {
             set_attr(&mut attrs, "Z", z.to_string())
         }
         if let Some(m) = cell_marks.get(&e.node) {
             attrs.push((crate::resave_table::MARK.into(), m.clone()))
         }
+        if let Some(w) = wrap_of.get(&e.node) {
+            attrs.push((WRAP.into(), w.clone()))
+        }
+        if !extra.is_empty() {
+            inner = Some(inner.unwrap_or_default() + &extra)
+        }
         rewrite_tag(&xml, n, &name, &attrs, inner.as_deref(), &mut edits);
     }
     for &g in &groups {
         if let (Some(n), Some(z)) = (doc.get_node(g), z_of.get(&g)) {
-            let mut attrs: Vec<(String, String)> = n.attributes().filter(|a| a.name() != "Z").map(|a| (a.name().to_string(), a.value().to_string())).collect();
+            let mut attrs: Vec<(String, String)> = n.attributes().filter(|a| a.name() != "Z" && a.name() != "BondpaperKeep").map(|a| (a.name().to_string(), a.value().to_string())).collect();
             let at = attrs.iter().position(|a| a.0 == "id").map_or(0, |i| i + 1);
             attrs.insert(at, ("Z".into(), z.to_string()));
+            // A group read from ChemDraw keeps its other attributes, its
+            // annotations and its object tags (R10-2).
+            let mut children = None;
+            if let Some(set) = group_set(n) {
+                for (k, v) in set {
+                    if k.starts_with('@') || k == "Z" || attrs.iter().any(|a| a.0 == *k) {
+                        continue;
+                    }
+                    let v = if ID_REFS.contains(&k.as_str()) {
+                        match renumber_list(v, &renumber) {
+                            Some(v) => v,
+                            None => continue,
+                        }
+                    } else {
+                        v.clone()
+                    };
+                    attrs.push((k.clone(), v))
+                }
+                children = attr(set, "@children").map(|x| renumber_inner(x, &mut next_id));
+            }
             if let Some(m) = cell_marks.get(&g) {
                 attrs.push((crate::resave_table::MARK.into(), m.clone()))
             }
-            rewrite_tag(&xml, n, n.tag_name().name(), &attrs, None, &mut edits);
+            rewrite_tag(&xml, n, n.tag_name().name(), &attrs, children.as_deref(), &mut edits);
+        }
+    }
+    // ChemDraw's reaction schemes, while every object they name is
+    // written and their arrows are unchanged; they replace Bondpaper's
+    // steps for those arrows (R10-2).
+    if let Some(src) = &d.source {
+        let mut covered: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut text = String::new();
+        for x in &src.schemes {
+            if let Some((t, arrows)) = scheme_text(x, &renumber, &changed_ids, &mut next_id) {
+                text += &t;
+                covered.extend(arrows)
+            }
+        }
+        if !text.is_empty() {
+            for sc in page.children().filter(|c| c.has_tag_name("scheme")) {
+                let steps: Vec<roxmltree::Node> = sc.children().filter(|c| c.has_tag_name("step")).collect();
+                let gone: Vec<&roxmltree::Node> = steps.iter().filter(|st| st.attribute("ReactionStepArrows").unwrap_or("").split_whitespace().any(|a| covered.contains(a))).collect();
+                if gone.len() == steps.len() {
+                    edits.push((sc.range().start, sc.range().end, String::new()))
+                } else {
+                    for st in gone {
+                        edits.push((st.range().start, st.range().end, String::new()))
+                    }
+                }
+            }
+            let end = page.range().end - "</page>".len();
+            if xml[..page.range().end].ends_with("</page>") {
+                edits.push((end, end, text))
+            }
         }
     }
     root_edit(&xml, root, d, &mut edits);
@@ -1511,7 +1968,76 @@ pub fn finish(xml: String, d: &Doc) -> String {
         at = e
     }
     out += &xml[at..];
-    crate::resave_table::rebuild(out, tables, &table_z)
+    let out = crate::resave_table::rebuild(out, tables, &table_z);
+    wrap_fragments(out, &wrappers)
+}
+
+/// Private marker of a shape written inside a kept fragment (see
+/// [`wrap_fragments`]); its value is the fragment's new id.
+const WRAP: &str = "BondpaperWrap";
+
+/// Writes the fragments ChemDraw kept shapes in around those shapes
+/// (marked [`WRAP`] by [`finish`]): at the first one's place, with the
+/// fragment's kept attributes and the lowest `Z` of its shapes.
+fn wrap_fragments(xml: String, wrappers: &HashMap<String, Vec<(String, String)>>) -> String {
+    if wrappers.is_empty() {
+        return xml;
+    }
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 };
+    let Ok(doc) = roxmltree::Document::parse_with_options(&xml, opts) else { return strip_attr(&xml, WRAP) };
+    let mut members: BTreeMap<&str, Vec<roxmltree::Node>> = BTreeMap::new();
+    for n in doc.descendants().filter(|n| n.attribute(WRAP).is_some()) {
+        members.entry(n.attribute(WRAP).unwrap_or("")).or_default().push(n)
+    }
+    let mut edits: Vec<(usize, usize, String)> = vec![];
+    for (id, list) in members {
+        let one_parent = list.iter().all(|n| n.parent_element().map(|p| p.id()) == list[0].parent_element().map(|p| p.id()));
+        let text = |n: &roxmltree::Node| strip_attr(&xml[n.range()], WRAP);
+        let Some(attrs) = wrappers.get(id).filter(|_| one_parent) else {
+            for n in &list {
+                edits.push((n.range().start, n.range().end, text(n)))
+            }
+            continue;
+        };
+        let z = list.iter().filter_map(|n| n.attribute("Z")?.parse::<i64>().ok()).min();
+        let mut open = format!(r#"<fragment id="{id}""#);
+        if let Some(z) = z {
+            open += &format!(r#" Z="{z}""#)
+        }
+        for (k, v) in attrs {
+            open += &format!(r#" {k}="{}""#, escape(v))
+        }
+        open += ">";
+        let body: String = list.iter().map(text).collect();
+        edits.push((list[0].range().start, list[0].range().end, format!("{open}{body}</fragment>")));
+        for n in &list[1..] {
+            edits.push((n.range().start, n.range().end, String::new()))
+        }
+    }
+    edits.sort_by_key(|e| e.0);
+    let mut out = String::with_capacity(xml.len() + 256);
+    let mut at = 0;
+    for (s, e, r) in edits {
+        if s < at {
+            continue;
+        }
+        out += &xml[at..s];
+        out += &r;
+        at = e
+    }
+    out += &xml[at..];
+    out
+}
+
+/// `xml` without attribute `name` (every occurrence).
+fn strip_attr(xml: &str, name: &str) -> String {
+    let mut out = xml.to_string();
+    let pat = format!(" {name}=\"");
+    while let Some(s) = out.find(&pat) {
+        let Some(e) = out[s + pat.len()..].find('"') else { break };
+        out.replace_range(s..s + pat.len() + e + 1, "");
+    }
+    out
 }
 
 /// Whether element `n` is a node or bond of a page fragment.
@@ -1533,6 +2059,36 @@ fn stereo_off(attrs: &mut Vec<(String, String)>, name: &str, d: &Doc) {
     let on = d.source.as_ref().and_then(|s| attr(&s.root, key)).is_some_and(|v| v == "yes");
     if on && !attrs.iter().any(|a| a.0 == key) {
         attrs.push((key.into(), "no".into()))
+    }
+}
+
+/// Bonds of the fragment that name node `n` as an end.
+fn degree_of(n: roxmltree::Node) -> usize {
+    let Some(id) = n.attribute("id") else { return 0 };
+    n.parent().map_or(0, |f| f.children().filter(|b| b.has_tag_name("b") && (b.attribute("B") == Some(id) || b.attribute("E") == Some(id))).count())
+}
+
+/// Whether kept attribute `k` of an edited element `n` (tag `name`, kept
+/// set `set`, attributes written so far `attrs`) no longer holds (R10-5):
+///
+/// - ChemDraw's warnings, and the stereo descriptors of an edited atom or
+///   bond (of a double bond also when only an end atom was relabelled);
+/// - an atom's geometry and bond ordering once it has a bond more or less;
+/// - an atom's external connection, attachments and generic list once its
+///   node type is another.
+///
+/// Everything else (clean-up flags, residue ids, label sizes …) stays.
+fn invalidated(name: &str, k: &str, set: &[(String, String)], n: roxmltree::Node, attrs: &[(String, String)], own: bool) -> bool {
+    match (name, k) {
+        (_, "Warning") => true,
+        ("n", "AS") => true,
+        ("n", "Geometry" | "BondOrdering") => attr(set, "@deg") != Some(degree_of(n).to_string().as_str()),
+        ("n", "ExternalConnectionType" | "ExternalConnectionNum" | "Attachments" | "GenericList") => {
+            let ty = |v: Option<&str>| v.filter(|t| *t != "Element").map(String::from);
+            ty(attr(set, "@o:NodeType")) != ty(attr(attrs, "NodeType"))
+        }
+        ("b", "BS") => !own || attr(attrs, "Order").is_some_and(|o| o.trim() == "2"),
+        _ => false,
     }
 }
 
@@ -1583,10 +2139,13 @@ fn rewrite_tag(xml: &str, n: roxmltree::Node, name: &str, attrs: &[(String, Stri
 
 /// Positions of the bonded neighbours of node `n` (in its fragment)
 /// relative to `at`, sorted, as text (hundredths of a point).
-fn near_text(n: roxmltree::Node, at: V) -> String {
+/// (Each named by `name` of its id: the original's id, so that a mirror
+/// image, which puts other neighbours where these were, does not pass for
+/// the same, review.)
+fn near_text(n: roxmltree::Node, at: V, name: &dyn Fn(&str) -> String) -> String {
     let id = n.attribute("id").unwrap_or("");
     let Some(frag) = n.parent_element() else { return String::new() };
-    let mut near: Vec<(i64, i64)> = frag
+    let near: Vec<&str> = frag
         .children()
         .filter(|b| b.has_tag_name("b"))
         .filter_map(|b| match (b.attribute("B"), b.attribute("E")) {
@@ -1594,34 +2153,75 @@ fn near_text(n: roxmltree::Node, at: V) -> String {
             (Some(a), Some(e)) if e == id => Some(a),
             _ => None,
         })
-        .filter_map(|o| frag.children().find(|c| c.has_tag_name("n") && c.attribute("id") == Some(o))?.attribute("p").and_then(point))
-        .map(|q| (((q.x - at.x) * 100.).round() as i64, ((q.y - at.y) * 100.).round() as i64))
         .collect();
-    near.sort_unstable();
-    near.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" ")
+    places(frag, &near, at, name)
 }
 
-/// Two [`near_text`] lists that agree within 0.05 pt.
+/// Positions of the nodes `ids` of fragment `frag` relative to `at`, with
+/// their names, sorted, as text (hundredths of a point).
+fn places(frag: roxmltree::Node, ids: &[&str], at: V, name: &dyn Fn(&str) -> String) -> String {
+    let mut near: Vec<(i64, i64, String)> = ids
+        .iter()
+        .filter_map(|&o| frag.children().find(|c| c.has_tag_name("n") && c.attribute("id") == Some(o))?.attribute("p").and_then(point).map(|q| (o, q)))
+        .map(|(o, q)| (((q.x - at.x) * 100.).round() as i64, ((q.y - at.y) * 100.).round() as i64, name(o)))
+        .collect();
+    near.sort_unstable();
+    near.iter().map(|(x, y, o)| format!("{x},{y},{o}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Where bond `b`'s ends and their other neighbours are, relative to the
+/// bond's middle (see [`places`]).
+fn env_text(b: roxmltree::Node, name: &dyn Fn(&str) -> String) -> Option<String> {
+    let (s, e) = (b.attribute("B")?, b.attribute("E")?);
+    let frag = b.parent_element()?;
+    let at = |id: &str| frag.children().find(|c| c.has_tag_name("n") && c.attribute("id") == Some(id))?.attribute("p").and_then(point);
+    let mid = (at(s)? + at(e)?) * 0.5;
+    let mut ids = vec![s, e];
+    for o in frag.children().filter(|o| o.has_tag_name("b") && o != &b) {
+        if let (Some(x), Some(y)) = (o.attribute("B"), o.attribute("E")) {
+            for (p, q) in [(x, y), (y, x)] {
+                if (p == s || p == e) && !ids.contains(&q) {
+                    ids.push(q)
+                }
+            }
+        }
+    }
+    Some(places(frag, &ids, mid, name))
+}
+
+/// Two [`places`] lists that agree within 0.05 pt, with the same names
+/// where both have them.
 fn same_near(a: &str, b: &str) -> bool {
-    let list = |s: &str| -> Vec<(i64, i64)> { s.split_whitespace().filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).collect() };
-    let (a, b) = (list(a), list(b));
-    a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (p.0 - q.0).abs() <= 5 && (p.1 - q.1).abs() <= 5)
+    let list = |s: &str| -> Vec<(i64, i64, Option<String>)> {
+        s.split_whitespace()
+            .filter_map(|p| {
+                let mut f = p.split(',');
+                Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next().map(String::from)))
+            })
+            .collect()
+    };
+    let (mut a, mut b) = (list(a), list(b));
+    a.sort_by_key(|p| (p.0, p.1));
+    b.sort_by_key(|p| (p.0, p.1));
+    a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (p.0 - q.0).abs() <= 5 && (p.1 - q.1).abs() <= 5 && (p.2.is_none() || q.2.is_none() || p.2 == q.2))
 }
 
 /// The kept expanded structure `x` of label node `n` (written now at its
 /// `p`), moved by as much as the label moved since it was read from `at`.
-/// `None` when its bonded neighbours are no longer where they were around
-/// it (`near`: the structure was turned or a neighbour moved on its own),
-/// so ChemDraw's expansion would point the wrong way.
-fn inner_at(x: &str, at: Option<&str>, near: Option<&str>, n: roxmltree::Node) -> Option<String> {
+/// (`finish` uses it only while its bonded neighbours are still where they
+/// were around it, `@near`, and it was not mirrored: otherwise ChemDraw's
+/// expansion would point the wrong way or be the other enantiomer.)
+/// `None` when it cannot be read.
+fn inner_at(x: &str, at: Option<&str>, n: roxmltree::Node) -> Option<String> {
     let (Some(was), Some(now)) = (at.and_then(point), n.attribute("p").and_then(point)) else {
         // Kept before positions were recorded, or without one: as kept.
         return Some(x.to_string());
     };
-    if near.is_some_and(|v| !same_near(v, &near_text(n, now))) {
-        return None;
-    }
-    let shift = now - was;
+    shift_xml(x, now - was)
+}
+
+/// Kept XML `x` with every position in it moved by `shift`.
+fn shift_xml(x: &str, shift: V) -> Option<String> {
     let moved = shift.length() > 0.005;
     let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 1_000_000 };
     let wrapped = format!("<w>{x}</w>");
@@ -1665,6 +2265,57 @@ fn inner_at(x: &str, at: Option<&str>, near: Option<&str>, n: roxmltree::Node) -
     }
     out += &wrapped[at..];
     Some(out["<w>".len()..out.len() - "</w>".len()].to_string())
+}
+
+/// How far bond `n` moved as a whole since it was read (its kept `@ends`
+/// against where its nodes are written now, `at`); `None` when it was
+/// turned or stretched.
+fn bond_shift(set: &[(String, String)], n: roxmltree::Node, at: &HashMap<&str, V>) -> Option<V> {
+    let v: Vec<f32> = attr(set, "@ends")?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let [bx, by, ex, ey] = v[..] else { return None };
+    let (b, e) = (vec2(bx, by), vec2(ex, ey));
+    let (p, q) = (*at.get(n.attribute("B")?)?, *at.get(n.attribute("E")?)?);
+    // Either way round (a wedge's bond may be written reversed).
+    for (x, y) in [(p, q), (q, p)] {
+        let (s, t) = (x - b, y - e);
+        if (s - t).length() < 0.01 {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// A kept `<scheme>` (see `Source::schemes`) with this file's ids, and the
+/// ids of the arrows its steps name; `None` when an object it names is not
+/// written or one of its arrows changed.
+fn scheme_text(x: &str, renumber: &HashMap<String, Option<String>>, changed: &std::collections::HashSet<&str>, next: &mut u64) -> Option<(String, Vec<String>)> {
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 1_000_000 };
+    let doc = roxmltree::Document::parse_with_options(x, opts).ok()?;
+    let mut out = format!(r#"<scheme id="{next}">"#);
+    *next += 1;
+    let mut arrows = vec![];
+    for st in doc.root_element().children().filter(|c| c.has_tag_name("step")) {
+        let mut text = format!(r#"<step id="{next}""#);
+        *next += 1;
+        for a in st.attributes() {
+            let ids = a.value().split_whitespace().collect::<Vec<_>>();
+            if ids.is_empty() {
+                continue;
+            }
+            if a.name() == "ReactionStepArrows" && ids.iter().any(|i| changed.contains(i)) {
+                return None;
+            }
+            let v = renumber_list(a.value(), renumber)?;
+            if a.name() == "ReactionStepArrows" {
+                arrows.extend(v.split_whitespace().map(String::from))
+            }
+            text += &format!(r#" {}="{}""#, a.name(), escape(&v))
+        }
+        out += &text;
+        out += "/>"
+    }
+    out += "</scheme>";
+    Some((out, arrows))
 }
 
 /// The expanded structure of a label as ChemDraw wrote it, with fresh ids
@@ -1725,7 +2376,7 @@ fn renumber_inner(x: &str, next: &mut u64) -> String {
 /// The text without the writer's private markers (when it cannot be parsed).
 fn strip_markers(xml: &str) -> String {
     let mut out = xml.to_string();
-    for name in [" BondpaperKeep=\"", " BondpaperLayer=\"", " BondpaperZ=\"", " BondpaperGeo=\""] {
+    for name in [" BondpaperKeep=\"", " BondpaperLayer=\"", " BondpaperZ=\"", " BondpaperGeo=\"", " BondpaperSig=\"", " BondpaperStack=\"", " BondpaperOwn=\""] {
         while let Some(s) = out.find(name) {
             let Some(e) = out[s + name.len()..].find('"') else { break };
             out.replace_range(s..s + name.len() + e + 1, "");
@@ -1767,7 +2418,9 @@ fn sig_marker(d: &Doc, h: u64, sig: impl Fn() -> u64) -> String {
 pub fn bond_extra(d: &Doc, i: usize) -> String {
     let m = keep_marker(d, d.meta(i).keep);
     if !m.is_empty() {
-        return m + &sig_marker(d, d.meta(i).keep, || bond_sig(d, i));
+        let own = d.source.as_ref().and_then(|s| s.sets.get(&d.meta(i).keep)).is_some_and(|set| set.iter().any(|a| a.0 == "@own"));
+        let own = if own { format!(r#" BondpaperOwn="{}""#, bond_own_sig(d, i)) } else { String::new() };
+        return m + &sig_marker(d, d.meta(i).keep, || bond_sig(d, i)) + &own;
     }
     let crate::model::Bond(a, b, _) = d.bonds[i];
     if d.atoms[a].warn_off && d.atoms[b].warn_off {

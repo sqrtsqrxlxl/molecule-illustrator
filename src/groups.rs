@@ -27,6 +27,10 @@ pub struct Group {
     pub parent: Option<usize>,
     /// Integral groups select and move as one unit.
     pub integral: bool,
+    /// Kept attributes, annotations and object tags of the ChemDraw group
+    /// this was read as (`crate::resave`, R10-2).
+    #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
 }
 impl Group {
     pub fn list(&self, k: Kind) -> &Vec<usize> {
@@ -80,6 +84,7 @@ impl Group {
             arrows: sorted(&s.arrows),
             parent: None,
             integral,
+            keep: 0,
         }
     }
 }
@@ -318,6 +323,8 @@ pub fn pasted(d: &mut Doc, clip: &Doc, base: &Doc) {
             arrows: shift(&g.arrows, base.arrows.len()),
             parent: g.parent.map(|p| p + first),
             integral: g.integral,
+            // A pasted copy is a new group (R10-2).
+            keep: 0,
         })
     }
     sanitize(d)

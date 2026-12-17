@@ -106,7 +106,7 @@ Result: 88 files, 0 failed, 2 inconclusive (left to the manual check).
 
 ## Visual check in ChemDraw (manual)
 
-Not done yet. Follow tools/chemdraw_check.md, part 2, and record one row per file:
+Not done yet for the current files. The resaves were seen for R1–R4 on 2026-12-16, before the fixes; the 2026-12-17 attempt stopped when ChemDraw's streaming server hung. None of the 38 ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1, rows 01–38) exists yet. Follow tools/chemdraw_check.md, part 2, and record one row per file:
 
 | File | Opens without a warning | Analysis formula / MW | Looks equivalent | Notes |
 |---|---|---|---|---|

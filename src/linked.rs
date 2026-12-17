@@ -80,6 +80,10 @@ pub struct Link {
     /// `None` move it with the structure (offset; `None` was not stated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absolute: Option<bool>,
+    /// ChemDraw's reference point of an offset caption read from a file
+    /// (R10-3, `crate::positioning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<crate::positioning::Kept>,
 }
 
 fn fixed(v: f64, decimals: u8) -> String {
@@ -350,6 +354,7 @@ impl Editor {
                     decimals,
                     at,
                     absolute: None,
+                    kept: None,
                 });
                 d.notes.push(c);
                 added += 1
@@ -419,6 +424,7 @@ impl Editor {
                     decimals: self.text_tools.decimals,
                     at,
                     absolute: None,
+                    kept: None,
                 })
             }
         }
