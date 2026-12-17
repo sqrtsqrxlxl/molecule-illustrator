@@ -1987,6 +1987,49 @@ fn damaged_metafiles_paste_without_panicking() {
     }
 }
 
+/// R12-2: ChemDraw 23-shaped CDX (UTF-8 runs, 2-byte ids, 3D curve points,
+/// local properties), damaged, never panics the reader, the unknown-tag
+/// count or the status note, and what reads resaves.
+#[test]
+fn damaged_chemdraw_23_cdx_never_panics() {
+    let mut r = Rng(1212);
+    let base = crate::tests_r12_c1::cdx_of(&crate::tests_r12_c1::chemdraw23());
+    for _ in 0..4000 {
+        let mut b = base.clone();
+        match r.below(4) {
+            0 => b.truncate(28 + r.below(b.len() - 27)),
+            1 => {
+                for _ in 0..1 + r.below(8) {
+                    let i = 28 + r.below(b.len() - 28);
+                    b[i] = r.next() as u8
+                }
+            }
+            2 => {
+                // A length field made huge or zero.
+                let i = 28 + r.below(b.len() - 30);
+                let v = [0u16, 1, 0xfffe, 0xffff][r.below(4)].to_le_bytes();
+                b[i] = v[0];
+                b[i + 1] = v[1];
+            }
+            _ => {
+                let i = 28 + r.below(b.len() - 28);
+                let v = (r.next() as u32).to_le_bytes();
+                for (k, x) in v.iter().enumerate() {
+                    if i + k < b.len() {
+                        b[i + k] = *x
+                    }
+                }
+            }
+        }
+        let _ = crate::cdx::unknown_tags(&b);
+        let _ = crate::cdx::unread_note(&b);
+        let _ = crate::cdx::to_cdxml(&b);
+        if let Ok(d) = Doc::from_cdx(&b) {
+            let _ = Doc::parse(&d.cdxml(), "cdxml").expect("a CDX that reads resaves as CDXML");
+        }
+    }
+}
+
 #[test]
 fn hostile_round4_values_in_a_bond_file_are_clamped() {
     let mut e = editor(Doc::from_smiles("CC(O)CC").unwrap());
@@ -3669,5 +3712,836 @@ fn r11_review_random_residue_edits_and_placeholder_text() {
         assert_eq!(back.properties[0].value, text.trim_end_matches(char::is_control), "round {round}: {x}");
         let c = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
         assert_eq!(c.notes.last().unwrap().1, text, "round {round}: CDX");
+    }
+}
+
+/// R12-3/R12-4: hostile values in ChemDraw's gel and plasmid attributes
+/// (and Bondpaper's private ones) never panic, the written file reads, and
+/// a gel written with only the private attributes it needs reads back as
+/// the gel that was written.
+#[test]
+fn r12_clean_objects_never_panic() {
+    const NAMES: &[&str] = &[
+        "BoundingBox", "MajorAxisEnd3D", "MinorAxisEnd3D", "StartRange", "EndRange", "BandValue", "ShowValue", "Width", "Height", "TopLeft", "BottomRight",
+        "RegionStart", "RegionEnd", "RegionOffset", "RingRadius", "UnitID",
+    ];
+    const HOSTILE: &[&str] = &["", "0", "-1", "nan", "inf", "1e39", "1e-39", "x", "1 2", "1 2 3", "1 2 3 4", "5 5 5 5 5", "300", "0.0001", "12.345678", "yes", "no", "4294967296"];
+    const EXTRA: &[&str] = &[
+        r#" BondpaperWell="3""#, r#" BondpaperT="0.5""#, r#" BondpaperLabel="&amp;""#, r#" BondpaperUnits="LogMass""#, r#" BondpaperMassRange="1 2""#, r#" BondpaperShowSize="no""#,
+        r#" BondpaperStyle="Hollow""#, r#" BondpaperDistanceRange="nan 1""#, "",
+    ];
+    let docs = [crate::tests_r12_3::MAP, crate::tests_r12_3::GEL, crate::tests_r12_4::GEL];
+    let mut r = Rng(0x0012_0C1E_A40B_0003);
+    let rounds = std::env::var("FUZZ_R12").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+    for round in 0..rounds {
+        let xml = docs[round % docs.len()];
+        let mut spots = vec![];
+        let mut k = 0;
+        while let Some(off) = xml[k..].find("=\"") {
+            let start = k + off + 2;
+            let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+            let Some(len) = xml[start..].find('"') else { break };
+            if NAMES.contains(&&xml[name_start..k + off]) {
+                spots.push((start, start + len));
+            }
+            k = start + len;
+        }
+        let mut picks: Vec<usize> = (0..1 + r.below(3)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let (mut s, mut at) = (String::new(), 0);
+        for i in picks {
+            let (a, b) = spots[i];
+            s.push_str(&xml[at..a]);
+            s.push_str(HOSTILE[r.below(HOSTILE.len())]);
+            at = b;
+        }
+        s.push_str(&xml[at..]);
+        // One private attribute on a random gel element.
+        let extra = EXTRA[r.below(EXTRA.len())];
+        let tag = ["<gepplate ", "<geplane ", "<gepband "][r.below(3)];
+        if let Some(i) = s.find(tag) {
+            s.insert_str(i + tag.len() - 1, extra);
+        }
+        let Ok(d) = Doc::parse(&s, "cdxml") else { continue };
+        let out = d.cdxml();
+        // The geometry Bondpaper writes is numbers (other attributes are
+        // kept verbatim, as read).
+        let written = roxmltree::Document::parse(&out).unwrap();
+        for n in written.descendants().filter(|n| n.has_tag_name("plasmidregion") || n.has_tag_name("gepplate")) {
+            for k in ["BoundingBox", "MajorAxisEnd3D", "MinorAxisEnd3D"] {
+                if let Some(v) = n.attribute(k) {
+                    assert!(v.split_whitespace().all(|x| x.parse::<f64>().is_ok_and(f64::is_finite)), "round {round}: {k}={v}");
+                }
+            }
+        }
+        let back = Doc::parse(&out, "cdxml").unwrap_or_else(|e| panic!("round {round}: {e}\n{out}"));
+        Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+        assert_eq!(back.gels.len(), d.gels.len(), "round {round}: {out}");
+        for (g, b) in d.gels.iter().zip(&back.gels) {
+            assert_eq!((g.units, g.lane_labels, g.lanes.len()), (b.units, b.lane_labels, b.lanes.len()), "round {round}: {out}");
+            for (x, y) in g.lanes.iter().zip(&b.lanes) {
+                assert_eq!(x.label, y.label, "round {round}");
+                for (p, q) in x.bands.iter().zip(&y.bands) {
+                    assert!((p.t - q.t).abs() < 1e-5 && p.style == q.style && p.show_size == q.show_size, "round {round}: {p:?} {q:?}\n{out}");
+                }
+            }
+        }
+    }
+}
+
+/// R12-H1: mutated HELM never panics the reader, the builder or the
+/// recogniser, and whatever reads writes back to the same model.
+#[test]
+fn mutated_helm_and_monomer_files_are_harmless() {
+    let lib = crate::monomers::Library::built_in();
+    let ix = crate::helm_read::Index::new(&lib);
+    let seeds = [
+        "PEPTIDE1{A.C.D.E.F.G}$PEPTIDE1,PEPTIDE1,1:R1-6:R2$$$V2.0",
+        "PEPTIDE1{G.C.C}|PEPTIDE2{F.C.K}$PEPTIDE1,PEPTIDE2,2:R3-2:R3|PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0",
+        "RNA1{R(A)P.[dR](T)P.R(U)}|CHEM1{[SMCC]}$RNA1,CHEM1,1:R1-1:R2$$$V2.0",
+        "PEPTIDE1{[ac].(G.A)'2'.W'3'.[[*:1]NCC(=O)[*:2]]\"x\".[am]}\"n\"|BLOB1{y}$$G1(PEPTIDE1)${}$V2.0",
+    ];
+    const BITS: &[&str] = &["{", "}", "[", "]", "(", ")", ".", "$", "|", ",", ":", "-", "'", "\"", "R", "P", "A", "1", "3", "9", "R3", "pair", "?", "[*:1]", "CHEM", "V2.0", "*"];
+    let mut r = Rng(12);
+    for round in 0..4000 {
+        let mut t: String = seeds[r.below(seeds.len())].into();
+        for _ in 0..1 + r.below(4) {
+            let i = r.below(t.len() + 1);
+            if !t.is_char_boundary(i) {
+                continue;
+            }
+            match r.below(3) {
+                0 => t.insert_str(i, BITS[r.below(BITS.len())]),
+                1 if i < t.len() => {
+                    let e = (i + 1 + r.below(4)).min(t.len());
+                    if t.is_char_boundary(e) {
+                        t.replace_range(i..e, "")
+                    }
+                }
+                _ => {
+                    let e = (i + r.below(6)).min(t.len());
+                    if t.is_char_boundary(e) {
+                        t.replace_range(i..e, BITS[r.below(BITS.len())])
+                    }
+                }
+            }
+        }
+        let Ok(h) = crate::helm::Helm::parse(&t) else { continue };
+        let again = crate::helm::Helm::parse(&h.write()).unwrap_or_else(|e| panic!("round {round}: {t} -> {}: {e}", h.write()));
+        assert_eq!(again, h, "round {round}: {t}");
+        if let Ok(d) = crate::helm_build::to_doc(&h, &lib) {
+            assert!(d.clone().validate().is_ok(), "round {round}: {t}");
+            let _ = crate::helm_read::recognize(&d, &lib, &ix);
+        }
+    }
+    // Monomer files: truncated and mutated JSON.
+    let file = r#"[{"symbol":"Nva","polymerType":"PEPTIDE","monomerType":"Backbone","smiles":"CCC[C@H](N[H:1])C([OH:2])=O","rgroups":[{"label":"R1","capGroupName":"H"},{"label":"R2","capGroupName":"OH"}]}]"#;
+    for _ in 0..2000 {
+        let mut t: Vec<u8> = file.as_bytes().to_vec();
+        for _ in 0..1 + r.below(3) {
+            let i = r.below(t.len());
+            let pool = b"[]{}\":,R0123HO*@x";
+            t[i] = pool[r.below(pool.len())]
+        }
+        t.truncate(t.len() - r.below(8));
+        let mut l = crate::monomers::Library::default();
+        l.load_json(&String::from_utf8_lossy(&t), "fuzz");
+        for m in &l.monomers {
+            let _ = m.build();
+            let _ = crate::helm_build::structure(&format!("PEPTIDE1{{{}.{}}}$$$$", m.helm_id(), m.helm_id()), &l);
+        }
+    }
+}
+
+// ------------------------------------------- round-12 ChemDraw item export
+
+/// Random style sheets export as ChemDraw style sheets and read back
+/// identically; hostile values in the written file never panic and read
+/// as a usable sheet.
+#[test]
+fn r12_style_sheet_export_never_panics_and_round_trips() {
+    use crate::item_export as x;
+    use crate::style::Paper;
+    const HOSTILE: &[&str] = &[
+        "", "0", "-1", "nan", "inf", "1e39", "x", "yes", "no", "99999", "0 0 0 0", "1 2", "0 0 1e30 1e30", "-5 -5 -5 -5", "&amp;", "&lt;b&gt;", "{", "{}", "[]", "null",
+        r#"{&quot;name&quot;:&quot;X&quot;}"#,
+    ];
+    let builtin = x::builtin_sheets();
+    let mut r = Rng(0x0012_57E5_0D0C_5EED);
+    let rounds = std::env::var("FUZZ_R12_W").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut equal = 0;
+    for round in 0..rounds {
+        let mut sheet = builtin[r.below(builtin.len())].clone();
+        let st = &mut sheet.style;
+        st.stroke = r.f(0.5, 4.);
+        st.bold = r.f(1., 16.);
+        st.hash = if r.below(3) == 0 { 0. } else { r.f(2., 24.) };
+        st.spacing = r.f(3., 12.);
+        st.label = r.f(6., 48.);
+        st.caption = r.f(6., 48.);
+        st.bond_length = r.f(10., 100.);
+        st.chain_angle = r.f(60., 180.);
+        st.margin_width = r.f(0., 8.);
+        st.margin = r.f(0., 72.);
+        st.ink = [r.below(256) as u8, r.below(256) as u8, r.below(256) as u8];
+        st.show_c = r.below(2) == 0;
+        st.landscape = r.below(2) == 0;
+        st.paper = match r.below(4) {
+            0 => Paper::Custom(r.f(200., 1200.), r.f(200., 1200.)),
+            1 => Paper::A4,
+            _ => Paper::STANDARD[r.below(Paper::STANDARD.len())],
+        };
+        sheet.settings.label_bold = r.below(2) == 0;
+        sheet.settings.label_italic = r.below(2) == 0;
+        sheet.palette = (0..r.below(21)).map(|_| [r.below(256) as u8, r.below(256) as u8, r.below(256) as u8]).collect();
+        let what = format!("round {round}: {}", sheet.name);
+        let Ok(bytes) = x::sheet_cds(&sheet) else { continue };
+        let back = crate::migrate::style_sheet(&sheet.name, &bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(back.valid(), "{what}");
+        if back == sheet {
+            equal += 1
+        }
+        // The file with hostile values: never a panic, always a usable sheet.
+        let xml = x::sheet_cdxml(&sheet);
+        let mut spots = vec![];
+        let mut k = 0;
+        while let Some(off) = xml[k..].find("=\"") {
+            let start = k + off + 2;
+            let Some(len) = xml[start..].find('"') else { break };
+            spots.push((start, start + len));
+            k = start + len;
+        }
+        let mut picks: Vec<usize> = (0..1 + r.below(4)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let (mut m, mut at) = (String::new(), 0);
+        for i in picks {
+            m.push_str(&xml[at..spots[i].0]);
+            m.push_str(HOSTILE[r.below(HOSTILE.len())]);
+            at = spots[i].1;
+        }
+        m.push_str(&xml[at..]);
+        if let Ok(doc) = roxmltree::Document::parse(&m) {
+            if let Ok(s) = x::read_sheet("Mutated", doc.root_element()) {
+                assert!(s.valid(), "{what}: mutated sheet is not valid\n{m}");
+                // And it exports again.
+                let _ = x::sheet_cds(&s);
+            }
+        }
+        if let Ok(cdx) = crate::cdx::from_cdxml(&m) {
+            let _ = crate::migrate::style_sheet("Mutated", &cdx);
+        }
+    }
+    assert_eq!(equal, rounds, "only {equal} of {rounds} sheets read back identically");
+}
+
+/// Template documents written by Bondpaper, with hostile grid, page and
+/// group values, never panic on reading, and what they give exports again.
+#[test]
+fn r12_template_export_never_panics() {
+    use crate::item_export as x;
+    const HOSTILE: &[&str] = &[
+        "", "0", "-1", "nan", "1e39", "65536", "x", "0 0", "1e30 1e30", "-3 -3", "&amp;", "&lt;&gt;", "\u{7f}", "  ", "9 9 9 9",
+    ];
+    let palettes = crate::templates::palettes();
+    let mut r = Rng(0x0012_7E3A_0C7F_5EED);
+    let rounds = std::env::var("FUZZ_R12_W").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let mut read = 0;
+    for round in 0..rounds {
+        let (set, list) = &palettes[r.below(palettes.len())];
+        let mut pick: Vec<(String, Doc)> = (0..1 + r.below(6)).map(|_| list[r.below(list.len())].clone()).collect();
+        if r.below(4) == 0 {
+            pick[0].0 = "\u{0} \"odd\" <name> & more".into()
+        }
+        let what = format!("round {round}: {set}");
+        let Ok((xml, _)) = x::set_cdxml(&pick, &x::set_style(&pick)) else { continue };
+        let mut spots = vec![];
+        let mut k = 0;
+        while let Some(off) = xml[k..].find("=\"") {
+            let start = k + off + 2;
+            let name_start = xml[..k + off].rfind(|c: char| c.is_whitespace()).map_or(0, |i| i + 1);
+            let Some(len) = xml[start..].find('"') else { break };
+            if ["NumRows", "NumColumns", "PaneHeight", "Extent", "BoundingBox", "BondpaperName", "id", "p", "BondLength"].contains(&&xml[name_start..k + off]) {
+                spots.push((start, start + len));
+            }
+            k = start + len;
+        }
+        let mut picks: Vec<usize> = (0..1 + r.below(5)).map(|_| r.below(spots.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        let (mut m, mut at) = (String::new(), 0);
+        for i in picks {
+            m.push_str(&xml[at..spots[i].0]);
+            m.push_str(HOSTILE[r.below(HOSTILE.len())]);
+            at = spots[i].1;
+        }
+        m.push_str(&xml[at..]);
+        let Ok(cdx) = crate::cdx::from_cdxml(&m) else { continue };
+        if let Ok((back, _)) = crate::migrate::templates_report(set, &cdx) {
+            read += 1;
+            for (name, t) in &back {
+                assert!(!name.is_empty() && !name.chars().any(char::is_control), "{what}: name {name:?}");
+                assert!(t.clone().validate().is_ok(), "{what}: {name}");
+            }
+            let _ = x::set_ctp(&back).unwrap_or_else(|e| panic!("{what}: export again: {e}"));
+        }
+    }
+    assert!(read * 2 > rounds, "only {read} of {rounds} read");
+}
+
+/// R12-H2: random biopolymer edits never panic, always leave a drawing
+/// that saves and reads back, and keep the chain readable as HELM. Hostile
+/// sequence attributes in a file never break reading either.
+#[test]
+fn r12_biopolymer_edits_never_panic() {
+    let rounds: usize = std::env::var("FUZZ_R12_H2").ok().and_then(|v| v.parse().ok()).unwrap_or(250);
+    let mut r = Rng(0x5eed_b100);
+    const CODES: &[char] = &['A', 'C', 'D', 'E', 'F', 'G', 'K', 'L', 'P', 'S', 'W', 'Y'];
+    for round in 0..rounds {
+        let n = 1 + r.below(8);
+        let labels: Vec<String> = (0..n).map(|_| crate::sequence::three_letter(CODES[r.below(CODES.len())]).unwrap().to_string()).collect();
+        let Ok(mut d) = crate::biopoly::build(&labels, vec2(0., 0.), &Default::default()) else { continue };
+        let what = format!("round {round}: {labels:?}");
+        for _ in 0..1 + r.below(6) {
+            let chains = crate::biopoly::chains(&d);
+            if chains.is_empty() {
+                break;
+            }
+            let c = chains[r.below(chains.len())].clone();
+            let pick = c.residues[r.below(c.len())];
+            let label = crate::sequence::three_letter(CODES[r.below(CODES.len())]).unwrap().to_string();
+            match r.below(7) {
+                0 => {
+                    let pos = r.below(c.len() + 1);
+                    let _ = crate::biopoly::insert(&mut d, &c, pos, &label);
+                }
+                1 => {
+                    let _ = crate::biopoly::delete(&mut d, pick);
+                }
+                2 => {
+                    let _ = crate::biopoly::replace(&mut d, pick, &label);
+                }
+                3 => {
+                    let _ = crate::biopoly::cyclize(&mut d, &c);
+                }
+                4 => {
+                    let other = c.residues[r.below(c.len())];
+                    let _ = crate::biopoly::cross_link(&mut d, pick, other);
+                }
+                5 => {
+                    let _ = crate::biopoly::clean_up(&mut d);
+                }
+                _ => {
+                    d.display.bio.ids = !d.display.bio.ids;
+                    d.display.bio.color_by_type = !d.display.bio.color_by_type;
+                    crate::biopoly::sync(&mut d);
+                }
+            }
+            let d2 = d.clone().validate().unwrap_or_else(|e| panic!("{what}: {e}"));
+            d = d2;
+            if d.atoms.is_empty() {
+                // The last residue was deleted: nothing left to check.
+                break;
+            }
+            // The chemistry is computable and the drawing saves and reads.
+            let f = d.analyze().formula();
+            assert!(!f.is_empty(), "{what}");
+            let x = d.cdxml();
+            let back = Doc::parse(&x, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}\n{x}"));
+            assert_eq!(back.analyze().formula(), f, "{what}: resave\n{x}");
+            let cdx = d.to_cdx().unwrap_or_else(|e| panic!("{what}: cdx {e}"));
+            let c2 = Doc::from_cdx(&cdx).unwrap_or_else(|e| panic!("{what}: cdx read {e}"));
+            assert_eq!(c2.analyze().formula(), f, "{what}: cdx");
+            // Expanding and contracting again never panics.
+            let mut full = d.clone();
+            if let Some(ch) = crate::biopoly::chains(&full).first().cloned() {
+                let _ = crate::biopoly::expand(&mut full, &ch);
+                assert!(full.clone().validate().is_ok(), "{what}: expanded");
+                let mut again = full.clone();
+                let _ = crate::biopoly::contract(&mut again, &[]);
+                assert!(again.validate().is_ok(), "{what}: contracted");
+            }
+        }
+    }
+    // Hostile sequence attributes in a file.
+    const VALUES: &[&str] = &["", "0", "-1", "nan", "255", "256", "4294967296", "yes", "no", "maybe", "1 2", "x"];
+    const KEYS: &[&str] = &[
+        "ShowSequenceTermini", "ShowSequenceBonds", "ShowResidueID", "ResidueZigZag", "ResidueWrapCount", "ResidueBlocks", "ResidueBlockCount",
+        "NumberResidueBlocks", "SequenceType", "ResidueID", "ExternalConnectionType", "Connectivity",
+    ];
+    let base = crate::biopoly::build(&["Cys".into(), "Gly".into(), "Lys".into()], vec2(0., 0.), &Default::default()).unwrap();
+    let xml = base.cdxml();
+    for round in 0..rounds {
+        let mut m = xml.clone();
+        for _ in 0..1 + r.below(3) {
+            let k = KEYS[r.below(KEYS.len())];
+            let v = VALUES[r.below(VALUES.len())];
+            if let Some(at) = m.find(&format!("{k}=\"")) {
+                let start = at + k.len() + 2;
+                if let Some(len) = m[start..].find('"') {
+                    m.replace_range(start..start + len, v);
+                }
+            }
+        }
+        let what = format!("attr round {round}");
+        if let Ok(d) = Doc::parse(&m, "cdxml") {
+            assert!(d.display.bio.valid(), "{what}");
+            assert!(d.clone().validate().is_ok(), "{what}");
+            let _ = crate::biopoly::chains(&d);
+            let again = Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(again.display.bio, d.display.bio, "{what}");
+        }
+    }
+}
+
+/// R12-0: CDXML values in odd spellings (line heights, base64 pictures,
+/// residue termini) never break the CDX writer, read back as written and
+/// leave ChemDraw's view of the file (private properties skipped) readable.
+#[test]
+fn r12_0_odd_spellings_in_cdx_never_panic_and_read_back() {
+    const VALUES: &[&str] = &[
+        "", "0", "1", "0.05", "0.1", "3.90", "3.33", "12.5", "3276.75", "3276.8", "65535", "1e9", "-4", "nan", "inf", "auto", "variable", " 7 ",
+        "AAEC", "AAEC AwQF", "AAEC\nAwQF", "A", "====", "!!", "H/OH", "HOH", "NH2COOH", "X/Y", "&amp;", "&#10;",
+    ];
+    const KEYS: &[&str] = &["LineHeight", "CaptionLineHeight", "LabelLineHeight", "CompressedEnhancedMetafile", "AminoAcidTermini"];
+    let mut r = Rng(0x0012_0000_0D0D_5EED);
+    let rounds = std::env::var("FUZZ_R12_0").ok().and_then(|v| v.parse().ok()).unwrap_or(500);
+    for _ in 0..rounds {
+        let mut attrs = String::new();
+        let mut want = vec![];
+        for k in KEYS {
+            if r.below(2) == 0 {
+                let v = VALUES[r.below(VALUES.len())];
+                attrs += &format!(r#" {k}="{v}""#);
+                want.push((*k, v));
+            }
+        }
+        let host = ["t", "fragment", "embeddedobject", "page"][r.below(4)];
+        let xml = format!(r#"<CDXML><page id="1"><{host} id="9"{attrs}/></page></CDXML>"#);
+        let Ok(cdx) = crate::cdx::from_cdxml(&xml) else { continue };
+        let back = crate::cdx::to_cdxml(&cdx).unwrap_or_else(|e| panic!("{xml}: {e}"));
+        let a = roxmltree::Document::parse(&xml).unwrap();
+        let b = roxmltree::Document::parse(&back).unwrap_or_else(|e| panic!("{xml} -> {back}: {e}"));
+        let find = |d: &roxmltree::Document, k: &str| d.descendants().find(|n| n.attribute("id") == Some("9")).and_then(|n| n.attribute(k)).map(|v| v.trim().to_string());
+        // Surrounding spaces of a number are not kept (as before R12-0).
+        for (k, _) in &want {
+            if *k == "LineHeight" && find(&a, k).as_deref() == Some("variable") {
+                continue;
+            }
+            assert_eq!(find(&b, k), find(&a, k), "{k}: {xml} -> {back}");
+        }
+        // ChemDraw's view: every private property removed.
+        let mut seen = cdx[..28].to_vec();
+        let mut i = 28;
+        while i + 2 <= cdx.len() {
+            let t = u16::from_le_bytes([cdx[i], cdx[i + 1]]);
+            let step = if t == 0 {
+                2
+            } else if t & 0x8000 != 0 {
+                6
+            } else {
+                let n = usize::from(u16::from_le_bytes([cdx[i + 2], cdx[i + 3]]));
+                if n == 0xffff {
+                    8 + u32::from_le_bytes(cdx[i + 4..i + 8].try_into().unwrap()) as usize
+                } else {
+                    4 + n
+                }
+            };
+            if t == 0 || t & 0x8000 != 0 || (t != 0x7bd0 && t != 0x7bd1) {
+                seen.extend(&cdx[i..i + step]);
+            }
+            i += step;
+        }
+        let view = crate::cdx::to_cdxml(&seen).unwrap_or_else(|e| panic!("{xml}: ChemDraw view: {e}"));
+        roxmltree::Document::parse(&view).unwrap_or_else(|e| panic!("{xml}: ChemDraw view {view}: {e}"));
+    }
+}
+
+// ------------------------------------------------- review-12: biopolymers
+
+/// A contracted peptide of one-letter codes (review-12).
+fn r12r_peptide(codes: &str) -> Doc {
+    let labels: Vec<String> = codes.chars().map(|c| crate::sequence::three_letter(c).unwrap().to_string()).collect();
+    crate::biopoly::build(&labels, V::ZERO, &Default::default()).unwrap()
+}
+
+/// The residue labels of each chain, with "(ring)" after a cyclic one.
+fn r12r_chains(d: &Doc) -> Vec<String> {
+    crate::biopoly::chains(d)
+        .iter()
+        .map(|c| {
+            let s: Vec<String> = c.residues.iter().map(|&i| d.atoms[i].e.clone()).collect();
+            format!("{}{}", s.join("-"), if c.cyclic { " (ring)" } else { "" })
+        })
+        .collect()
+}
+
+/// The drawing reads as `helm`, and that HELM builds a molecule of the
+/// drawing's own formula (so the expanded drawing is that molecule).
+fn r12r_reads_as(d: &Doc, helm: &str, what: &str) {
+    let got = crate::helm_read::helm_of(d).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(got, helm, "{what}");
+    let built = crate::helm_build::structure(&got, crate::monomers::global()).unwrap();
+    assert_eq!(built.analyze().formula(), d.analyze().formula(), "{what}");
+}
+
+/// A residue inserted next to a cross-linked cysteine, before the first
+/// residue, or a ring closed after the cross-link was drawn: the new
+/// backbone bond comes after the cross-link in the bond list, and the
+/// expansion used to put the link on the backbone (an N–N bond, and the
+/// HELM could not be read).
+#[test]
+fn review12_edits_after_a_cross_link_keep_the_backbone() {
+    let mut ox = r12r_peptide("CYFQNCPRG");
+    let c = crate::biopoly::chains(&ox)[0].clone();
+    crate::biopoly::cross_link(&mut ox, c.residues[0], c.residues[5]).unwrap();
+    let cases: [(usize, &str); 3] = [
+        (1, "PEPTIDE1{C.G.Y.F.Q.N.C.P.R.G}$PEPTIDE1,PEPTIDE1,1:R3-7:R3$$$V2.0"),
+        (0, "PEPTIDE1{G.C.Y.F.Q.N.C.P.R.G}$PEPTIDE1,PEPTIDE1,2:R3-7:R3$$$V2.0"),
+        (9, "PEPTIDE1{C.Y.F.Q.N.C.P.R.G.G}$PEPTIDE1,PEPTIDE1,1:R3-6:R3$$$V2.0"),
+    ];
+    for (pos, helm) in cases {
+        let mut d = ox.clone();
+        let c = crate::biopoly::chains(&d)[0].clone();
+        crate::biopoly::insert(&mut d, &c, pos, "Gly").unwrap();
+        r12r_reads_as(&d, helm, &format!("insert at {pos}"));
+        // No N–N bond in the expanded molecule.
+        let x = crate::labels::expanded(&d);
+        assert!(!x.bonds.iter().any(|b| x.atoms[b.0].e == "N" && x.atoms[b.1].e == "N"), "insert at {pos}");
+    }
+    let mut d = ox.clone();
+    let c = crate::biopoly::chains(&d)[0].clone();
+    crate::biopoly::cyclize(&mut d, &c).unwrap();
+    r12r_reads_as(&d, "PEPTIDE1{C.Y.F.Q.N.C.P.R.G}$PEPTIDE1,PEPTIDE1,1:R1-9:R2|PEPTIDE1,PEPTIDE1,1:R3-6:R3$$$V2.0", "cyclized");
+    // Expand Residues gives the same molecule, through the editor.
+    let mut e = Editor { doc: d.clone(), ..Default::default() };
+    e.selection.atoms = vec![crate::biopoly::chains(&d)[0].residues[0]];
+    e.bio_expand();
+    assert!(e.error.is_none(), "{:?}", e.error);
+    assert_eq!(crate::helm_read::helm_of(&e.doc).unwrap(), crate::helm_read::helm_of(&d).unwrap());
+}
+
+/// Deleting the first or last residue of a ring opened it (the others
+/// kept it closed), and inserting before the first or after the last
+/// residue hung the new one off the ring.
+#[test]
+fn review12_ring_edits_keep_the_ring_closed() {
+    let mut ring = r12r_peptide("ACDEFG");
+    let c = crate::biopoly::chains(&ring)[0].clone();
+    crate::biopoly::cyclize(&mut ring, &c).unwrap();
+    let codes = ['A', 'C', 'D', 'E', 'F', 'G'];
+    for k in 0..6 {
+        let mut d = ring.clone();
+        let i = crate::biopoly::chains(&d)[0].residues[k];
+        crate::biopoly::delete(&mut d, i).unwrap();
+        let left: Vec<String> = codes.iter().enumerate().filter(|x| x.0 != k).map(|x| x.1.to_string()).collect();
+        r12r_reads_as(&d, &format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0", left.join(".")), &format!("delete {k}"));
+    }
+    for pos in [0, 6] {
+        let mut d = ring.clone();
+        let c = crate::biopoly::chains(&d)[0].clone();
+        crate::biopoly::insert(&mut d, &c, pos, "Trp").unwrap();
+        r12r_reads_as(&d, "PEPTIDE1{A.C.D.E.F.G.W}$PEPTIDE1,PEPTIDE1,1:R1-7:R2$$$V2.0", &format!("insert at {pos}"));
+    }
+    // The Monomer tool: the insertion point on the last residue, a typed
+    // code, undo and redo.
+    let mut e = Editor { doc: ring.clone(), tool: Tool::Monomer, ..Default::default() };
+    let last = *crate::biopoly::chains(&ring)[0].residues.last().unwrap();
+    e.bio.cursor.set(Some(last));
+    assert!(crate::biopoly::typed(&mut e, 'W'));
+    assert!(e.error.is_none(), "{:?}", e.error);
+    assert_eq!(r12r_chains(&e.doc), ["Ala-Cys-Asp-Glu-Phe-Gly-Trp (ring)"]);
+    let typed = e.doc.cdxml();
+    e.history(true);
+    assert_eq!(e.doc.cdxml(), ring.cdxml());
+    e.history(false);
+    assert_eq!(e.doc.cdxml(), typed);
+    // Delete with the Monomer tool on the first residue.
+    let first = crate::biopoly::chains(&e.doc)[0].residues[0];
+    assert!(crate::biopoly::delete_at(&mut e, first));
+    assert_eq!(r12r_chains(&e.doc), ["Cys-Asp-Glu-Phe-Gly-Trp (ring)"]);
+}
+
+/// A cross-linked cysteine replaced by a monomer without a thiol would keep
+/// the link on its backbone: refused, and the drawing is unchanged.
+#[test]
+fn review12_replacing_a_cross_linked_residue_needs_a_thiol() {
+    let mut ox = r12r_peptide("CYFQNCPRG");
+    let c = crate::biopoly::chains(&ox)[0].clone();
+    crate::biopoly::cross_link(&mut ox, c.residues[0], c.residues[5]).unwrap();
+    let mut d = ox.clone();
+    let err = crate::biopoly::replace(&mut d, c.residues[5], "Ala").unwrap_err();
+    assert!(err.contains("cross-link"), "{err}");
+    assert_eq!(d.cdxml(), ox.cdxml());
+    // Another thiol residue is fine; so is any residue that is not linked.
+    crate::biopoly::replace(&mut d, c.residues[5], "Cys").unwrap();
+    crate::biopoly::replace(&mut d, c.residues[1], "Ala").unwrap();
+    r12r_reads_as(&d, "PEPTIDE1{C.A.F.Q.N.C.P.R.G}$PEPTIDE1,PEPTIDE1,1:R3-6:R3$$$V2.0", "replaced");
+}
+
+/// A drawn D-peptide was written as its L form by Copy As HELM (the only
+/// monomer with that skeleton was taken whatever its configuration), and
+/// Contract Residues turned it into L residues.
+#[test]
+fn review12_a_d_peptide_is_never_read_as_its_l_form() {
+    let l = crate::helm_build::structure("PEPTIDE1{A.G.C.F}$$$$V2.0", crate::monomers::global()).unwrap();
+    let mut d = l.clone();
+    for b in &mut d.bonds {
+        b.2 = match b.2 {
+            4 => 5,
+            5 => 4,
+            k => k,
+        }
+    }
+    let labels = |x: &Doc| x.stereo().centres.iter().map(|c| c.1).collect::<Vec<_>>();
+    assert_eq!(labels(&l), [Some('S'), Some('R'), Some('S')]);
+    assert_eq!(labels(&d), [Some('R'), Some('S'), Some('R')]);
+    assert_eq!(crate::helm_read::helm_of(&l).unwrap(), "PEPTIDE1{A.G.C.F}$$$$V2.0");
+    assert!(crate::helm_read::helm_of(&d).is_err(), "{:?}", crate::helm_read::helm_of(&d));
+    let mut e = Editor { doc: d.clone(), ..Default::default() };
+    e.bio_contract();
+    assert!(e.error.is_some());
+    assert_eq!(e.doc.cdxml(), d.cdxml(), "the drawing is unchanged");
+    // Undefined centres still read (a drawing without wedges).
+    let mut flat = l.clone();
+    for b in &mut flat.bonds {
+        if matches!(b.2, 4 | 5) {
+            b.2 = 1
+        }
+    }
+    assert_eq!(crate::helm_read::helm_of(&flat).unwrap(), "PEPTIDE1{A.G.C.F}$$$$V2.0");
+}
+
+/// HELM that builds more atoms than a drawing holds (5000, `Doc::validate`)
+/// was pasted, saved, and could not be opened again; and an inline monomer
+/// whose caps sit on each other silently dropped its neighbours' bond.
+#[test]
+fn review12_hostile_helm_is_refused_before_it_reaches_the_drawing() {
+    let lib = crate::monomers::global();
+    for h in ["PEPTIDE1{A'2000'}$$$$", "PEPTIDE1{(A.G)'1000'}$$$$", "PEPTIDE1{C'1000'}$$$$"] {
+        let err = crate::helm_build::structure(h, lib).unwrap_err();
+        assert!(err.contains("5000"), "{h}: {err}");
+        let mut e = Editor::default();
+        assert!(e.paste_text(Cmd::PasteHelm, h).is_err());
+        assert!(e.doc.atoms.is_empty() && e.undo.is_empty(), "{h}");
+    }
+    // Every HELM that builds makes a drawing that saves and opens again.
+    for h in ["PEPTIDE1{A'700'}$$$$", "PEPTIDE1{C.C}$PEPTIDE1,PEPTIDE1,1:R3-2:R3$$$", "RNA1{R(A)P.R(C)}$$$$"] {
+        let d = crate::helm_build::structure(h, lib).unwrap();
+        let text = serde_json::to_string(&d).unwrap();
+        Doc::parse(&text, "bond").unwrap_or_else(|e| panic!("{h}: {e}"));
+        Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{h}: {e}"));
+    }
+    for h in ["PEPTIDE1{A.[[*:1][*:2]].G}$$$$", "PEPTIDE1{A.[[*:1]C[*:1]].G}$$$$", "PEPTIDE1{A}$PEPTIDE1,PEPTIDE1,1:R1-1:R2$$$", "PEPTIDE1{[[*:1]CÄ[*:2]]}$$$$"] {
+        assert!(crate::helm_build::structure(h, lib).is_err(), "{h}");
+    }
+}
+
+/// Random edits of contracted peptides (insert, delete, replace, cyclise,
+/// cross-link, through the editor with undo): whenever the drawing reads
+/// as HELM, that HELM builds the drawing's own formula, and undo returns
+/// every earlier state.
+#[test]
+fn review12_random_sequence_edits_read_as_the_molecule_drawn() {
+    let rounds = std::env::var("FUZZ_R12_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let mut r = Rng(0x5EED_1212);
+    let codes: Vec<char> = "ACDEFGHIKLMNPQRSTVWY".chars().collect();
+    let mut checked = 0;
+    for round in 0..rounds {
+        let n = 3 + r.below(8);
+        let seq: String = (0..n).map(|_| if r.below(3) == 0 { 'C' } else { codes[r.below(codes.len())] }).collect();
+        let mut e = Editor { doc: r12r_peptide(&seq), tool: Tool::Monomer, ..Default::default() };
+        let mut states = vec![e.doc.cdxml()];
+        for step in 0..6 {
+            let before = e.doc.cdxml();
+            let Some(c) = crate::biopoly::chains(&e.doc).first().cloned() else { break };
+            let pick = c.residues[r.below(c.len())];
+            match r.below(6) {
+                0 => {
+                    e.bio.cursor.set(Some(pick));
+                    crate::biopoly::typed(&mut e, codes[r.below(codes.len())]);
+                }
+                1 => {
+                    crate::biopoly::delete_at(&mut e, pick);
+                }
+                2 => {
+                    let mut d = e.doc.clone();
+                    let l = crate::sequence::three_letter(codes[r.below(codes.len())]).unwrap();
+                    if crate::biopoly::replace(&mut d, pick, l).is_ok() {
+                        e.change(d)
+                    }
+                }
+                3 => {
+                    e.selection.atoms = vec![pick];
+                    e.bio_cyclize();
+                }
+                _ => {
+                    let cys: Vec<usize> = c.residues.iter().copied().filter(|&i| e.doc.atoms[i].e == "Cys").collect();
+                    if cys.len() >= 2 {
+                        let (a, b) = (cys[r.below(cys.len())], cys[r.below(cys.len())]);
+                        e.selection.atoms = vec![a, b];
+                        e.bio_cross_link();
+                    }
+                }
+            }
+            e.error = None;
+            if e.doc.cdxml() != before {
+                states.push(e.doc.cdxml());
+            }
+            if let Ok(h) = crate::helm_read::helm_of(&e.doc) {
+                let built = crate::helm_build::structure(&h, crate::monomers::global()).unwrap_or_else(|err| panic!("round {round} step {step}: {h}: {err}"));
+                assert_eq!(built.analyze().formula(), e.doc.analyze().formula(), "round {round} step {step} {seq}: {h} {:?}", r12r_chains(&e.doc));
+                checked += 1;
+            } else {
+                // Only a chain the HELM reader cannot express: a two-residue ring.
+                let cs = crate::biopoly::chains(&e.doc);
+                assert!(cs.iter().any(|c| c.len() < 3) || cs.is_empty(), "round {round} step {step} {seq}: {:?}", r12r_chains(&e.doc));
+            }
+        }
+        for s in states.iter().rev().skip(1) {
+            e.history(true);
+            assert_eq!(&e.doc.cdxml(), s, "round {round}: undo");
+        }
+    }
+    assert!(checked > rounds, "{checked}");
+}
+
+/// Template export kept only atoms, text, shapes and arrows: a template's
+/// enhanced stereo flags, ring fills and own groups were dropped, and a
+/// gel, TLC plate or table was left out without a word.
+#[test]
+fn review12_template_export_keeps_or_refuses_every_object() {
+    let mut t = Doc::from_smiles("C[C@H](N)C(=O)O").unwrap();
+    let centre = t.stereo().centres[0].0;
+    t.stereo_flags.push(crate::enhanced::StereoFlag { kind: crate::enhanced::FlagKind::Racemic, atom: centre, offset: vec2(8., 8.) });
+    t.groups.push(crate::groups::Group { atoms: vec![0, 1, 2], notes: vec![], figures: vec![], arrows: vec![], parent: None, integral: false, keep: 0 });
+    let mut ring = Doc::from_smiles("c1ccccc1").unwrap();
+    ring.ring_fills.push(crate::colors::RingFill { atoms: (0..6).collect(), rgb: [255, 0, 0] });
+    let list = vec![("flagged".to_string(), t.clone()), ("filled".to_string(), ring.clone())];
+    let (bytes, n) = crate::item_export::set_ctp(&list).unwrap();
+    assert_eq!(n, 2);
+    let back = crate::migrate::templates("x", &bytes).unwrap();
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].1.stereo_flags.len(), 1, "stereo flag");
+    assert_eq!(back[0].1.stereo_flags[0].kind, crate::enhanced::FlagKind::Racemic);
+    assert_eq!(back[1].1.ring_fills.len(), 1, "ring fill");
+    // Objects a template page cannot hold are refused by name.
+    let mut gel = Doc::from_smiles("CC").unwrap();
+    gel.gels.push(crate::gel::Gel::new(vec2(0., 0.), 2));
+    let mut with_gel = list.clone();
+    with_gel.push(("Gel and ethane".into(), gel));
+    let err = crate::item_export::set_ctp(&with_gel).unwrap_err();
+    assert!(err.contains("Gel and ethane"), "{err}");
+}
+
+/// ChemDraw-written CDX on this machine (templates, style sheets, help
+/// pages, and the Samples saved as CDX when present), truncated, cut,
+/// duplicated and overwritten: the reader never panics, and whatever reads
+/// saves and opens again as CDXML and CDX. Skipped without ChemDraw.
+#[test]
+fn review12_damaged_chemdraw_written_cdx_never_panics() {
+    let files = crate::tests_r12_c1::corpus();
+    let rounds = std::env::var("FUZZ_R12_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+    let mut r = Rng(0xCD_1212);
+    for f in &files {
+        let base = std::fs::read(f).unwrap();
+        if base.len() < 64 {
+            continue;
+        }
+        for round in 0..rounds {
+            let mut b = base.clone();
+            let n = b.len();
+            match r.below(5) {
+                0 => b.truncate(22 + r.below(n - 21)),
+                1 => {
+                    for _ in 0..1 + r.below(8) {
+                        let i = 22 + r.below(n - 22);
+                        b[i] = r.next() as u8
+                    }
+                }
+                2 => {
+                    let i = 22 + r.below(n - 24);
+                    let v = [0u16, 1, 2, 0x7fff, 0x8000, 0xfffe, 0xffff][r.below(7)].to_le_bytes();
+                    b[i] = v[0];
+                    b[i + 1] = v[1];
+                }
+                3 => {
+                    let i = 22 + r.below(n - 22);
+                    let e = (i + 1 + r.below(64)).min(n);
+                    b.drain(i..e);
+                }
+                _ => {
+                    let i = 22 + r.below(n - 22);
+                    let e = (i + 1 + r.below(256)).min(n);
+                    let piece = b[i..e].to_vec();
+                    let at = 22 + r.below(b.len() - 22);
+                    b.splice(at..at, piece);
+                }
+            }
+            let what = format!("{} round {round}", f.display());
+            let _ = crate::cdx::unknown_tags(&b);
+            let _ = crate::cdx::unread_note(&b);
+            let _ = crate::cdx::to_cdxml(&b);
+            let _ = crate::migrate::templates_report("x", &b);
+            if let Ok(d) = Doc::from_cdx(&b) {
+                Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("{what}: CDXML: {e}"));
+                Doc::from_cdx(&d.to_cdx().unwrap_or_else(|e| panic!("{what}: {e}"))).unwrap_or_else(|e| panic!("{what}: CDX: {e}"));
+            }
+        }
+    }
+}
+
+/// With the termini hidden, a chain's ends are still H and OH: the end
+/// residues' bonds took the wrong attachment point, so the molecule came
+/// out with an N–N bond, one amide too few and an extra oxygen.
+#[test]
+fn review12_a_sequence_without_drawn_termini_is_the_same_molecule() {
+    for codes in ["AG", "LSL", "ACDEFG"] {
+        let with = r12r_peptide(codes);
+        let (f, m) = (with.analyze().formula(), with.analyze().mass);
+        let labels: Vec<String> = codes.chars().map(|c| crate::sequence::three_letter(c).unwrap().to_string()).collect();
+        let hidden = crate::biopoly::build(&labels, V::ZERO, &crate::biopoly::BioDisplay { termini: false, ..Default::default() }).unwrap();
+        assert_eq!(hidden.analyze().formula(), f, "{codes}");
+        assert!((hidden.analyze().mass - m).abs() < 0.01, "{codes}");
+        let x = crate::labels::expanded(&hidden);
+        assert!(!x.bonds.iter().any(|b| x.atoms[b.0].e == "N" && x.atoms[b.1].e == "N"), "{codes}: N–N");
+        let helm: String = format!("PEPTIDE1{{{}}}$$$$V2.0", codes.chars().map(String::from).collect::<Vec<_>>().join("."));
+        r12r_reads_as(&hidden, &helm, codes);
+        // Structure ▸ Biopolymer ▸ Show Termini off and on again.
+        let mut e = Editor { doc: with.clone(), ..Default::default() };
+        e.bio_toggle(crate::biopoly::Setting::Termini);
+        assert_eq!(e.doc.analyze().formula(), f, "{codes}: termini off");
+        r12r_reads_as(&e.doc, &helm, &format!("{codes}: termini off"));
+        e.bio_toggle(crate::biopoly::Setting::Termini);
+        assert_eq!(e.doc.analyze().formula(), f, "{codes}: termini on again");
+    }
+}
+
+/// Closing a ring over a cross-link replaced that bond, so the drawing
+/// silently lost the disulfide; and a second cross-link on one residue
+/// would end on the sulfur the first one uses.
+#[test]
+fn review12_a_cross_link_is_never_replaced_or_doubled() {
+    let mut ox = r12r_peptide("CYFQNC");
+    let c = crate::biopoly::chains(&ox)[0].clone();
+    crate::biopoly::cross_link(&mut ox, c.residues[0], c.residues[5]).unwrap();
+    let before = ox.cdxml();
+    let mut d = ox.clone();
+    let c = crate::biopoly::chains(&d)[0].clone();
+    let err = crate::biopoly::cyclize(&mut d, &c).unwrap_err();
+    assert!(err.contains("already linked"), "{err}");
+    assert_eq!(d.cdxml(), before);
+    // A second cross-link on a residue that has one is refused.
+    let mut d = ox.clone();
+    let c = crate::biopoly::chains(&d)[0].clone();
+    let err = crate::biopoly::cross_link(&mut d, c.residues[0], c.residues[2]).unwrap_err();
+    assert!(err.contains("already has a cross-link"), "{err}");
+    assert_eq!(d.cdxml(), before);
+    // The one disulfide is still there, in the drawing and in both files.
+    r12r_reads_as(&ox, "PEPTIDE1{C.Y.F.Q.N.C}$PEPTIDE1,PEPTIDE1,1:R3-6:R3$$$V2.0", "cross-linked ends");
+    for back in [Doc::parse(&ox.cdxml(), "cdxml").unwrap(), Doc::from_cdx(&ox.to_cdx().unwrap()).unwrap()] {
+        assert_eq!(back.analyze().formula(), ox.analyze().formula());
+        assert_eq!(crate::helm_read::helm_of(&back).unwrap(), crate::helm_read::helm_of(&ox).unwrap());
     }
 }

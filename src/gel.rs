@@ -140,6 +140,14 @@ pub struct Gel {
     /// `AxisWidth`, `LabelsAngle`), written back as read (verify-11).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<(String, String)>,
+    /// Markers ChemDraw 23 keeps on the plate besides the bands' own
+    /// (R12-2), relative to `p`: written back, not drawn.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plate_markers: Vec<crate::gel_marker::BandMarker>,
+    /// ChemDraw's plate `BoundingBox` as read, written back while the gel
+    /// is unchanged (R12-3, `crate::kept_geometry`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chemdraw_bounds: Option<crate::kept_geometry::KeptBox>,
 }
 impl Default for Gel {
     fn default() -> Self {
@@ -213,6 +221,8 @@ impl Gel {
             transparent: false,
             band_color: [40, 60, 110],
             kept: vec![],
+            plate_markers: vec![],
+            chemdraw_bounds: None,
         };
         if n >= 2 {
             g.fill_ladder(0)
@@ -517,7 +527,9 @@ impl Gel {
             && d1.is_finite()
             && d0 < d1
             && d0.abs().max(d1.abs()) <= 1e6
+            && self.chemdraw_bounds.as_ref().is_none_or(crate::kept_geometry::KeptBox::valid)
             && (1..=64).contains(&self.lanes.len())
+            && self.plate_markers.len() <= 256
             && self.lanes.iter().all(|l| {
                 l.label.chars().count() <= 64
                     && l.offset.is_finite()
@@ -640,6 +652,9 @@ impl Gel {
                 crate::gel_marker::rescale(m, k)
             }
         }
+        for m in &mut s.plate_markers {
+            crate::gel_marker::rescale(m, k)
+        }
         if s.valid() {
             *self = s
         } else {
@@ -648,51 +663,70 @@ impl Gel {
         }
     }
     /// CDXML `<gepplate>`: coordinates through `at`, lengths times `k`.
+    /// Bondpaper's private attributes are written only for values a
+    /// reader cannot work out from ChemDraw's own (R12-4).
     pub fn to_cdxml(&self, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>, style: crate::style::DrawingStyle) -> String {
+        let need = crate::clean_attrs::gel_need(self, k, at, colors, style);
+        self.write_xml(id, k, at, colors, style, &need)
+    }
+    /// [`Gel::to_cdxml`] with the private attributes `need` asks for.
+    pub fn write_xml(
+        &self,
+        id: &mut usize,
+        k: f32,
+        at: &dyn Fn(V) -> V,
+        colors: &mut Vec<[u8; 3]>,
+        style: crate::style::DrawingStyle,
+        need: &crate::clean_attrs::GelNeed,
+    ) -> String {
         use crate::cdxml_doc::num;
+        let private = |on: bool, text: String| if on { text } else { String::new() };
         let pt = |v: V| {
             let q = at(v);
             format!("{} {}", num(q.x), num(q.y))
         };
         let [a, b, c, e] = self.corners();
         let mut s = format!(
-            r#"<gepplate id="{id}" TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" ShowBorders="{}" ShowScale="{}" BondpaperLaneLabels="{}"{} BondpaperUnits="{}" StartRange="{}" EndRange="{}" BondpaperMassRange="{} {}" BondpaperDistanceRange="{} {}" BondpaperWell="{}" BondpaperBottom="{}"{}{}>"#,
+            r#"<gepplate id="{id}"{} TopLeft="{}" TopRight="{}" BottomRight="{}" BottomLeft="{}" ShowBorders="{}" ShowScale="{}"{}{}{} StartRange="{}" EndRange="{}"{}{}{}{}{}{}>"#,
+            crate::kept_geometry::gel_attr(self, at),
             pt(a),
             pt(b),
             pt(c),
             pt(e),
             yes(self.border),
             yes(self.show_scale),
-            yes(self.lane_labels),
+            private(need.lane_labels, format!(r#" BondpaperLaneLabels="{}""#, yes(self.lane_labels))),
             if self.transparent { r#" Transparent="yes""# } else { "" },
-            self.units.key(),
+            private(need.units, format!(r#" BondpaperUnits="{}""#, self.units.key())),
             // ChemDraw places bands by value over this range (verify-11).
             num(self.mass_range[0]),
             num(self.mass_range[1]),
-            self.mass_range[0],
-            self.mass_range[1],
-            self.dist_range[0],
-            self.dist_range[1],
-            num(self.well * k),
-            num(self.bottom * k),
+            private(need.mass_range, format!(r#" BondpaperMassRange="{} {}""#, self.mass_range[0], self.mass_range[1])),
+            private(need.dist_range, format!(r#" BondpaperDistanceRange="{} {}""#, self.dist_range[0], self.dist_range[1])),
+            private(need.well, format!(r#" BondpaperWell="{}""#, num(self.well * k))),
+            private(need.bottom, format!(r#" BondpaperBottom="{}""#, num(self.bottom * k))),
             crate::files::color_attribute(Some(self.band_color), colors),
             crate::gel_values::kept_xml(&self.kept)
         );
         *id += 1;
+        // ChemDraw 23's markers stay on the plate, before the lanes (R12-2).
+        s += &crate::gel_marker::plate_xml(self, id, at, colors, style);
         for (l, lane) in self.lanes.iter().enumerate() {
             let shift = if lane.offset == 0. { String::new() } else { format!(r#" BondpaperOffset="{}""#, num(lane.offset * k)) };
-            s += &format!(r#"<geplane id="{id}" BondpaperLabel="{}"{shift}>"#, crate::files::escape(&lane.label));
+            let label = private(need.label(l), format!(r#" BondpaperLabel="{}""#, crate::files::escape(&lane.label)));
+            s += &format!(r#"<geplane id="{id}"{label}{shift}>"#);
             *id += 1;
             for (b, band) in lane.bands.iter().enumerate() {
+                let bn = need.band(l, b);
                 s += &format!(
-                    r#"<gepband id="{id}"{} BondpaperT="{}" Width="{}" Height="{}" BondpaperShowSize="{}" BondpaperStyle="{}"{}{}{}{}/>"#,
+                    r#"<gepband id="{id}"{}{} Width="{}" Height="{}"{}{}{}{}{}{}/>"#,
                     crate::gel_values::band_attrs(self, band),
-                    band.t,
+                    private(bn.t, format!(r#" BondpaperT="{}""#, band.t)),
                     // ChemDraw's CDX coordinates (1/65536 pt), verify-11.
                     crate::gel_values::fixed(band.width * self.pitch() * k),
                     crate::gel_values::fixed(band.height * k),
-                    yes(band.show_size),
-                    band.style.key(),
+                    private(bn.show_size, format!(r#" BondpaperShowSize="{}""#, yes(band.show_size))),
+                    private(bn.style, format!(r#" BondpaperStyle="{}""#, band.style.key())),
                     crate::gel_values::kept_xml(&band.kept),
                     crate::files::color_attribute(band.color, colors),
                     band.image
@@ -819,6 +853,8 @@ impl Gel {
         g.lanes = if lanes.is_empty() { vec![GelLane::default()] } else { lanes };
         // ChemDraw's value markers, now that the bands have their places (R10-3).
         crate::gel_marker::read_all(n, &mut g, scale, colors);
+        // ChemDraw's plate bounds, kept while the gel is unchanged (R12-3).
+        crate::kept_geometry::read_gel(n, scale, &mut g);
         if !g.valid() {
             return Err("Invalid gel plate".into());
         }

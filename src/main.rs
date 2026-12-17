@@ -24,6 +24,10 @@ mod cdx;
 mod cdxml_doc;
 mod emf;
 mod biopolymer;
+mod helm;
+mod helm_build;
+mod helm_read;
+mod monomers;
 mod paste_settings;
 mod clipboard;
 mod cml;
@@ -76,6 +80,8 @@ mod label_attach;
 mod labels;
 mod linked;
 mod link_basis;
+mod clean_attrs;
+mod kept_geometry;
 mod iupac;
 mod iupac_ext;
 mod inchi;
@@ -149,12 +155,14 @@ mod toolhelp;
 mod savefmt;
 mod atombar;
 mod migrate;
+mod item_export;
 mod cdxml_attrs;
 mod cdxml_compat;
 mod docprops;
 mod welcome;
 mod nickname_import;
 mod nickname_whole;
+mod biopoly;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -581,6 +589,7 @@ impl Editor {
         self.nmr_ui(ctx);
         self.query_ui(ctx);
         self.sequence_ui(ctx);
+        self.bio_ui(ctx);
         self.paste_settings_ui(ctx);
         self.tlc_ui(ctx);
         self.annotate_ui(ctx);
@@ -630,6 +639,8 @@ impl Editor {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_r12_h1;
 #[cfg(test)]
 mod tests_review;
 #[cfg(test)]
@@ -722,3 +733,17 @@ mod tests_r11_a4;
 mod tests_r11_0;
 #[cfg(test)]
 mod tests_verify11;
+#[cfg(test)]
+mod tests_verify12;
+#[cfg(test)]
+mod tests_r12_c1;
+#[cfg(test)]
+mod tests_r12_3;
+#[cfg(test)]
+mod tests_r12_4;
+#[cfg(test)]
+mod tests_r12_w;
+#[cfg(test)]
+mod tests_r12_h2;
+#[cfg(test)]
+mod tests_r12_0;

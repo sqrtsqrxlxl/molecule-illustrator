@@ -46,6 +46,8 @@ thread_local! {
     /// True while decoding a CDX written by Bondpaper before round 6 (3D
     /// points z, y, x; arrowheads in `LEGACY_PROPS`).
     static LEGACY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// True while decoding a CDX that carries Bondpaper's mark (R12-2).
+    static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Private property: `name\0value` (UTF-8) for an attribute without a binary form.
 const PRIVATE_ATTR: u16 = 0x7bd0;
@@ -56,6 +58,8 @@ const PRIVATE_OBJECT: u16 = 0xc0bd;
 /// CDX tag of `<page>`.
 const PAGE_OBJECT: u16 = 0x8001;
 const TEXT: u16 = 0x0700;
+/// The same styled text with UTF-8 characters (ChemDraw 23, R12-2).
+const UTF8_TEXT: u16 = 0x0709;
 const REPRESENTS: u16 = 0x000e;
 const FONT_TABLE: u16 = 0x0100;
 const COLOR_TABLE: u16 = 0x0300;
@@ -107,6 +111,15 @@ const OBJECTS: &[(&str, u16)] = &[
     // property.
     ("DocumentProperties", DOC_PROPERTIES),
     ("Property", DOC_PROPERTY),
+    // R12-2: objects of ChemDraw 23's CDX, by pairing its CDX and CDXML of
+    // the same Samples (annotations, the gel's plate, lanes, bands and value
+    // markers, and coloured molecular areas).
+    ("annotation", 0x802b),
+    ("gepplate", 0x802c),
+    ("gepband", 0x802d),
+    ("marker", 0x802e),
+    ("geplane", 0x802f),
+    ("ColoredMolecularArea", 0x8032),
 ];
 const DOC_PROPERTIES: u16 = 0x8030;
 const DOC_PROPERTY: u16 = 0x8031;
@@ -139,6 +152,11 @@ enum Ty {
     I16,
     U16,
     Id,
+    /// An object id ChemDraw 23 writes in 2 bytes (an arrow's source and
+    /// target, R12-2); 4 read too.
+    ShortId,
+    /// UINT16 count, then x, y, z per point (`CurvePoints3D`).
+    Points3,
     /// Value × 10 as INT16.
     Tenths,
     /// Degrees × 65536 as INT32.
@@ -162,6 +180,21 @@ enum Ty {
     Implied,
     /// Raw bytes written as hexadecimal text (R9-R: `MacPrintInfo`).
     Hex,
+    /// One unsigned byte (R12-2).
+    U8,
+    /// One INT32 written as a whole number (R12-2: plasmid positions,
+    /// `AtomID`, picture sizes).
+    I32,
+    /// A string without a style-run count (R12-2: the `Name` of object tags
+    /// and chemical properties as ChemDraw stores it); a value that starts
+    /// with a run count is read as a CDXString.
+    Text,
+    /// A UINT16 count and that many INT32 object ids (R12-2: `Attachments`).
+    CountedIds,
+    /// Raw bytes written as base64 (R12-2: `CompressedEnhancedMetafile`).
+    Base64,
+    /// A line height: 0 "variable", 1 "auto", otherwise 1/20 pt (R12-2).
+    LineHeight,
 }
 use Ty::*;
 
@@ -178,6 +211,16 @@ const PAGE_PROPS: &[(&str, u16, Ty)] = &[
     ("Height", 0x0813, Coord),
     ("DrawingSpace", 0x0811, Enum8(DRAWING_SPACE)),
     ("PageOverlap", 0x0814, Coord),
+];
+/// Template grid of a ChemDraw template document (R12-W): panes per row
+/// and column and their size. The tags overlap the spectrum's, so they
+/// are only read and written on `<templategrid>`.
+const TEMPLATE_GRID: u16 = 0x800b;
+const TEMPLATE_GRID_PROPS: &[(&str, u16, Ty)] = &[
+    ("PaneHeight", 0x1000, Coord),
+    ("NumRows", 0x1001, I16),
+    ("NumColumns", 0x1002, I16),
+    ("Extent", 0x0202, Point),
 ];
 
 const NODE_TYPES: Names = &[
@@ -577,7 +620,198 @@ const PROPS: &[(&str, u16, Ty)] = &[
     ("Class", 0x1007, Enum16(crate::spectrum::CLASS_NAMES)),
     ("YLow", 0x1008, F64),
     ("YScale", 0x1009, F64),
+    // R12-2: properties ChemDraw 23 writes, each confirmed by pairing the
+    // objects of its own CDX with its CDXML of the same Sample (value
+    // layouts and enumerations as found there).
+    ("Visible", 0x0011, Bool),
+    ("SupersededBy", 0x0013, Id),
+    ("ShowPerspective", 0x0014, Bool),
+    ("BoundsInParent", 0x0206, Rect),
+    ("highlightColor", 0x0308, U16),
+    ("Geometry", 0x0430, Enum8(GEOMETRY)),
+    ("BondOrdering", 0x0431, IdList),
+    ("Attachments", 0x0432, CountedIds),
+    ("ExternalConnectionType", 0x0440, Enum8(EXTERNAL_CONNECTION)),
+    ("NeedsClean", 0x0448, Implied),
+    ("ResidueID", 0x0449, Str),
+    ("ShowResidueID", 0x044a, Bool),
+    ("ExternalConnectionNum", 0x044b, U8),
+    ("AtomID", 0x044d, I32),
+    ("ConnectionOrder", 0x0505, IdList),
+    ("SequenceType", 0x0506, Enum8(SEQUENCE_TYPE)),
+    ("BondCircularOrdering", 0x060b, IdList),
+    ("CrossingBonds", 0x060e, IdList),
+    ("Connectivity", 0x0610, Enum16(CONNECTIVITY)),
+    ("LineHeight", 0x0702, LineHeight),
+    ("LineStarts", 0x0704, I16List),
+    ("LabelLineHeight", 0x0706, LineHeight),
+    ("CaptionLineHeight", 0x0707, LineHeight),
+    ("CaptionJustification", 0x080c, Enum8(JUSTIFY)),
+    ("Magnification", 0x080e, I16),
+    ("BondSpacingAbs", 0x0822, Coord),
+    ("LabelJustification", 0x0823, Enum8(JUSTIFY)),
+    ("AminoAcidTermini", 0x0828, Enum8(TERMINI)),
+    ("ShowSequenceTermini", 0x0829, Bool),
+    ("ShowSequenceBonds", 0x082a, Bool),
+    ("ResidueWrapCount", 0x082b, U8),
+    ("ResidueBlockCount", 0x082c, U8),
+    ("ResidueZigZag", 0x082d, Bool),
+    ("NumberResidueBlocks", 0x082e, Bool),
+    ("ShowSequenceUnlinkedBranches", 0x0832, Bool),
+    ("WindowIsZoomed", 0x0900, Implied),
+    ("WindowPosition", 0x0901, Point),
+    ("WindowSize", 0x0902, Point),
+    ("CurveType", 0x0a08, I16),
+    ("LipSize", 0x0a22, I16),
+    ("Closed", 0x0a39, Implied),
+    ("WindowsMetafile", 0x0a63, Hex),
+    ("EnhancedMetafile", 0x0a65, Hex),
+    ("CompressedEnhancedMetafile", 0x0a69, Base64),
+    ("UncompressedEnhancedMetafileSize", 0x0a6d, I32),
+    ("TIFF", 0x0a6f, Hex),
+    ("PNG", 0x0a70, Hex),
+    ("JPEG", 0x0a71, Hex),
+    ("BasisObjects", 0x0b82, IdList),
+    ("ChemicalPropertyType", 0x0bb0, I32),
+    ("ChemicalPropertyDisplayID", 0x0bb1, Id),
+    ("ChemicalPropertyIsActive", 0x0bb2, Implied),
+    // The document's chemical-property captions, in ChemDraw's order.
+    ("ChemPropName", 0x0bb4, Str),
+    ("ChemPropFormula", 0x0bb5, Str),
+    ("ChemPropExactMass", 0x0bb6, Str),
+    ("ChemPropMolWt", 0x0bb7, Str),
+    ("ChemPropMOverZ", 0x0bb8, Str),
+    ("ChemPropAnalysis", 0x0bb9, Str),
+    ("ChemPropBoilingPt", 0x0bba, Str),
+    ("ChemPropMeltingPt", 0x0bbb, Str),
+    ("ChemPropCritTemp", 0x0bbc, Str),
+    ("ChemPropCritPres", 0x0bbd, Str),
+    ("ChemPropCritVol", 0x0bbe, Str),
+    ("ChemPropGibbs", 0x0bbf, Str),
+    ("ChemPropLogP", 0x0bc0, Str),
+    ("ChemPropMR", 0x0bc1, Str),
+    ("ChemPropHenry", 0x0bc2, Str),
+    ("ChemPropEForm", 0x0bc3, Str),
+    ("ChemProptPSA", 0x0bc4, Str),
+    ("ChemPropCLogP", 0x0bc5, Str),
+    ("ChemPropCMR", 0x0bc6, Str),
+    ("ChemPropLogS", 0x0bc7, Str),
+    ("ChemPropPKa", 0x0bc8, Str),
+    ("ChemPropID", 0x0bc9, Str),
+    ("ChemPropFragmentLabel", 0x0bca, Str),
+    ("RxnAutonumberStyle", 0x0c0a, Enum8(AUTONUMBER_STYLE)),
+    ("RxnAutonumberStart", 0x0c0b, I16),
+    ("RxnAutonumberFormat", 0x0c0c, Str),
+    ("TagType", 0x0d00, Enum16(TAG_TYPE)),
+    ("PositioningType", 0x0d06, Enum8(POSITIONING)),
+    ("PositioningAngle", 0x0d07, Angle),
+    ("PositioningOffset", 0x0d08, Point),
+    ("Integral", 0x1100, Bool),
+    ("NumberBasePairs", 0x1300, I32),
+    ("RegionStart", 0x1304, I32),
+    ("RegionEnd", 0x1305, I32),
+    ("RegionOffset", 0x1306, I32),
+    ("RingRadius", 0x1307, I32),
+    ("Keyword", 0x1500, Str),
+    ("Content", 0x1501, Str),
+    ("EnhancedStereoType", 0x0446, Enum8(ENHANCED_STEREO)),
+    ("EnhancedStereoGroupNum", 0x0447, I16),
+    ("ArrowSource", 0x0a3e, ShortId),
+    ("ArrowTarget", 0x0a3f, ShortId),
+    // Hydrogen dot and dash on a bridgehead atom (the Bicyclics template).
+    ("HDot", 0x042e, Implied),
+    ("HDash", 0x042f, Implied),
+    ("CurvePoints3D", 0x0a2e, Points3),
+    ("Value", 0x0d05, I32),
+    ("MarkerOffset", 0x1302, I32),
+    ("MarkerAngle", 0x1303, I32),
+    // Gel plates and bands.
+    ("ShowBorders", 0x0aa4, Implied),
+    ("ShowScale", 0x0ab3, Implied),
+    ("UnitID", 0x0ab4, I32),
+    ("StartRange", 0x0ab5, I32),
+    ("EndRange", 0x0ab6, I32),
+    ("ShowValue", 0x0ab7, Implied),
+    ("BandValue", 0x0ab8, I32),
+    ("LabelsAngle", 0x0ab9, I32),
+    ("AxisWidth", 0x0aba, F64),
 ];
+/// Properties whose number ChemDraw uses with another layout elsewhere,
+/// by object (R12-2): `Name` is a CDXString on the document, plain text on
+/// object tags and chemical properties; `Side` names a table border's side.
+/// A property table: CDXML name, CDX number, value type.
+type PropTable = &'static [(&'static str, u16, Ty)];
+const LOCAL_PROPS: &[(u16, PropTable)] = &[
+    // On the document 0x0c09 is a flag, not the steps' manual atom map: one
+    // byte, where ChemDraw's CDXML of the same Samples has RxnAutonumberConditions.
+    (0x8000, &[("CreationProgram", 0x0003, Str), ("Name", 0x0008, Str), ("RxnAutonumberConditions", 0x0c09, Bool)]),
+    (PAGE_OBJECT, PAGE_PROPS),
+    (DOC_PROPERTY, PROPERTY_PROPS),
+    (0x8011, &[("Name", 0x0008, Text)]),
+    (0x8020, &[("Name", 0x0008, Text)]),
+    (0x8027, &[("Name", 0x0008, Text)]),
+    (0x802e, &[("Name", 0x0008, Text)]),
+    // A gel band's size in 1/65536 pt, as a whole number.
+    (0x802d, &[("Width", 0x0812, I32), ("Height", 0x0813, I32)]),
+    // A border's colour is one byte in ChemDraw 23's CDX (Vasopressin Peptides).
+    (0x801a, &[("Side", 0x0825, Enum16(BORDER_SIDE)), ("color", 0x0301, U8)]),
+    // Template grids (the .ctp templates): the pane size, rows and columns.
+    (TEMPLATE_GRID, TEMPLATE_GRID_PROPS),
+];
+/// The object-specific properties of a CDX object (R12-2).
+fn local_props(tag: u16) -> PropTable {
+    LOCAL_PROPS.iter().find(|l| l.0 == tag).map_or(&[], |l| l.1)
+}
+/// Node geometry (R12-2; Tetrahedral = 7 confirmed).
+const GEOMETRY: Names = &[
+    ("Unknown", 0),
+    ("1", 1),
+    ("Linear", 2),
+    ("Bent", 3),
+    ("TrigonalPlanar", 4),
+    ("TrigonalPyramidal", 5),
+    ("SquarePlanar", 6),
+    ("Tetrahedral", 7),
+    ("TrigonalBipyramidal", 8),
+    ("SquarePyramidal", 9),
+    ("5", 10),
+    ("Octahedral", 11),
+    ("6", 12),
+    ("7", 13),
+    ("8", 14),
+    ("9", 15),
+    ("10", 16),
+];
+/// External connection point types (R12-2; Diamond 1, PolymerBead 3,
+/// Peptide 6 and Terminus 9 confirmed).
+const EXTERNAL_CONNECTION: Names = &[
+    ("Unspecified", 0),
+    ("Diamond", 1),
+    ("Star", 2),
+    ("PolymerBead", 3),
+    ("Wavy", 4),
+    ("Residue", 5),
+    ("Peptide", 6),
+    ("DNA", 7),
+    ("RNA", 8),
+    ("Terminus", 9),
+    ("Sulfide", 10),
+    ("Nucleotide", 11),
+    ("UnlinkedBranch", 12),
+];
+/// Sequence fragments (R12-2: only the confirmed values).
+const SEQUENCE_TYPE: Names = &[("Peptide3", 3), ("Biopolymer", 6)];
+const CONNECTIVITY: Names = &[("Unspecified", 0), ("Linear", 1), ("Bridged", 2), ("Staggered", 3), ("Cyclic", 4)];
+/// ChemDraw 23 writes HOH (an older ChemDraw's H/OH for the same value is
+/// kept as written, as a private property); NH2COOH (2) is the CDX
+/// specification's name, not yet seen in ChemDraw's CDXML.
+const TERMINI: Names = &[("HOH", 1), ("NH2COOH", 2)];
+const AUTONUMBER_STYLE: Names = &[("Roman", 0)];
+const TAG_TYPE: Names = &[("Unknown", 0), ("Long", 2)];
+/// Enhanced stereochemistry (R12-2; And = 4 confirmed).
+const ENHANCED_STEREO: Names = &[("Unspecified", 0), ("None", 1), ("Absolute", 2), ("Or", 3), ("And", 4)];
+const POSITIONING: Names = &[("angle", 1), ("offset", 2), ("absolute", 3)];
+const BORDER_SIDE: Names = &[("top", 1), ("left", 2), ("bottom", 3), ("right", 4)];
 /// Spectrum data points: FLOAT64 values, the `<spectrum>` element's text.
 const SPECTRUM_DATA: u16 = 0x1006;
 const CHARSETS: &[(&str, u16)] = &[
@@ -677,6 +911,21 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
             (v.len() == 4).then_some(())?;
             [coord(v[1])?, coord(v[0])?, coord(v[3])?, coord(v[2])?].concat()
         }
+        ShortId => match int(0, u32::MAX as i64)? {
+            v @ 0..=0xffff => (v as u16).to_le_bytes().to_vec(),
+            v => (v as u32).to_le_bytes().to_vec(),
+        },
+        Points3 => {
+            let v = nums(s)?;
+            if v.len() % 3 != 0 || v.len() / 3 > 4000 {
+                return None;
+            }
+            let mut out = ((v.len() / 3) as u16).to_le_bytes().to_vec();
+            for x in v {
+                out.extend(coord(x)?);
+            }
+            out
+        }
         Points => {
             let v = nums(s)?;
             if v.len() % 2 != 0 || v.len() / 2 > 4000 {
@@ -747,7 +996,55 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
             }
             (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?
         }
+        U8 => vec![int(0, 255)? as u8],
+        I32 => (int(i32::MIN as i64, i32::MAX as i64)? as i32).to_le_bytes().to_vec(),
+        Text => encode_text(s, utf8),
+        CountedIds => {
+            let ids: Vec<u32> = s.split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            let mut out = u16::try_from(ids.len()).ok()?.to_le_bytes().to_vec();
+            for x in ids {
+                out.extend(x.to_le_bytes())
+            }
+            out
+        }
+        // Only values the binary form keeps exactly; others stay private.
+        Base64 => {
+            let b = crate::cdxml_compat::base64(s)?;
+            // Only text that comes back the same: ChemDraw's CDXML breaks
+            // the base64 into lines, which a private property keeps.
+            (base64_text(&b) == s).then_some(b)?
+        }
+        LineHeight => match s.trim() {
+            "variable" => vec![0, 0],
+            "auto" => vec![1, 0],
+            v => {
+                let x = v.parse::<f64>().ok()? * 20.;
+                // Exact multiples of 1/20 pt written as they read back
+                // ("3.9", not "3.90", which a private property keeps).
+                if !(2. ..=65535.).contains(&x.round()) || (x - x.round()).abs() > 1e-6 || number(x.round() / 20.) != v {
+                    return None;
+                }
+                (x.round() as u16).to_le_bytes().to_vec()
+            }
+        },
     })
+}
+
+/// Base64 text of raw bytes (standard alphabet, padded).
+fn base64_text(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char)
+            } else {
+                out.push('=')
+            }
+        }
+    }
+    out
 }
 
 fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
@@ -789,6 +1086,13 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
         I16 => short()?.to_string(),
         U16 => ushort()?.to_string(),
         Id => (i32_at(b, 0)? as u32).to_string(),
+        ShortId if b.len() == 2 => ushort()?.to_string(),
+        ShortId => (i32_at(b, 0)? as u32).to_string(),
+        Points3 => {
+            let n = ushort()? as usize;
+            let rest = b.get(2..2 + n * 12)?;
+            (0..3 * n).map(|i| coord_at(rest, i).map(number)).collect::<Option<Vec<_>>>()?.join(" ")
+        }
         Tenths => number(f64::from(short()?) / 10.),
         Bool => match b.first() {
             None | Some(1..) => "yes".into(),
@@ -847,6 +1151,28 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
             let x = f64::from_le_bytes(b.get(..8)?.try_into().ok()?);
             x.is_finite().then(|| format!("{x}"))?
         }
+        U8 => b.first()?.to_string(),
+        I32 => i32_at(b, 0)?.to_string(),
+        Text => {
+            // A CDXString (run count, runs, text) when the count fits.
+            // (Text never starts with a control character, and a run count
+            // is small.)
+            match ushort().map(usize::from) {
+                Some(n) if n < 64 && b.len() >= 2 + n * 10 => decode_text(&b[2 + n * 10..], utf8),
+                _ => decode_text(b, utf8),
+            }
+        }
+        CountedIds => {
+            let n = usize::from(ushort()?);
+            let rest = b.get(2..2 + n * 4)?;
+            rest.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]).to_string()).collect::<Vec<_>>().join(" ")
+        }
+        Base64 => base64_text(b),
+        LineHeight => match ushort()? {
+            0 => "variable".into(),
+            1 => "auto".into(),
+            v => number(f64::from(v) / 20.),
+        },
     })
 }
 
@@ -874,6 +1200,23 @@ const WRAP_EXACT: &str = "BondpaperWordWrapWidth";
 fn wrap_width(key: &str, value: &str) -> Option<i16> {
     let w = value.trim().parse::<f64>().ok().filter(|w| w.is_finite())?.round();
     (key == "WordWrapWidth" && (1. ..=32767.).contains(&w)).then_some(w as i16)
+}
+
+/// The native value ChemDraw should see for CDXML text that `encode` cannot
+/// keep exactly (R12-0): a line height in another spelling or off the 1/20 pt
+/// grid ("3.90", "3.33"), base64 broken into lines as ChemDraw's CDXML writes
+/// it, and an older ChemDraw's `AminoAcidTermini="H/OH"` (the value ChemDraw
+/// 23 calls HOH). The exact text still travels in a private property.
+fn nearest(ty: Ty, s: &str) -> Option<Vec<u8>> {
+    match ty {
+        LineHeight => {
+            let x = (s.trim().parse::<f64>().ok().filter(|v| v.is_finite())? * 20.).round();
+            (2. ..=65535.).contains(&x).then(|| (x as u16).to_le_bytes().to_vec())
+        }
+        Base64 => crate::cdxml_compat::base64(s).filter(|b| !b.is_empty()),
+        Enum8(names) if names == TERMINI && s.trim() == "H/OH" => Some(vec![1]),
+        _ => None,
+    }
 }
 
 fn private(out: &mut Vec<u8>, name: &str, value: &str) {
@@ -907,7 +1250,7 @@ fn styled_text(n: roxmltree::Node, utf8: bool) -> Option<Vec<u8>> {
         if s.trim().is_empty() {
             return None;
         }
-        text = encode_text(&s, utf8)
+        text = encode_text(&s.replace('\n', "\r"), utf8)
     }
     for s in runs {
         let start = u16::try_from(text.len()).ok()?;
@@ -927,7 +1270,8 @@ fn styled_text(n: roxmltree::Node, utf8: bool) -> Option<Vec<u8>> {
         ] {
             styles.extend(v.to_le_bytes())
         }
-        let t: String = s.children().filter_map(|c| c.text()).collect();
+        // CDX separates lines with a carriage return (R12-2).
+        let t: String = s.children().filter_map(|c| c.text()).collect::<String>().replace('\n', "\r");
         text.extend(encode_text(&t, utf8))
     }
     let mut out = ((styles.len() / 10) as u16).to_le_bytes().to_vec();
@@ -1033,11 +1377,7 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         if key == "id" && a.value().parse::<u32>().is_ok() || folded.iter().any(|f| f == key) {
             continue;
         }
-        let local: &[(&str, u16, Ty)] = match name {
-            "page" => PAGE_PROPS,
-            "Property" => PROPERTY_PROPS,
-            _ => &[],
-        };
+        let local = local_props(tag.unwrap_or(PRIVATE_OBJECT));
         let page_prop = local.iter().find(|p| p.0 == key);
         // An implied flag that is off is written by leaving it out.
         if page_prop.or_else(|| PROPS.iter().find(|p| p.0 == key)).is_some_and(|p| matches!(p.2, Implied)) && a.value() == "no" {
@@ -1051,7 +1391,15 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
                         prop(out, t, &w.to_le_bytes());
                         private(out, WRAP_EXACT, a.value())
                     }
-                    None => private(out, key, a.value()),
+                    None => match nearest(ty, a.value()) {
+                        // The exact text first: the reader keeps the first
+                        // copy of an attribute, ChemDraw reads the native one.
+                        Some(v) => {
+                            private(out, key, a.value());
+                            prop(out, t, &v)
+                        }
+                        None => private(out, key, a.value()),
+                    },
                 },
             },
             None => private(out, key, a.value()),
@@ -1191,8 +1539,7 @@ fn xml_name(s: &str) -> bool {
 /// properties (only Bondpaper writes them), 3D points stored reversed, or
 /// arrowhead values ChemDraw's numbering cannot have.
 fn legacy_bondpaper(root: &Obj) -> bool {
-    let marked = root.props.iter().any(|(t, v)| *t == PRIVATE_ATTR && v.starts_with(MARK.as_bytes()));
-    if marked {
+    if marked(root) {
         return false;
     }
     fn any(o: &Obj, f: &dyn Fn(&Obj) -> bool, depth: usize) -> bool {
@@ -1202,6 +1549,10 @@ fn legacy_bondpaper(root: &Obj) -> bool {
     any(root, &|o| o.tag == PRIVATE_OBJECT || o.props.iter().any(|p| p.0 == PRIVATE_ATTR), 0)
         || any(root, &|o| o.tag == 0x8021 && (value(o, 0x0a2f) == Some(4) || value(o, 0x0a37) == Some(3)), 0)
         || point3_reversed(root)
+}
+/// True for CDX written by Bondpaper since round 6 (its private mark).
+fn marked(root: &Obj) -> bool {
+    root.props.iter().any(|(t, v)| *t == PRIVATE_ATTR && v.starts_with(MARK.as_bytes()))
 }
 /// True when the 3D points of a CDX document are stored z, y, x (Bondpaper
 /// before round 6) rather than x, y, z (ChemDraw): each node's `xyz` is
@@ -1306,8 +1657,11 @@ fn text_runs(v: &[u8], utf8: bool) -> Option<String> {
     let runs = u16_of(v.get(..2)?) as usize;
     let styles = v.get(2..2 + runs * 10)?;
     let text = v.get(2 + runs * 10..)?;
+    // Lines are separated by a carriage return in CDX, a line feed in
+    // CDXML (R12-2).
+    let lines = |b: &[u8]| escape(&decode_text(b, utf8).replace("\r\n", "\n").replace('\r', "\n"));
     if runs == 0 {
-        return Some(escape(&decode_text(text, utf8)));
+        return Some(lines(text));
     }
     let mut out = String::new();
     for i in 0..runs {
@@ -1325,7 +1679,7 @@ fn text_runs(v: &[u8], utf8: bool) -> Option<String> {
             number(f64::from(u16_of(&r[6..])) / 20.),
             u16_of(&r[4..]),
             u16_of(&r[8..]),
-            escape(&decode_text(piece, utf8))
+            lines(piece)
         )
     }
     Some(out)
@@ -1377,8 +1731,16 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
                     }
                 }
             }
+            // ChemDraw 23 stores each text twice: in the font's character
+            // set and as UTF-8 (R12-2); the UTF-8 copy keeps every character.
+            TEXT if o.props.iter().any(|p| p.0 == UTF8_TEXT) => {}
             TEXT => {
                 if let Some(s) = text_runs(v, utf8) {
+                    inner = s + &inner
+                }
+            }
+            UTF8_TEXT => {
+                if let Some(s) = text_runs(v, true) {
                     inner = s + &inner
                 }
             }
@@ -1416,15 +1778,15 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
             }
             _ => {
                 let legacy = LEGACY.with(|c| c.get());
-                let page = match o.tag {
-                    PAGE_OBJECT => PAGE_PROPS,
-                    DOC_PROPERTY => PROPERTY_PROPS,
-                    _ => &[],
-                };
+                let page = local_props(o.tag);
                 let table = if legacy { LEGACY_PROPS.iter().chain(PROPS) } else { page.iter().chain(PROPS) };
                 if let Some(&(k, _, ty)) = table.into_iter().find(|p| p.1 == *t) {
                     if let Some(val) = decode(ty, v, utf8) {
-                        add(&mut attrs, k.into(), val)
+                        // ChemDraw's CDXML leaves out a text's own line
+                        // height of 0 (R12-2); Bondpaper's CDX means "variable".
+                        if !(k == "LineHeight" && val == "variable" && !OURS.with(|c| c.get())) {
+                            add(&mut attrs, k.into(), val)
+                        }
                     }
                 }
             }
@@ -1463,6 +1825,80 @@ pub fn unknown_objects(data: &[u8]) -> usize {
     read_object(&mut src, t, 0).map_or(0, |root| count(&root))
 }
 
+/// The objects and properties of a CDX document that decoding leaves out,
+/// by (object tag, property tag) with how often (R12-2): objects without a
+/// CDXML name as (tag, 0), properties without a decoding for their object,
+/// and values the decoding rejects. Empty for unreadable data.
+pub fn unknown_tags(data: &[u8]) -> std::collections::BTreeMap<(u16, u16), usize> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(body) = body(data) else { return out };
+    let mut src = &body[..];
+    let Ok(t) = take(&mut src, 2).map(u16_of) else { return out };
+    let Ok(root) = read_object(&mut src, t, 0) else { return out };
+    let utf8 = find_utf8(&root);
+    LEGACY.with(|c| c.set(legacy_bondpaper(&root)));
+    fn visit(o: &Obj, utf8: bool, out: &mut std::collections::BTreeMap<(u16, u16), usize>) {
+        if !OBJECTS.iter().any(|x| x.1 == o.tag) && o.tag != PRIVATE_OBJECT {
+            *out.entry((o.tag, 0)).or_default() += 1;
+            return;
+        }
+        for (t, v) in &o.props {
+            if !decodes(o, *t, v, utf8) {
+                *out.entry((o.tag, *t)).or_default() += 1
+            }
+        }
+        for c in &o.children {
+            visit(c, utf8, out)
+        }
+    }
+    visit(&root, utf8, &mut out);
+    LEGACY.with(|c| c.set(false));
+    out
+}
+
+/// Properties ChemDraw writes that are not part of the drawing, as (object
+/// tag or 0 for any, property tag, reason) (R12-2). They are neither read
+/// nor reported.
+pub const IGNORED_PROPS: &[(u16, u16, &str)] = &[
+    (0x8005, 0x0603, "a double bond's automatic position (0 to 2): ChemDraw's CDXML leaves it out and Bondpaper places the bond itself; the user positions (0x100 up) are read"),
+    (0x8004, 0x0437, "CIP descriptors 7 to 12, which have no CDXML name; ChemDraw recomputes them"),
+    (0x8008, 0x0a37, "FillType 3 (None and Solid at once) on 9 curves of one template"),
+    (0x8000, 0x0828, "AminoAcidTermini 19 in one template, a value the CDX specification does not name"),
+    (0x8000, 0x0833, "a document string (\"graphic\") in ACS Document 1996.cds whose property the CDX specification does not name"),
+];
+
+/// What a CDX document holds that Bondpaper does not read, as "2 unknown
+/// CDX objects, 5 unknown CDX properties", or `None` (R12-2: the open and
+/// paste status and the Save question).
+pub fn unread_note(data: &[u8]) -> Option<String> {
+    let objects = unknown_objects(data);
+    let mut props = 0;
+    for ((o, t), n) in unknown_tags(data) {
+        if t != 0 && !IGNORED_PROPS.iter().any(|i| (i.0 == 0 || i.0 == o) && i.1 == t) {
+            props += n
+        }
+    }
+    let list: Vec<String> = [(objects, "objects"), (props, "properties")].iter().filter(|x| x.0 > 0).map(|(n, what)| format!("{n} unknown CDX {what}")).collect();
+    (!list.is_empty()).then(|| list.join(", "))
+}
+
+/// Whether `write_xml` turns property `t` of `o` into CDXML.
+fn decodes(o: &Obj, t: u16, v: &[u8], utf8: bool) -> bool {
+    match t {
+        PRIVATE_NAME | PRIVATE_ATTR | TEXT | UTF8_TEXT | REPRESENTS => true,
+        FONT_TABLE | COLOR_TABLE => o.tag == 0x8000,
+        LABEL_STYLE | CAPTION_STYLE => v.len() >= 6,
+        PROPERTY_VALUE if o.tag == DOC_PROPERTY => decode(Str, v, utf8).is_some(),
+        SPECTRUM_DATA if o.tag == 0x8010 => true,
+        _ => {
+            let page = local_props(o.tag);
+            let legacy = LEGACY.with(|c| c.get());
+            let found = if legacy { LEGACY_PROPS.iter().chain(PROPS).find(|p| p.1 == t) } else { page.iter().chain(PROPS).find(|p| p.1 == t) };
+            found.is_some_and(|&(_, _, ty)| decode(ty, v, utf8).is_some())
+        }
+    }
+}
+
 /// Decodes a CDX document to CDXML text.
 pub fn to_cdxml(data: &[u8]) -> Result<String> {
     let body = body(data)?;
@@ -1478,8 +1914,10 @@ pub fn to_cdxml(data: &[u8]) -> Result<String> {
     // Bondpaper before round 6 wrote 3D points reversed and numbered
     // arrowheads its own way.
     LEGACY.with(|c| c.set(legacy_bondpaper(&root)));
+    OURS.with(|c| c.set(marked(&root)));
     write_xml(&root, &mut out, utf8);
     LEGACY.with(|c| c.set(false));
+    OURS.with(|c| c.set(false));
     Ok(out)
 }
 

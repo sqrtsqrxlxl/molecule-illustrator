@@ -76,6 +76,9 @@ pub struct DocDisplay {
     /// `crate::residue_labels`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inner_labels: Vec<crate::residue_labels::InnerLabel>,
+    /// Sequence display settings (R12-H2, `crate::biopoly`).
+    #[serde(default, skip_serializing_if = "crate::biopoly::BioDisplay::is_default")]
+    pub bio: crate::biopoly::BioDisplay,
     /// Uncoloured bonds keep the foreground colour next to a coloured
     /// unlabeled atom, as ChemDraw draws them (documents from ChemDraw;
     /// R8-V, `crate::visual_fix`).
@@ -850,12 +853,10 @@ pub fn page_xml(
             }
         };
         s += &format!(
-            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}"{stated}{positioning} BasisObjects="{}" BondpaperProperty="{:?}" BondpaperActive="{}" BondpaperDecimals="{}"{}/>"#,
+            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}"{stated}{positioning} BasisObjects="{}"{}/>"#,
             basis.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
-            l.prop,
-            if l.auto { "yes" } else { "no" },
-            l.decimals,
-            if chem.is_some() { r#" BondpaperBasis="yes""# } else { "" }
+            // R12-4: only what ChemDraw's attributes do not say.
+            crate::clean_attrs::property_attrs(l, chem.is_some(), kind, active)
         );
         *next += 1
     }

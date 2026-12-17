@@ -683,6 +683,10 @@ impl Editor {
     /// Runs the hotkey for character `c` on the hotspot. Returns true when it
     /// had an entry. Keys without an entry do nothing.
     pub fn hotkey_char(&mut self, c: char) -> bool {
+        // The Monomer tool takes one-letter residue codes (R12-H2).
+        if crate::biopoly::typed(self, c) {
+            return true;
+        }
         let target = self.hot();
         // Over a sequence residue, the AA1 / DNA / RNA keys come first (R6-5).
         if let Some(Hot::Atom(i)) = target {
@@ -872,6 +876,13 @@ impl Editor {
     /// Backspace/Delete on the hotspot: a label goes first, then the atom; a
     /// bond is deleted. A selection is deleted instead when there is one.
     pub fn hotkey_delete(&mut self) -> bool {
+        // The Monomer tool deletes a whole residue and rejoins the chain
+        // (R12-H2).
+        if let Some(Hot::Atom(i)) = self.hot() {
+            if crate::biopoly::delete_at(self, i) {
+                return true;
+            }
+        }
         if self.selection.len() > 0 {
             self.delete();
             return true;

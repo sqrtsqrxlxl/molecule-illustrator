@@ -65,6 +65,9 @@ pub enum Tool {
     /// Integrate (R7-6, `crate::spectrum_ext`): drag across a spectrum to
     /// integrate that range.
     Integrate,
+    /// Monomer tool (R12-H2, `crate::biopoly`): draws a biopolymer residue
+    /// by residue and sets the insertion point of typed sequences.
+    Monomer,
 }
 use Tool::*;
 impl Tool {
@@ -128,6 +131,7 @@ impl Tool {
             PeakAssign => "Peak assignment",
             Plasmid => "Plasmid map",
             Integrate => "Integrate",
+            Monomer => "Monomer",
         }
     }
 }
@@ -244,6 +248,8 @@ pub struct Editor {
     pub split: crate::splitter::Split,
     /// View ▸ 3D Preview (R9-6).
     pub preview3d: crate::preview3d::Preview,
+    /// Monomer tool and monomer palette (R12-H2, `crate::biopoly`).
+    pub bio: crate::biopoly::BioState,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -316,6 +322,7 @@ impl Default for Editor {
             assign: Default::default(),
             split: Default::default(),
             preview3d: Default::default(),
+            bio: Default::default(),
         }
     }
 }
@@ -608,6 +615,7 @@ impl Editor {
             PeakAssign => {}
             Plasmid => crate::plasmid_edit::gesture(&mut d, &mut ids, p, q, self.pen, self.zoom),
             Integrate => crate::spectrum_ext::gesture(&mut d, &mut ids, p, q, self.zoom),
+            Monomer => crate::biopoly::gesture(self, &mut d, q),
         }
         (d, ids)
     }

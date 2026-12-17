@@ -244,9 +244,8 @@ pub fn unread_in(p: &Path) -> Option<String> {
         "cdxml" => unread_cdxml(&std::fs::read_to_string(p).ok()?),
         "cdx" => {
             let bytes = std::fs::read(p).ok()?;
-            let unknown = crate::cdx::unknown_objects(&bytes);
             let text = crate::cdx::to_cdxml(&bytes).ok()?;
-            let list: Vec<String> = unread_cdxml(&text).into_iter().chain((unknown > 0).then(|| format!("{unknown} unknown CDX objects"))).collect();
+            let list: Vec<String> = unread_cdxml(&text).into_iter().chain(crate::cdx::unread_note(&bytes)).collect();
             (!list.is_empty()).then(|| list.join(", "))
         }
         // A molfile's name and comment lines and anything after M  END are

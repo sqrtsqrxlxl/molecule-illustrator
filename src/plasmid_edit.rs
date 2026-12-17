@@ -367,6 +367,7 @@ pub fn add_region(f: &mut Figure, start: f64, end: f64, k: f32) -> Option<usize>
         offset: 0.,
         width: width.max(0.25),
         extra: vec![],
+        chemdraw_geo: None,
     });
     let i = m.regions.len() - 1;
     let n = m.base_pairs;
@@ -508,6 +509,7 @@ pub fn add_marker(f: &mut Figure, bp: f64, text: &str, k: f32) -> Option<usize> 
         leader: None,
         leader_extra: vec![],
         extra: vec![("TagType".into(), "Long".into()), ("Name".into(), "marker".into())],
+        leader_arrow: None,
     });
     let i = m.markers.len() - 1;
     place_marker(f, i, angle);

@@ -104,68 +104,20 @@ pub fn item_name(path: &Path) -> String {
     }
 }
 
-/// The font name of font id `id` in the document font table.
-fn font_name(root: roxmltree::Node, id: &str) -> Option<String> {
-    root.children()
-        .filter(|n| n.has_tag_name("fonttable"))
-        .flat_map(|t| t.children())
-        .find(|f| f.has_tag_name("font") && f.attribute("id") == Some(id))
-        .and_then(|f| f.attribute("name"))
-        .map(|n| n.trim().chars().take(64).collect::<String>())
-        .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
-}
-
 /// A ChemDraw style sheet as a Bondpaper style sheet called `name`: bond
 /// length, line, bold, hash, spacing, margin and chain angle, label and
-/// caption sizes, faces and bold/italic, and the colour table.
+/// caption sizes, faces and bold/italic, carbon labels, foreground and
+/// background colours, print margins, paper and the colour table
+/// (`crate::item_export::read_sheet`; a sheet Bondpaper wrote reads back
+/// exactly, R12-W).
 pub fn style_sheet(name: &str, bytes: &[u8]) -> Result<StyleSheet> {
     let xml = cdxml_text(bytes)?;
     let doc = parse(&xml)?;
-    let root = doc.root_element();
-    let mut style = crate::cdxml_doc::style_from(root);
-    let s = style.scale;
-    if let Some(m) = root
-        .attribute("MarginWidth")
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.)
-    {
-        style.margin_width = (m / s).clamp(0., 24.)
-    }
-    let face = |k: &str| root.attribute(k).and_then(|v| v.trim().parse::<u16>().ok()).unwrap_or(0);
-    let mut settings = crate::docsettings::DocSettings {
-        label_font: root.attribute("LabelFont").and_then(|id| font_name(root, id)),
-        caption_font: root.attribute("CaptionFont").and_then(|id| font_name(root, id)),
-        ..Default::default()
-    };
-    // CDX face bits: 1 bold, 2 italic (formula and script bits are per run).
-    settings.label_bold = face("LabelFace") & 1 != 0;
-    settings.label_italic = face("LabelFace") & 2 != 0;
-    let mut palette: Vec<[u8; 3]> = vec![];
-    for c in crate::captions::palette(root) {
-        if c != [0, 0, 0] && c != [255, 255, 255] && !palette.contains(&c) && palette.len() < 20 {
-            palette.push(c)
-        }
-    }
-    let sheet = StyleSheet {
-        name: name.trim().chars().take(64).collect(),
-        style,
-        settings,
-        palette,
-    };
-    if !sheet.valid() {
-        return Err("The style sheet has values Bondpaper cannot use".into());
-    }
-    Ok(sheet)
+    crate::item_export::read_sheet(name, doc.root_element())
 }
 /// Saves `sheet` in the style sheet folder `dir`.
 pub fn save_sheet_in(dir: &Path, sheet: &StyleSheet) -> Result<PathBuf> {
-    let d = Doc {
-        style: sheet.style,
-        doc_settings: sheet.settings.clone(),
-        palette: sheet.palette.clone(),
-        ..Doc::default()
-    };
-    crate::stylesheets::save_in(dir, &sheet.name, &d)
+    crate::stylesheets::save_sheet_in(dir, sheet)
 }
 /// Imports the ChemDraw style sheet at `path` into the style sheet folder
 /// `dir`; returns its name.
@@ -204,6 +156,8 @@ pub fn templates_report(set: &str, bytes: &[u8]) -> Result<(Vec<(String, Doc)>, 
     let mut unnamed = 0;
     let mut skipped = 0;
     for page in root.children().filter(|n| n.has_tag_name("page")) {
+        // A template document Bondpaper wrote names each page's template (R12-W).
+        let own = crate::item_export::page_name(page);
         let text = format!("{head}{}</CDXML>", &xml[page.range()]);
         // A page that cannot be read is left out, not the whole set.
         let d = match Doc::xml_report(&text).and_then(|(d, s)| d.validate().map(|d| (d, s))) {
@@ -216,8 +170,10 @@ pub fn templates_report(set: &str, bytes: &[u8]) -> Result<(Vec<(String, Doc)>, 
                 continue;
             }
         };
-        for (name, t) in split(&d) {
-            let name = name.unwrap_or_else(|| {
+        let parts = split(&d);
+        let own = own.filter(|_| parts.len() == 1);
+        for (name, t) in parts {
+            let name = own.clone().or(name).unwrap_or_else(|| {
                 unnamed += 1;
                 format!("{set} {unnamed}")
             });
@@ -311,6 +267,9 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
             arrows.extend(g.arrows.iter().copied().filter(|&a| a < d.arrows.len()));
         }
         let mut t = d.subset(&ids);
+        // Enhanced stereo flags of the atoms taken (R12-W, review-12:
+        // `Doc::subset` does not carry them; it does carry ring fills).
+        crate::linked::copy_flags(d, &mut t, |a| ids.binary_search(&a).ok());
         add_drawing(d, &mut t, &figures, &arrows);
         out.push((ids[0], name, center(t)))
     }
@@ -566,6 +525,11 @@ pub enum MAct {
     Hint,
     /// File ▸ ChemDraw Items ▸ Import ChemDraw Nicknames… (R6-2).
     ImportNicknames,
+    /// File ▸ Style Sheets ▸ Export as ChemDraw Style Sheet… (R12-W).
+    ExportStyleSheet,
+    /// File ▸ ChemDraw Items ▸ Export Template Set as ChemDraw Templates ▸
+    /// <set>… (R12-W).
+    ExportSet(String),
 }
 
 /// File, View and Help entries of this package (one call in
@@ -588,12 +552,18 @@ pub fn menu_extras(_e: &Editor, menu: Menu, v: &mut Vec<Item>) {
                 if let Item::Sub("Style Sheets", items, _) = it {
                     items.push(Item::Sep);
                     items.push(Item::Cmd(Cmd::ImportStyleSheet));
+                    items.push(act("Export as ChemDraw Style Sheet…".into(), MAct::ExportStyleSheet, None, true));
                 }
             }
             let mut items = vec![
                 Item::Cmd(Cmd::ImportStyleSheet),
                 Item::Cmd(Cmd::ImportTemplates),
                 act("Import ChemDraw Nicknames…".into(), MAct::ImportNicknames, None, true),
+                Item::Sub(
+                    "Export Template Set as ChemDraw Templates",
+                    strip_names().into_iter().map(|n| act(format!("{n}…"), MAct::ExportSet(n), None, true)).collect(),
+                    true,
+                ),
                 Item::Sep,
             ];
             match crate::prefs::lookup(|p| p.chemdraw_items_dir.clone()).filter(|d| d.is_dir()) {
@@ -678,6 +648,8 @@ impl Editor {
             MAct::DocProperties => self.open_doc_properties(None),
             MAct::Hint => {}
             MAct::ImportNicknames => self.import_chemdraw_nicknames_dialog(),
+            MAct::ExportStyleSheet => self.export_style_sheet_dialog(),
+            MAct::ExportSet(name) => self.export_set_dialog(&name),
         }
     }
     /// Imports a ChemDraw style sheet (`style`) or template document.

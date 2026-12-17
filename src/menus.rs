@@ -443,6 +443,23 @@ fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
             let mut v = cmds(&[AtomProperties, BondProperties]);
             v.push(Item::Sep);
             v.extend(cmds(&[ExpandLabel, ContractLabel, DefineNickname]));
+            // Biopolymer editing and sequence display (R12-H2).
+            v.push(sub(
+                "Biopolymer",
+                cmds(&[
+                    MonomerPalette,
+                    BioCyclize,
+                    BioCrossLink,
+                    BioExpandResidues,
+                    BioContractResidues,
+                    BioCleanUp,
+                    BioTermini,
+                    BioResidueIds,
+                    BioColorByType,
+                    BioZigZag,
+                    BioBlocks,
+                ]),
+            ));
             v.push(Item::Sep);
             v.extend(cmds(&[
                 CheckStructure,

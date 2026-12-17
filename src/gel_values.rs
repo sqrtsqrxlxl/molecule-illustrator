@@ -24,17 +24,19 @@ fn num(n: roxmltree::Node, k: &str) -> Option<f32> {
     n.attribute(k)?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
-/// Reads ChemDraw's range into a gel that has no Bondpaper range.
+/// Reads ChemDraw's range into a gel: the range unless Bondpaper's own
+/// is stated, and ChemDraw's run unless Bondpaper's wells and bottom are.
+/// Each private attribute overrides only its own value, so a file that
+/// leaves out the ones ChemDraw's attributes already say (R12-4) reads the
+/// same.
 pub fn read_plate(n: roxmltree::Node, scale: f32, g: &mut Gel) {
-    if n.attribute("BondpaperMassRange").is_some() || n.attribute("MinRange").is_some() {
-        // (Bondpaper's own range; its StartRange/EndRange say the same.)
-        return;
-    }
     let (Some(lo), Some(hi)) = (num(n, "StartRange"), num(n, "EndRange")) else { return };
     if !(lo > 0. && hi > lo) {
         return;
     }
-    g.mass_range = [lo, hi];
+    if n.attribute("BondpaperMassRange").is_none() && n.attribute("MinRange").is_none() {
+        g.mass_range = [lo, hi];
+    }
     let room = (g.size.y - 10.).max(0.) * 0.5;
     if n.attribute("BondpaperWell").is_none() {
         g.well = (TOP * scale).clamp(0., room)
@@ -46,8 +48,35 @@ pub fn read_plate(n: roxmltree::Node, scale: f32, g: &mut Gel) {
 
 /// Run fraction of a band from its ChemDraw value.
 pub fn band_t(b: roxmltree::Node, g: &Gel) -> Option<f32> {
-    let v = num(b, "BandValue")?;
-    g.t_of_mass(v).or(Some(if v < g.mass_range[0] { 1. } else { 0. }))
+    Some(t_of_value(g, num(b, "BandValue")?))
+}
+fn t_of_value(g: &Gel, v: f32) -> f32 {
+    g.t_of_mass(v).unwrap_or(if v < g.mass_range[0] { 1. } else { 0. })
+}
+
+/// A band's `BandValue`: its size with three significant digits, or with
+/// as many more as it takes to read back at the same place (a value read
+/// from ChemDraw is written as ChemDraw wrote it), up to nine.
+pub fn band_value(g: &Gel, b: &Band) -> String {
+    let m = g.mass(b.t);
+    let short = crate::gel::fmt_value(m);
+    if !m.is_finite() || m <= 0. {
+        return short;
+    }
+    let back = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| t_of_value(g, v));
+    if back(&short) == Some(b.t) {
+        return short;
+    }
+    for digits in 4..=9 {
+        let e = m.log10().floor() as i32;
+        let decimals = (digits - 1 - e).clamp(0, 12) as usize;
+        let s = format!("{m:.decimals$}");
+        let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+        if back(&s) == Some(b.t) {
+            return s;
+        }
+    }
+    short
 }
 
 fn has_marker(b: roxmltree::Node) -> bool {
@@ -113,7 +142,7 @@ pub fn band_height(b: roxmltree::Node) -> Option<f32> {
 
 /// ` BandValue=".." ShowValue="yes"` for a band of gel `g`.
 pub fn band_attrs(g: &Gel, b: &Band) -> String {
-    let mut s = format!(r#" BandValue="{}""#, crate::gel::fmt_value(g.mass(b.t)));
+    let mut s = format!(r#" BandValue="{}""#, band_value(g, b));
     if b.show_size || b.marked {
         s += r#" ShowValue="yes""#
     }
@@ -148,6 +177,11 @@ mod tests {
             assert!((back.gels[0].mass(b[0].t) - 10.).abs() < 0.01 && b[0].show_size && !b[1].show_size);
         }
         let out = d.cdxml();
-        assert!(out.contains(r#"BandValue="10" ShowValue="yes""#) && out.contains(r#"BandValue="100" BondpaperT"#), "{out}");
+        // R12-4: the band's place follows from its value; no private run
+        // fraction, units or range on ChemDraw's plate.
+        assert!(out.contains(r#"BandValue="10" ShowValue="yes""#) && out.contains(r#"BandValue="100" Width"#), "{out}");
+        for private in ["BondpaperT=", "BondpaperUnits=", "BondpaperMassRange=", "BondpaperWell=", "BondpaperLabel="] {
+            assert!(!out.contains(private), "{private} {out}");
+        }
     }
 }

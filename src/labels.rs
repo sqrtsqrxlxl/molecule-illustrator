@@ -962,16 +962,36 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
     let vals = doc.valences();
     let mut d = doc.clone();
     let mut origin: Vec<usize> = (0..doc.atoms.len()).collect();
+    // A biopolymer residue is expanded through its backbone (R12-H2).
+    let mut plan = crate::biopoly::Plan::new(doc);
     for i in ids {
-        let p = parse_ctx(&doc.atoms[i].e, degree(doc, i), vals[i]);
+        // A chain end with no terminus drawn has one bond, which belongs on
+        // the label's second attachment point (review-12).
+        let to_second = plan.apply(&mut d, i);
+        let ext = to_second.then(|| d.bonds.iter().position(|b| b.0 == i || b.1 == i)).flatten();
+        // Read with both attachment points open: the free one becomes the
+        // residue's own NH2 (or 5'-OH) through its valence.
+        let p = parse_ctx(&doc.atoms[i].e, if ext.is_some() { 2 } else { degree(doc, i) }, vals[i]);
         match p.expansion {
             Some(frag) => {
                 let added = graft_label(&mut d, i, &frag, p.second);
+                if let (Some(k), Some(s)) = (ext, p.second.filter(|&s| s > 0)) {
+                    if let Some(&target) = added.get(s - 1) {
+                        let b = &mut d.bonds[k];
+                        if b.0 == i {
+                            b.0 = target
+                        } else {
+                            b.1 = target
+                        }
+                    }
+                }
                 origin.extend(added.iter().map(|_| i))
             }
             None => d.atoms[i].e = "R".into(),
         }
     }
+    // A disulfide drawn between two residues ends on their sulfurs (R12-H2).
+    crate::biopoly::reattach(&mut d, doc, &origin);
     Some((d, origin))
 }
 
@@ -1051,14 +1071,38 @@ impl Doc {
     }
     /// Expand Label: replaces a nickname or formula label with atoms and bonds.
     pub fn expand_label(&mut self, i: usize) -> crate::files::Result<()> {
+        // A biopolymer residue is expanded through its backbone (R12-H2).
+        let mut plan = crate::biopoly::Plan::new(self);
+        self.expand_label_planned(i, &mut plan).map(|_| ())
+    }
+    /// `expand_label` with a backbone plan made once for several labels
+    /// (Expand Residues: a plan made again after each residue no longer
+    /// sees the residues already expanded, review-12). Returns the atoms
+    /// added.
+    pub fn expand_label_planned(&mut self, i: usize, plan: &mut crate::biopoly::Plan) -> crate::files::Result<Vec<usize>> {
         let a = self.atoms.get(i).ok_or("No such atom")?;
         if !is_label(self, i) {
             return Err("Not a nickname or formula label".into());
         }
-        let p = parse_ctx(&a.e, degree(self, i), valence(self, i));
-        let frag = p.expansion.ok_or_else(|| format!("Cannot expand label {}", a.e))?;
-        let (color, highlight) = (a.color, a.highlight);
-        let mut added = graft_label(self, i, &frag, p.second);
+        let (label, color, highlight) = (a.e.clone(), a.color, a.highlight);
+        // A chain end with no terminus drawn has one bond, which belongs on
+        // the label's second attachment point (review-12).
+        let to_second = plan.apply(self, i);
+        let ext = to_second.then(|| self.bonds.iter().position(|b| b.0 == i || b.1 == i)).flatten();
+        let p = parse_ctx(&label, if ext.is_some() { 2 } else { degree(self, i) }, valence(self, i));
+        let frag = p.expansion.ok_or_else(|| format!("Cannot expand label {label}"))?;
+        let new = graft_label(self, i, &frag, p.second);
+        if let (Some(k), Some(s)) = (ext, p.second.filter(|&s| s > 0)) {
+            if let Some(&target) = new.get(s - 1) {
+                let b = &mut self.bonds[k];
+                if b.0 == i {
+                    b.0 = target
+                } else {
+                    b.1 = target
+                }
+            }
+        }
+        let mut added = new.clone();
         added.push(i);
         // Highlight and bond colour carry over to the expanded atoms (WP-C).
         crate::colors::propagate(self, color, highlight, &added);
@@ -1069,7 +1113,7 @@ impl Doc {
                 a.fixed_h = None
             }
         }
-        Ok(())
+        Ok(new)
     }
     /// Contract Label: collapses `ids` (exactly one external bond) into one labeled atom.
     pub fn contract(&mut self, ids: &[usize], label: &str) -> crate::files::Result<usize> {

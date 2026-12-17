@@ -18,6 +18,15 @@ pub struct StyleSheet {
     pub style: DrawingStyle,
     pub settings: DocSettings,
     pub palette: Vec<[u8; 3]>,
+    /// Attributes of an imported ChemDraw style sheet that Bondpaper has no
+    /// setting for (display flags, caption face, print record…), written
+    /// back when the sheet is exported as a ChemDraw style sheet (R12-W,
+    /// `crate::item_export`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chemdraw: std::collections::BTreeMap<String, String>,
+    /// The same for the sheet's page.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chemdraw_page: std::collections::BTreeMap<String, String>,
 }
 /// `%APPDATA%\Bondpaper\styles` (`$XDG_CONFIG_HOME` or `~/.config` elsewhere).
 pub fn dir() -> Result<PathBuf> {
@@ -50,6 +59,7 @@ impl StyleSheet {
             style: d.style,
             settings: d.doc_settings.clone(),
             palette: d.palette.clone(),
+            ..Default::default()
         }
     }
     pub fn valid(&self) -> bool {
@@ -58,6 +68,8 @@ impl StyleSheet {
             && self.style.valid()
             && self.settings.valid()
             && self.palette.len() <= 20
+            && crate::item_export::kept_valid(&self.chemdraw, true)
+            && crate::item_export::kept_valid(&self.chemdraw_page, false)
     }
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -76,14 +88,18 @@ impl StyleSheet {
 
 /// Saves the document's settings as style sheet `name` in `dir`.
 pub fn save_in(dir: &Path, name: &str, d: &Doc) -> Result<PathBuf> {
-    let sheet = StyleSheet::from_doc(name, d);
-    let stem = file_stem(name);
+    save_sheet_in(dir, &StyleSheet::from_doc(name, d))
+}
+/// Saves `sheet` under its name in `dir` (an imported ChemDraw sheet keeps
+/// the ChemDraw attributes it carries, R12-W).
+pub fn save_sheet_in(dir: &Path, sheet: &StyleSheet) -> Result<PathBuf> {
+    let stem = file_stem(&sheet.name);
     if stem.is_empty() || !sheet.valid() {
         return Err("Enter a style sheet name".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{stem}.json"));
-    let json = serde_json::to_string_pretty(&sheet).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(sheet).map_err(|e| e.to_string())?;
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| e.to_string())?
     }

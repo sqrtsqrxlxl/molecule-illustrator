@@ -75,7 +75,8 @@ pub fn to_xml(
         pen.width * k
     );
     if pen.dashed {
-        style += r#" LineType="Dashed""#
+        // A dashed bold line is both (R12-W: ChemDraw's templates have them).
+        style += if crate::cdxml_attrs::still_bold(f) { r#" LineType="Dashed Bold""# } else { r#" LineType="Dashed""# }
     } else if pen.doubled {
         style += r#" LineType="Double""#
     } else if crate::cdxml_attrs::still_bold(f) {

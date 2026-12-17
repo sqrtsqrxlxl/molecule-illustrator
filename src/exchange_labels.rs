@@ -57,8 +57,11 @@ impl<'a> Labels<'a> {
             String::new()
         };
         let Some(members) = self.members(j) else {
+            // A hydrogen count set on a generic label (R12-W: ChemDraw's
+            // templates set it on X).
+            let h = a.fixed_h.map(|h| format!(r#" NumHydrogens="{h}""#)).unwrap_or_default();
             return Some(format!(
-                r#"<n id="{}" p="{}" NodeType="GenericNickname" GenericNickname="{}"{charge}>{text}</n>"#,
+                r#"<n id="{}" p="{}" NodeType="GenericNickname" GenericNickname="{}"{charge}{h}>{text}</n>"#,
                 j + 2,
                 pos(a.p),
                 escape(&a.e)

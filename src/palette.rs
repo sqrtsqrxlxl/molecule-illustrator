@@ -170,6 +170,8 @@ pub fn groups() -> Vec<Group> {
             let mut v = tools(&crate::bioshapes::BioKind::PALETTE.map(Bio));
             // Plasmid maps (R7-6).
             v.push(Choice::Tool(Plasmid));
+            // Biopolymer residues (R12-H2).
+            v.push(Choice::Tool(Monomer));
             v
         }),
         // The Table tool has its own button (R5-1).
@@ -459,6 +461,20 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Monomer => {
+            // Three beads of a chain, the last one being added.
+            for (k, x) in [-9., -1., 7.].iter().enumerate() {
+                let c = o + vec2(*x, if k % 2 == 0 { -2. } else { 3. });
+                if k == 2 {
+                    p.circle_stroke(c, 3.6, Stroke::new(1.2, color));
+                } else {
+                    p.circle_filled(c, 3.6, color);
+                }
+            }
+            p.line_segment([o + vec2(-6., -1.), o + vec2(-4., 2.)], Stroke::new(1.1, color));
+            p.line_segment([o + vec2(2., 2.), o + vec2(4., -1.)], Stroke::new(1.1, color));
+            p.line_segment([o + vec2(7., -9.), o + vec2(7., -6.)], Stroke::new(1.2, color));
         }
         Plasmid => {
             // A ring with one arc region and a marker tick.

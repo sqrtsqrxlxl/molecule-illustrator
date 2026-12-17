@@ -206,6 +206,39 @@ Insert structure draws every atom. Peptides run N to C along a zig-zag backbone 
 
 Edit ▸ Copy As ▸ HELM (Natural Analog) works like Copy As HELM but also accepts modified chains. A residue that differs from a standard one only by charge, isotopes, hydrogens or bond orders (for example a protonated lysine) is written as that residue. A residue that matches nothing is written as `X` in a peptide and `N` in a DNA or RNA strand, so an N-methylated glycine between two alanines gives `PEPTIDE1{A.X.A}$$$$V2.0`. A structure with no recognisable residue still shows "Not a biopolymer".
 
+### HELM and monomer libraries
+
+Edit ▸ Paste Special ▸ HELM (Ctrl+Shift+E) reads full HELM 2.0 text from the clipboard and draws every atom. It understands several polymers separated by `|`, PEPTIDE, RNA and CHEM polymers, monomers in brackets (`[dR]`, `[ac]`), RNA branches (`R(A)P`), repeats (`A'3'`, `(G.A)'2'`), annotations in quotes and the connection section, so cyclic peptides, disulfide bridges and side-chain links are drawn as real bonds. For example, human insulin pastes from
+
+```
+PEPTIDE1{G.I.V.E.Q.C.C.T.S.I.C.S.L.Y.Q.L.E.N.Y.C.N}|PEPTIDE2{F.V.N.Q.H.L.C.G.S.H.L.V.E.A.L.Y.L.V.C.G.E.R.G.F.F.Y.T.P.K.T}$PEPTIDE1,PEPTIDE1,6:R3-11:R3|PEPTIDE1,PEPTIDE2,7:R3-7:R3|PEPTIDE1,PEPTIDE2,20:R3-19:R3$$$V2.0
+```
+
+as one molecule with the formula C257H383N65O77S6. Each monomer keeps its own shape and its stereocentres; chains run left to right with side chains above and below, a second chain goes under the first, and cross-links are drawn as long bonds. Base pairs (`pair`) are hydrogen bonds and are not drawn. BLOB polymers and repeat ranges such as `'2-5'` have no single structure and are refused with a message.
+
+Edit ▸ Copy As ▸ HELM (Ctrl+Alt+E) now recognises any monomer of the libraries below, not only the standard residues, and writes chains, branches and connections: a cyclic peptide gives `PEPTIDE1{A.C.D.E.F.G}$PEPTIDE1,PEPTIDE1,1:R1-6:R2$$$V2.0`, a disulfide gives an `R3-R3` connection (also between neighbouring cysteines), and an N-acetyl or C-terminal amide gives `[ac]` or `[am]`. Copying a pasted HELM structure gives back the same text. Copy As ▸ HELM (Natural Analog) writes each library monomer as its natural analog, so a norvaline from a library becomes `V`.
+
+The monomer library is Bondpaper's own natural set (the 20 amino acids, `ac` and `am`, the ribose `R` and deoxyribose `dR` sugars, the phosphate `P`, the bases A, C, G, T and U, and the linkers `PEG2` and `SMCC`), followed by the monomer files of an installed ChemDraw (its Natural, Pistoia and Signals libraries and its user library, read where ChemDraw keeps them and never changed) and your own `monomers.json` in Bondpaper's settings folder (next to the `styles` folder). Files use the Pistoia JSON layout that ChemDraw uses: a list of monomers with `symbol`, `polymerType`, `monomerType`, `smiles` with the attachment points marked as `[*:1]` or on the cap atoms (`[H:1]`, `[OH:2]`), `naturalAnalog`, `name` and `rgroups` with their caps. Ambiguity codes and deprecated monomers are not loaded; broken entries are skipped. When a HELM string names a monomer that no library has, the message lists what was loaded and how many entries were skipped.
+
+### Drawing and editing biopolymers
+
+The **Monomer** tool is the last button of the Bio shapes group, and Structure ▸ Biopolymer ▸ Monomers… opens the Monomers window beside it. The window has a tab for each monomer set (Peptide, RNA, DNA and Chem), a search box that matches a monomer's symbol or its name, and the list of what the libraries hold. A monomer Bondpaper can draw as a residue is listed in black; the rest are greyed with a note that they can only be pasted as HELM. The window also shows the chain you have selected: its formula, average mass, how many cross-links it has, and its HELM text with a Copy button.
+
+With the Monomer tool, type a sequence straight onto the drawing. Each letter adds that residue after the one the cursor is on, so typing `ACDEFG` draws `H-Ala-Cys-Asp-Glu-Phe-Gly-OH` as residue labels along a zig-zag backbone, the same labels Insert Sequence and ChemDraw use. With the Peptide set the letters are the one-letter amino acid codes, with DNA they are A, C, G and T, and with RNA A, C, G and U. A letter the set does not know is reported in the status line. Clicking a residue moves the cursor there, so the next letter goes in after it; Alt+click replaces the residue you click with the monomer picked in the window. Delete or Backspace over a residue takes it out and joins its neighbours, and the terminal groups move with the ends.
+
+Structure ▸ Biopolymer holds the rest:
+
+- **Cyclize Sequence** takes the two terminal groups off and closes the ring from the last residue to the first. The formula loses one water. When a cross-link already joins those two residues it says so instead, so the bridge is not replaced by the ring bond.
+- **Add Cross-link** joins two selected residues with a bridge drawn over the chain, as ChemDraw draws a disulfide. Both residues must have a thiol side chain, so the bridge is a real disulfide after Expand Residues; draw any other bridge with the bond tool after expanding. One thiol carries one bridge: a residue that already has a cross-link is refused, and so is replacing such a residue with a monomer that has no thiol.
+- **Expand Residues** replaces every residue of the chain with its atoms, like Expand Label does for one. The backbone comes out N to C, and a cross-link between two cysteines comes out as the sulfur-sulfur bond.
+- **Contract Residues** reads a full structure back as residues. It works on peptide chains, drawing each chain again as labels with its terminal groups (several chains one below the other), closes the ring when a chain is cyclic and draws disulfides again as cross-links, within a chain or between chains. A structure with another kind of link between residues, such as a lactam bridge, is left as it is with a message.
+- **Biopolymer Clean Up** lays every chain out again: a zig-zag row, wrapped every so many residues, or a circle for a ring.
+Hiding the terminal groups hides the drawn H and OH only: the chain is still the same molecule, with the same formula and the same HELM.
+
+- **Show Terminal Groups**, **Show Residue Numbers**, **Color by Monomer Type**, **Zig-zag Residues** and **Number Residue Blocks** are the display settings. Residue numbers are drawn as atom numbers; with residue blocks on, only the first residue and every tenth are numbered. Colouring by type gives each kind of monomer its own colour (hydrophobic, polar, acidic, basic, cysteine, glycine and proline).
+
+Bondpaper writes these chains in ChemDraw's own form: the fragment carries `SequenceType`, `AminoAcidTermini` and the display attributes (`ShowSequenceTermini`, `ShowSequenceBonds`, `ShowResidueID`, `ResidueZigZag`, `ResidueWrapCount`, `ResidueBlocks`, `ResidueBlockCount`), each residue node is a nickname with `ExternalConnectionType="Peptide"` and its `ResidueID`, a terminal group is `ExternalConnectionType="Terminus"`, and the bonds carry `Connectivity="Staggered"`, `"Cyclic"` around a ring and `"Bridged"` for a cross-link. The same values travel through binary CDX and .bond files, and a sequence saved from Bondpaper reads back as the same chain.
+
 ## Bio shapes and plasmid maps
 
 The **Bio shapes** button in the tool palette holds 21 biology drawings: two enzymes, a receptor, G protein α, β and γ, an immunoglobulin, an ion channel, endoplasmic reticulum, Golgi apparatus, a membrane line, arc, ellipse and micelle, a DNA double helix, a helix protein, a mitochondrion, a cloud, tRNA and the two ribosome subunits. Click to place one at its default size, or drag from one side to the other to set its width and direction. A click with the membrane arc gives the upper half of a ring; a drag from one end to the other sets its width and direction.
@@ -253,6 +286,15 @@ Colours in a template (atom and bond colours, highlights and ring fills) are kep
 View ▸ Templates lists every palette and imported template set. Tick one to dock it as a scrollable strip at the right of the canvas; click a template in the strip to make it the Template tool's template, or drag it onto the drawing. The × in the strip's title hides it again. The strips you choose are remembered.
 
 Import ChemDraw template documents (.ctp or .cts, as CDX or CDXML) with **Import ChemDraw…** in the template library window or File ▸ ChemDraw Items ▸ Import ChemDraw Templates…. Each document becomes a template set named after the file, with one template per structure group: the structures of a top-level group form one template, with the shapes and arrows of that group, and every other connected structure is a template of its own. A group that holds only shapes or arrows, and a shape or arrow outside any group, is a template too, placed with its shapes. A caption inside a group names its template; the others are numbered after the set. Every page is read, and an object that cannot be read is left out; the status line says how many. ChemDraw keeps each toolbar's layout in a .ctr file next to the .ctp of the same name: File ▸ ChemDraw Items lists only the .ctp, and choosing a .ctr imports its .ctp. Very old .cts stationery that is not in CDX form is refused with a note to save it again from ChemDraw as .ctp. Sets are kept in the items folder under "template sets" (by default in %LOCALAPPDATA%\Bondpaper), are listed under **Imported template sets** in the library window and are docked as a strip right after the import. Importing a file of the same name again replaces the set.
+
+File ▸ ChemDraw Items ▸ Export Template Set as ChemDraw Templates lists the built-in palettes and the imported template sets. Choosing one writes it as a .ctp template document, laid out as ChemDraw lays out its own:
+
+- one template per page, each in a group of its own
+- the pages fill a grid of rows and columns about as wide as it is high, with empty panes at the end
+- the grid settings after the pages, so ChemDraw shows the document as a template palette
+- the settings of ChemDraw's New Document (30 pt bonds), unless the templates came from a ChemDraw document whose text sizes say otherwise
+
+A template's structures, shapes, arrows, captions, colours, ring fills and enhanced stereo flags are written; a template that holds a gel, TLC plate, table or stoichiometry grid is refused by name, because a template page cannot carry those yet. Each group carries the template's name in a form ChemDraw ignores, so importing the file back into Bondpaper gives the same templates with the same names. If ChemDraw saves the file again, the names may be lost and the templates are numbered after the set. Put the file in ChemDraw's Templates folder (or open it) to use it there.
 
 The importer expands single-port nested fragments. The More menu includes an R label, an N/O element list and a carbon doublet marker. Use .bond or CDXML for query labels. Unresolved queries disable mass estimates.
 
@@ -314,6 +356,14 @@ File ▸ Open reads ChemDraw .cdxml and .cdx files, including the samples and ni
 
 Pasting from ChemDraw works the same way: ChemDraw's clipboard data (CDX) gives the same drawing as opening the file, and the status line reports anything that was not read.
 
+CDX written by ChemDraw 23 (Save As CDX, and what it puts on the clipboard for Word and PowerPoint) reads like ChemDraw's CDXML of the same document:
+
+- Text: ChemDraw 23 stores each caption and label twice, once in the old character set and once in UTF-8; Bondpaper reads the UTF-8 copy, so accented letters and symbols come through, and a line break inside a caption stays a line break. Captions Bondpaper writes to CDX use the same carriage-return line breaks as ChemDraw.
+- Document and object settings that ChemDraw 23 adds are read and saved back: atom IDs and geometry, enhanced stereo groups, sequence and residue display settings, chemical-property labels, the reaction numbering style, window size, template grid sizes, embedded pictures (PNG, JPEG, TIFF and metafiles), arrows tied to their source and target, and hydrogen dots and dashes on atoms.
+- Gel plates: ChemDraw 23 keeps extra copies of the band value markers on the plate itself. Bondpaper draws each value once, from the band's own marker, and keeps the copies so the plate goes back to ChemDraw as it came.
+- Plasmid maps: ChemDraw 23 draws a marker's leader as a straight arrow rather than a curve. Bondpaper reads the leader either way and writes it back in the form it was read.
+- Anything a CDX holds that Bondpaper cannot read is counted in the status line, for example "2 unknown CDX objects, 1 unknown CDX properties", and the same count is shown before saving over the file.
+
 ### Saving ChemDraw documents
 
 A ChemDraw document that you open and save again as CDXML or CDX opens in ChemDraw as it was.
@@ -331,7 +381,10 @@ A ChemDraw document that you open and save again as CDXML or CDX opens in ChemDr
 - Colours: black objects and text stay ChemDraw's black, and white shapes stay white. Coloured label atoms, caption colours, residue numbers and the atoms inside an expanded label keep their colours, in the CDX file too.
 - Text settings: an unchanged caption keeps ChemDraw's Interpret Chemically setting, its label alignment and its own caption and label font (a Times New Roman table heading stays Times New Roman for text typed into it later in ChemDraw); an unchanged atom label keeps its justification and line breaks. The atom labels inside an expanded nickname or residue keep their fonts too.
 - Brackets: a bracketed group that ChemDraw stored without a usage but with a repeat count is written back the same way, without a usage and with its count, as long as you leave its usage Unspecified.
+- Values in older spellings: when a ChemDraw CDXML document is saved as CDX, a value written in a form CDX cannot hold exactly, such as a caption line height of "3.90" or a picture's data broken into lines, is stored as the nearest CDX value so ChemDraw uses it, and Bondpaper still reads back the exact text.
 - Empty curves: curves that draw nothing (no points, or a single point), including the ones inside DNA and helix shapes, are kept as ChemDraw wrote them.
+- Gel plates and plasmid regions: the outline ChemDraw stored for a gel plate (which takes in its scale labels) and the outline and axes of each plasmid region are written back as ChemDraw stored them while you leave the object unchanged; moving it, or changing the colour of a gel's bands or a plasmid region, keeps them and moves them with it. After any other change ChemDraw works them out again from the object.
+- Nothing of Bondpaper's own: an unchanged ChemDraw document, with its gels, plasmid maps and linked captions, is saved with ChemDraw's attributes only, so it carries nothing that ChemDraw would not write itself. Bondpaper adds one of its own attributes only for something you changed that ChemDraw cannot say in its own terms, such as a gel lane renamed in Bondpaper or a gel shown in Distance units, and for the exact width of a wrapped caption in a CDX file (CDX keeps whole points).
 
 A new drawing saved as CDXML or CDX is placed on ChemDraw's page with a margin and is given as many pages across and down as it needs.
 
@@ -383,7 +436,16 @@ File ▸ Document Style applies a preset to the whole drawing: ACS Document 1996
 
 Style sheets: in Document Style, type a name and Save to keep the current settings (style, label and caption faces, background, palette) in %APPDATA%\Bondpaper\styles\<name>.json. Saved sheets are listed in the same menu; click one to apply it (the drawing is rescaled to the sheet's bond length). Apply Settings from… applies a sheet file from anywhere and merges its palette colours.
 
-ChemDraw style sheets: File ▸ Style Sheets ▸ Import ChemDraw Style Sheet… (also under File ▸ ChemDraw Items) reads a .cds style sheet, or a CDX or CDXML document, and saves its settings as a style sheet with the file's name. It takes the bond length, line, bold and hash widths, bond spacing, margin width, chain angle, the atom label and caption fonts and sizes, bold and italic label faces, and the colours of the colour table. An imported ACS Document 1996 sheet gives 14.4 pt bonds, 0.6 pt lines and 10 pt Arial labels. Apply it from the Style Sheets list like any other sheet. To list the items of an existing ChemDraw installation, set Preferences ▸ Directories ▸ ChemDraw Items folder: File ▸ ChemDraw Items then lists its style sheets and template documents (and those one folder down), and choosing one imports it.
+ChemDraw style sheets: File ▸ Style Sheets ▸ Import ChemDraw Style Sheet… (also under File ▸ ChemDraw Items) reads a .cds style sheet, or a CDX or CDXML document, and saves its settings as a style sheet with the file's name. It takes the bond length, line, bold and hash widths, bond spacing, margin width, chain angle, the atom label and caption fonts and sizes, bold and italic label faces, and the colours of the colour table. An imported ACS Document 1996 sheet gives 14.4 pt bonds, 0.6 pt lines and 10 pt Arial labels. Apply it from the Style Sheets list like any other sheet. To list the items of an existing ChemDraw installation, set Preferences ▸ Directories ▸ ChemDraw Items folder: File ▸ ChemDraw Items then lists its style sheets and template documents (and those one folder down), and choosing one imports it. Importing also takes the page: paper size and orientation, the print margin and the background colour, the foreground colour as the ink, and Show Terminal Carbon Labels.
+
+File ▸ Style Sheets ▸ Export as ChemDraw Style Sheet… writes the current document settings as a .cds file that ChemDraw can apply like its own style sheets. The file has the values ChemDraw reads from a style sheet:
+
+- bond length, line, bold and hash widths, bond spacing, margin width and chain angle
+- atom label and caption fonts and sizes, and bold or italic label faces
+- the foreground and background colours and the colour table
+- Show Terminal Carbon Labels, and a page with the paper size, orientation and print margins
+
+Settings that ChemDraw has no style sheet value for (caption line spacing, property label names, PNG scale) are written in a form ChemDraw ignores. When Bondpaper imports its own exported .cds, it reads those back too, so the sheet is the same as the one exported. If the file was saved again from ChemDraw with changed values, ChemDraw's values are used. A style sheet that was imported from ChemDraw keeps the ChemDraw settings Bondpaper does not use (display flags, print settings, the page as written). Exporting it again writes them back, so ChemDraw's own sheets survive import and export unchanged. Drawing-size paper is written as A4.
 
 Object ▸ Object Settings… (also on the atom, bond, caption and selection right-click menus) changes the selected objects only: fixed bond length, line and bold width, hash and bond spacing, margin width, atom label font, size and style, caption font, size and style, and colour. Changing the fixed length rescales the selected structures, and new bonds drawn from those atoms use it. After OK, Bondpaper asks whether new objects should use the settings too. Yes also makes them the document settings, and other objects keep their current look. No changes the selection only. Apply Object Settings from ▸ Current Document returns the selection to the document settings. A saved style sheet or Other… (a drawing or style sheet file) applies all of that source's settings to the selection. The values are saved in .bond and exported to CDXML as attributes on each atom and bond (LineWidth, BoldWidth, BondSpacing, HashSpacing, MarginWidth, BondLength).
 

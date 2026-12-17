@@ -72,6 +72,10 @@ pub struct Region {
     /// Other attributes (base-pair range, ChemDraw arrow sizes…).
     #[serde(default)]
     pub extra: Vec<(String, String)>,
+    /// ChemDraw's derived geometry as read, written back while the region
+    /// is unchanged (R12-3, `crate::kept_geometry`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chemdraw_geo: Option<crate::kept_geometry::RegionGeo>,
 }
 
 /// A marker: a labelled position on the ring.
@@ -89,6 +93,24 @@ pub struct Marker {
     /// Other attributes (name, value, tag type…), written back unchanged.
     #[serde(default)]
     pub extra: Vec<(String, String)>,
+    /// The leader was an `<arrow>` (ChemDraw 23, R12-2) rather than a
+    /// `<curve>`: its other points, written back as an arrow.
+    #[serde(default)]
+    pub leader_arrow: Option<LeaderArrow>,
+}
+
+/// ChemDraw 23's leader arrow of a marker: `Head3D` on the ring and
+/// `Tail3D` at the label are the marker's `leader`; the arrow's other
+/// points and its bounds are kept here, in the frame.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LeaderArrow {
+    /// `Center3D`, `MajorAxisEnd3D`, `MinorAxisEnd3D` with their `z`.
+    pub points: Vec<(String, V, String)>,
+    /// `BoundingBox` as read, and the leader it was read with (written
+    /// only while the leader is unchanged).
+    pub bbox: Option<[V; 2]>,
+    pub read: Option<(V, V)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,6 +155,7 @@ impl PlasmidMap {
                 [r.start, r.sweep, r.shaft, r.head_len, r.head_width, r.offset, r.width].into_iter().all(finite)
                     && (0. ..=360.).contains(&r.sweep)
                     && extra_ok(&r.extra)
+                    && r.chemdraw_geo.as_ref().is_none_or(crate::kept_geometry::RegionGeo::valid)
             })
             && self.markers.iter().all(|m| {
                 finite(m.angle)
@@ -140,6 +163,7 @@ impl PlasmidMap {
                     && m.leader.is_none_or(|(a, b)| a.is_finite() && b.is_finite() && a.abs().max_elem() < 1e4 && b.abs().max_elem() < 1e4)
                     && extra_ok(&m.extra)
                     && extra_ok(&m.leader_extra)
+                    && m.leader_arrow.as_ref().is_none_or(|a| a.points.len() <= 8 && a.points.iter().all(|p| p.1.is_finite() && p.1.abs().max_elem() < 1e4))
             })
             && extra_ok(&self.extra)
     }
@@ -288,7 +312,28 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
     for m in n.children().filter(|c| c.has_tag_name("plasmidmarker")) {
         let curve = m.children().find(|c| c.has_tag_name("curve"));
         let pts = curve.and_then(|c| c.attribute("CurvePoints")).and_then(floats).filter(|v| v.len() >= 4);
-        let leader = pts.as_ref().map(|v| (vec2(v[0], v[1]) * scale, vec2(v[v.len() - 2], v[v.len() - 1]) * scale));
+        let mut leader = pts.as_ref().map(|v| (vec2(v[0], v[1]) * scale, vec2(v[v.len() - 2], v[v.len() - 1]) * scale));
+        // ChemDraw 23 draws the leader as an arrow from the ring (head) to
+        // the label (tail).
+        let arrow = m.children().find(|c| c.has_tag_name("arrow")).filter(|_| curve.is_none());
+        let mut leader_arrow = None;
+        if let Some((a, h, t)) = arrow.and_then(|a| Some((a, point(a, "Head3D")?, point(a, "Tail3D")?))) {
+            let (h, t) = (h * scale, t * scale);
+            leader = Some((h, t));
+            let points = ["Center3D", "MajorAxisEnd3D", "MinorAxisEnd3D"]
+                .iter()
+                .filter_map(|&k| {
+                    let v = floats(a.attribute(k)?)?;
+                    (v.len() >= 2).then(|| (k.to_string(), local(&f, vec2(v[0], v[1]) * scale), v.get(2).map_or("0".into(), |z| crate::cdxml_doc::num(*z))))
+                })
+                .collect();
+            let bbox = a.attribute("BoundingBox").and_then(floats).filter(|v| v.len() == 4).map(|v| {
+                let (p, q) = (vec2(v[0], v[1]) * scale, vec2(v[2], v[3]) * scale);
+                [local(&f, p.min(q)), local(&f, p.max(q))]
+            });
+            leader_arrow = Some(LeaderArrow { points, bbox, read: Some((local(&f, h), local(&f, t))) });
+        }
+        let curve_or_arrow = curve.or(arrow);
         let Some(angle) = to_angle(number(m, "Value"), leader.map(|l| l.0 / scale)) else {
             continue;
         };
@@ -296,8 +341,11 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
             angle,
             label: m.children().find(|c| c.has_tag_name("t")).and_then(|t| read_label(t, &f, scale, palette)),
             leader: leader.map(|(a, b)| (local(&f, a), local(&f, b))),
-            leader_extra: curve.map(|c| keep(c, &["id", "CurvePoints", "Z"])).unwrap_or_default(),
+            leader_extra: curve_or_arrow
+                .map(|c| keep(c, &["id", "CurvePoints", "Z", "BoundingBox", "Head3D", "Tail3D", "Center3D", "MajorAxisEnd3D", "MinorAxisEnd3D"]))
+                .unwrap_or_default(),
             extra: keep(m, &["id", "BoundingBox", "Z"]),
+            leader_arrow,
         });
     }
     for g in n.children().filter(|c| c.has_tag_name("plasmidregion")) {
@@ -330,6 +378,7 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
         apply_fill(&mut p, fill_type(g));
         region.filled = p.filled;
         region.shade = p.shade;
+        crate::kept_geometry::read_region(g, scale, &f, &mut region);
         map.regions.push(region);
     }
     f.bio = Some(Box::new(Bio::Plasmid(map)));
@@ -542,11 +591,26 @@ pub fn to_xml(f: &Figure, p: &PlasmidMap, next: &mut usize, at: &dyn Fn(V) -> V,
         if let Some((a, b)) = m.leader {
             let cid = *next;
             *next += 1;
-            let (a, b) = (pt(at(world(f, a))), pt(at(world(f, b))));
-            x += &format!(
-                r#"<curve id="{cid}" CurvePoints="{a} {a} {a} {b} {b} {b}"{}/>"#,
-                attrs(&m.leader_extra, &[])
-            );
+            if let Some(arrow) = &m.leader_arrow {
+                // ChemDraw 23's form, as read (R12-2).
+                let bbox = match arrow.bbox {
+                    Some(bb) if arrow.read == Some((a, b)) => format!(" BoundingBox=\"{} {}\"", pt(at(world(f, bb[0])).min(at(world(f, bb[1])))), pt(at(world(f, bb[0])).max(at(world(f, bb[1]))))),
+                    _ => String::new(),
+                };
+                let more: String = arrow.points.iter().map(|(k, v, z)| format!(r#" {k}="{} {z}""#, pt(at(world(f, *v))))).collect();
+                x += &format!(
+                    r#"<arrow id="{cid}"{bbox}{} Head3D="{} 0" Tail3D="{} 0"{more}/>"#,
+                    attrs(&m.leader_extra, &[]),
+                    pt(at(world(f, a))),
+                    pt(at(world(f, b)))
+                );
+            } else {
+                let (a, b) = (pt(at(world(f, a))), pt(at(world(f, b))));
+                x += &format!(
+                    r#"<curve id="{cid}" CurvePoints="{a} {a} {a} {b} {b} {b}"{}/>"#,
+                    attrs(&m.leader_extra, &[])
+                );
+            }
         }
         x += "</plasmidmarker>";
     }
@@ -570,10 +634,26 @@ pub fn to_xml(f: &Figure, p: &PlasmidMap, next: &mut usize, at: &dyn Fn(V) -> V,
         // The region's own frame: an offset region's axes reach its own
         // ring (ring radius + offset), as ChemDraw writes them (verify-11).
         let s = if r > 1e-6 { rad / r } else { 1. };
-        let frame = format!(r#" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0""#, pt(c), pt(at(f.center + f.x * s)), pt(at(f.center + f.y * s)));
+        // ChemDraw's own bounds and axes while the region is unchanged
+        // (R12-3).
+        let kept = crate::kept_geometry::region_geo(f, g);
+        let axis = |v: Option<V>, own: V| match v {
+            Some(v) => crate::kept_geometry::point_text(v, f.center, at),
+            None => format!("{} 0", pt(at(own))),
+        };
+        let frame = format!(
+            r#" Center3D="{} 0" MajorAxisEnd3D="{}" MinorAxisEnd3D="{}""#,
+            pt(c),
+            axis(kept.and_then(|k| k.major), f.center + f.x * s),
+            axis(kept.and_then(|k| k.minor), f.center + f.y * s)
+        );
+        let bounds = match kept.and_then(|k| k.bbox) {
+            Some(b) => crate::kept_geometry::box_text(b, f.center, at),
+            None => bbox(pts, at),
+        };
         x += &format!(
             r#"<plasmidregion id="{rid}" BoundingBox="{}" color="{}" FillType="{}"{bp} Head3D="{} 0" Tail3D="{} 0"{frame}{}/>"#,
-            bbox(pts, at),
+            bounds,
             color_index(palette, g.rgb),
             fill_name(&Pen { filled: g.filled, shade: g.shade, ..Default::default() }),
             pt(at(polar(f, g.start, rad))),

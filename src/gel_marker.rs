@@ -26,6 +26,13 @@
 //! value where Bondpaper drew it. Bondpaper reads that marker back as its
 //! own label (private `BondpaperOwn` on the marker), not as a second
 //! caption. A band with both keeps both.
+//!
+//! ChemDraw 23's CDX of Human Insulin (R12-2) also has markers on the
+//! plate, before the lanes (`<gepplate><marker>…</marker><geplane>…`): 22
+//! besides the 11 in the bands, copies of band markers' captions and arrows
+//! with nothing tying them to a band. Bondpaper keeps them relative to the
+//! plate (`Gel::plate_markers`) and writes them back there, but does not draw
+//! them, since the bands' own markers already show the values.
 use crate::captions::Caption;
 use crate::gel::{fmt_value, Band, Gel};
 use crate::render::Mark;
@@ -76,7 +83,7 @@ impl MarkerArrow {
 
 /// True for elements inside a band's marker (read with the gel).
 pub fn inside(n: roxmltree::Node) -> bool {
-    n.ancestors().skip(1).any(|a| a.has_tag_name("marker") && a.parent_element().is_some_and(|p| p.has_tag_name("gepband")))
+    n.ancestors().skip(1).any(|a| a.has_tag_name("marker") && a.parent_element().is_some_and(|p| p.has_tag_name("gepband") || p.has_tag_name("gepplate")))
 }
 
 fn floats(s: &str) -> Vec<f32> {
@@ -96,14 +103,22 @@ fn keep(n: roxmltree::Node, skip: &[&str]) -> Vec<(String, String)> {
 
 /// The marker of band node `b`, whose centre is `c` (drawing units).
 pub fn read(b: roxmltree::Node, c: V, scale: f32, colors: &[[u8; 3]]) -> Option<BandMarker> {
-    let m = b.children().find(|x| x.has_tag_name("marker"))?;
+    read_marker(b.children().find(|x| x.has_tag_name("marker"))?, b, c, scale, colors)
+}
+
+fn band_value(b: roxmltree::Node) -> Option<f32> {
+    b.attribute("BandValue").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite())
+}
+
+/// Marker `m` read for band node `b`, whose centre is `c`.
+fn read_marker(m: roxmltree::Node, b: roxmltree::Node, c: V, scale: f32, colors: &[[u8; 3]]) -> Option<BandMarker> {
     // Bondpaper's own value label written as a marker.
     if m.attribute("BondpaperOwn") == Some("yes") {
         return None;
     }
     let mut out = BandMarker {
         // (Finite: a .bond file cannot hold another, review.)
-        value: b.attribute("BandValue").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.),
+        value: band_value(b).unwrap_or(0.),
         attrs: keep(m, &["id", "color", "Z"]),
         rgb: crate::chrom::read_color(m, colors),
         ..Default::default()
@@ -139,9 +154,10 @@ pub fn read(b: roxmltree::Node, c: V, scale: f32, colors: &[[u8; 3]]) -> Option<
 
 /// The caption of marker `m` on band `band` at `c`, with the band's
 /// current value.
-fn caption_at(g: &Gel, band: &Band, m: &BandMarker, c: V) -> Option<Caption> {
+fn caption_at(g: &Gel, band: Option<&Band>, m: &BandMarker, c: V) -> Option<Caption> {
     let mut cap = m.caption.clone()?;
     cap.0 += c;
+    let Some(band) = band else { return Some(cap) };
     let now = g.mass(band.t);
     if m.value > 0. && ((now - m.value) / m.value).abs() > 1e-3 {
         let text = cap.1.clone();
@@ -176,7 +192,7 @@ pub fn marks(d: &crate::model::Doc) -> Vec<Mark> {
                         }
                     }
                 }
-                if let Some(cap) = caption_at(g, band, m, c) {
+                if let Some(cap) = caption_at(g, Some(band), m, c) {
                     out.extend(cap.layout(d.style).1.into_iter().map(Mark::CaptionSpan))
                 }
             }
@@ -240,38 +256,56 @@ fn rect(a: V, b: V) -> String {
 pub fn xml(g: &Gel, l: usize, b: usize, id: &mut usize, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>, style: crate::style::DrawingStyle) -> String {
     let band = &g.lanes[l].bands[b];
     let c = g.band_pos(l, b);
-    let k = (at(vec2(1., 0.)) - at(V::ZERO)).x;
     if let Some(m) = &band.marker {
-        let mid = *id;
-        *id += 1;
-        let mut s = format!(r#"<marker id="{mid}"{}{}>"#, crate::files::color_attribute(m.rgb, colors), attrs(&m.attrs));
-        if let Some(cap) = caption_at(g, band, m, c) {
-            let tid = *id;
-            *id += 1;
-            let p = at(cap.baseline_anchor(style.caption));
-            let t = cap.xml(&pt(p), tid, style, colors);
-            let bbox = match m.bbox {
-                Some(bb) if !text_changed(m, &cap) => rect(at(c + bb[0]), at(c + bb[1])),
-                _ => {
-                    let r = cap.layout(style).0;
-                    rect(at(r.min.to_vec2()), at(r.max.to_vec2()))
-                }
-            };
-            let head = format!(r#" BoundingBox="{bbox}"{}{}"#, crate::files::color_attribute(m.t_rgb, colors), attrs(&m.t_attrs));
-            s += &t.replacen('>', &format!("{head}>"), 1);
-        }
-        if let Some(a) = &m.arrow {
-            let aid = *id;
-            *id += 1;
-            let bb = a.bbox.map_or(String::new(), |bb| format!(r#" BoundingBox="{}""#, rect(at(c + bb[0]), at(c + bb[1]))));
-            let pts: String = a.points.iter().map(|(name, v, z)| format!(r#" {name}="{} {z}""#, pt(at(c + *v)))).collect();
-            s += &format!(r#"<arrow id="{aid}"{bb}{}{}{pts}/>"#, crate::files::color_attribute(a.rgb, colors), attrs(&a.attrs));
-        }
-        return s + "</marker>";
+        return marker_xml(g, Some(band), m, c, id, at, colors, style);
     }
     if !band.show_size {
         return String::new();
     }
+    own_xml(g, l, b, id, at, colors)
+}
+
+/// The markers ChemDraw 23 keeps on the plate (`Gel::plate_markers`).
+pub fn plate_xml(g: &Gel, id: &mut usize, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>, style: crate::style::DrawingStyle) -> String {
+    g.plate_markers.iter().map(|m| marker_xml(g, None, m, g.p, id, at, colors, style)).collect()
+}
+
+/// ChemDraw's marker `m` of `band` (none on the plate), relative to `c`.
+#[allow(clippy::too_many_arguments)]
+fn marker_xml(g: &Gel, band: Option<&Band>, m: &BandMarker, c: V, id: &mut usize, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>, style: crate::style::DrawingStyle) -> String {
+    let mid = *id;
+    *id += 1;
+    let mut s = format!(r#"<marker id="{mid}"{}{}>"#, crate::files::color_attribute(m.rgb, colors), attrs(&m.attrs));
+    if let Some(cap) = caption_at(g, band, m, c) {
+        let tid = *id;
+        *id += 1;
+        let p = at(cap.baseline_anchor(style.caption));
+        let t = cap.xml(&pt(p), tid, style, colors);
+        let bbox = match m.bbox {
+            Some(bb) if !text_changed(m, &cap) => rect(at(c + bb[0]), at(c + bb[1])),
+            _ => {
+                let r = cap.layout(style).0;
+                rect(at(r.min.to_vec2()), at(r.max.to_vec2()))
+            }
+        };
+        let head = format!(r#" BoundingBox="{bbox}"{}{}"#, crate::files::color_attribute(m.t_rgb, colors), attrs(&m.t_attrs));
+        s += &t.replacen('>', &format!("{head}>"), 1);
+    }
+    if let Some(a) = &m.arrow {
+        let aid = *id;
+        *id += 1;
+        let bb = a.bbox.map_or(String::new(), |bb| format!(r#" BoundingBox="{}""#, rect(at(c + bb[0]), at(c + bb[1]))));
+        let pts: String = a.points.iter().map(|(name, v, z)| format!(r#" {name}="{} {z}""#, pt(at(c + *v)))).collect();
+        s += &format!(r#"<arrow id="{aid}"{bb}{}{}{pts}/>"#, crate::files::color_attribute(a.rgb, colors), attrs(&a.attrs));
+    }
+    s + "</marker>"
+}
+
+/// Bondpaper's value label of band `b` in lane `l`, in ChemDraw's form.
+fn own_xml(g: &Gel, l: usize, b: usize, id: &mut usize, at: &dyn Fn(V) -> V, colors: &mut Vec<[u8; 3]>) -> String {
+    let band = &g.lanes[l].bands[b];
+    let c = g.band_pos(l, b);
+    let k = (at(vec2(1., 0.)) - at(V::ZERO)).x;
     // Bondpaper's value label, centred where `Gel::marks` draws it.
     let centre = g.size_label_pos(l, b);
     let text = fmt_value(g.value_of(band.t));
@@ -317,6 +351,13 @@ pub fn read_all(n: roxmltree::Node, g: &mut Gel, scale: f32, colors: &[[u8; 3]])
             }
         }
     }
+    // ChemDraw 23: markers on the plate as well, kept relative to it.
+    g.plate_markers = n
+        .children()
+        .filter(|m| m.has_tag_name("marker"))
+        .take(256)
+        .filter_map(|m| read_marker(m, m, g.p, scale, colors))
+        .collect();
 }
 
 #[cfg(test)]

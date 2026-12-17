@@ -201,7 +201,7 @@ pub fn marks_per_bond(d: &Doc, visible: &dyn Fn(usize) -> bool) -> Vec<Vec<Mark>
 
 // ------------------------------------------------------------------- CDXML
 
-fn attrs(o: &ObjStyle, d: &Doc, base: &DrawingStyle) -> String {
+fn attrs(o: &ObjStyle, d: &Doc) -> String {
     use crate::cdxml_doc::num;
     let k = d.style.scale;
     let mut s = String::new();
@@ -218,8 +218,10 @@ fn attrs(o: &ObjStyle, d: &Doc, base: &DrawingStyle) -> String {
         s += &format!(r#" HashSpacing="{}""#, num(v * k))
     }
     if let Some(v) = o.spacing {
-        let len = o.bond_length.unwrap_or(base.bond_length).max(1.);
-        s += &format!(r#" BondSpacing="{}""#, num(v / len * 100.))
+        // Per cent of the standard length, as the document's BondSpacing
+        // and as `read_attrs` reads it (R12-W: was the object's own length,
+        // so a bond with its own length and spacing changed on reading).
+        s += &format!(r#" BondSpacing="{}""#, num(v / L * 100.))
     }
     if let Some(v) = o.margin_width {
         s += &format!(r#" MarginWidth="{}""#, num(v * k))
@@ -228,11 +230,11 @@ fn attrs(o: &ObjStyle, d: &Doc, base: &DrawingStyle) -> String {
 }
 /// Object Settings attributes of `<n>` for atom `i` (leading space).
 pub fn atom_cdxml(d: &Doc, i: usize) -> String {
-    d.atoms[i].obj_style.map_or_else(String::new, |o| attrs(&o, d, &d.style))
+    d.atoms[i].obj_style.map_or_else(String::new, |o| attrs(&o, d))
 }
 /// Object Settings attributes of `<b>` for bond `k` (leading space).
 pub fn bond_cdxml(d: &Doc, k: usize) -> String {
-    d.meta(k).obj_style.map_or_else(String::new, |o| attrs(&o, d, &d.style))
+    d.meta(k).obj_style.map_or_else(String::new, |o| attrs(&o, d))
 }
 /// Object Settings from the attributes of `<n>` or `<b>`; `scale` converts
 /// points to drawing units. Values equal to the document's are not kept.

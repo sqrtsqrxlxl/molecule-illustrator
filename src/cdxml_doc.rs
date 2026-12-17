@@ -209,7 +209,11 @@ pub fn write(d: &Doc) -> String {
         let group = crate::resave::fragment_atoms(d, i, &seen);
         // Kept fragment attributes (R9-R).
         let fh = group.iter().map(|&j| crate::resave::fragment_handle(d, j)).find(|&h| h != 0).unwrap_or(0);
-        let mut x = format!(r#"<fragment id="{next}"{}>"#, crate::resave::keep_marker(d, fh));
+        let mut x = format!(
+            r#"<fragment id="{next}"{}{}>"#,
+            crate::resave::keep_marker(d, fh),
+            crate::biopoly::fragment_attrs(d, &group)
+        );
         next += 1;
         for &j in &group {
             seen[j] = true;
@@ -222,6 +226,8 @@ pub fn write(d: &Doc) -> String {
                 crate::resave::insert_attrs(&mut xml, &crate::resave::node_extra(d, j));
                 // The label node's own colour (R11-4).
                 crate::resave::insert_attrs(&mut xml, &color_attribute(d.atoms[j].color, &mut colors));
+                // Sequence residue and terminus attributes (R12-H2).
+                crate::resave::insert_attrs(&mut xml, &crate::biopoly::node_attrs(d, j));
                 x += &xml;
                 continue;
             }
@@ -236,7 +242,7 @@ pub fn write(d: &Doc) -> String {
                 color_attribute(d.atoms[j].color, &mut colors),
                 crate::objsettings::atom_cdxml(d, j),
                 crate::cdxml_attrs::node_attrs(d, j),
-                crate::highlight_xml::atom_attr(d, j, &mut colors) + &crate::resave::node_extra(d, j),
+                crate::highlight_xml::atom_attr(d, j, &mut colors) + &crate::resave::node_extra(d, j) + &crate::biopoly::node_attrs(d, j),
                 if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</n>") }
             )
         }
@@ -252,7 +258,7 @@ pub fn write(d: &Doc) -> String {
                     color_attribute(d.meta(bi).color, &mut colors),
                     crate::objsettings::bond_cdxml(d, bi),
                     crate::cdxml_attrs::bond_attrs(d, bi),
-                    crate::highlight_xml::bond_attr(d, bi, &mut colors) + &crate::resave::bond_extra(d, bi),
+                    crate::highlight_xml::bond_attr(d, bi, &mut colors) + &crate::resave::bond_extra(d, bi) + &crate::biopoly::bond_attrs(d, bi),
                     if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</b>") }
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);

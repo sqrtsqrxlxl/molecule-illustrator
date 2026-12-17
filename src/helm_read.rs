@@ -1,0 +1,896 @@
+//! Structure to HELM (R12-H1): Edit ▸ Copy As ▸ HELM.
+//!
+//! The drawing is cut at the bonds that join monomers (amide C(=O)–N,
+//! phosphoester P–O–C, the glycosidic C–N of a nucleoside and S–S), never
+//! inside a ring of up to eight atoms (seven for S–S, and a ring through
+//! S–S does not count for other bonds, so a disulfide between neighbouring
+//! residues is cut with their amide; R12-0). Each piece is compared with every
+//! library monomer in each combination of linked and capped attachment
+//! points: a linked point counts as one hydrogen on its attachment atom,
+//! a capped one keeps its cap. Comparison is a graph isomorphism over
+//! element, charge, isotope, hydrogen count and connectivity (bond orders
+//! are ignored, so the Kekulé form does not matter). A piece that matches
+//! nothing is split at a primary amide or merged with a neighbour until
+//! every piece is a monomer.
+//!
+//! The cut bonds then say which attachment points are linked. R2–R1 links
+//! between backbone monomers of one polymer type are the chain, R3–R1 from
+//! an RNA backbone monomer to a branch monomer is a base, and every other
+//! link (disulfides, side-chain bridges, ring closures) is a connection.
+//! A chain with no free end is cyclic: it starts at its first-drawn monomer
+//! and the closing link is a connection. Polymers are numbered per type in
+//! drawing order.
+use crate::files::Result;
+use crate::helm::{Connection, Elem, Helm, Polymer, Unit};
+use crate::model::Doc;
+use crate::monomers::{Library, Monomer, PolymerType, Role};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
+
+/// A heavy-atom graph with hydrogen counts and open attachment counts.
+#[derive(Clone, Debug, Default)]
+struct Graph {
+    elem: Vec<String>,
+    q: Vec<i32>,
+    iso: Vec<u16>,
+    h: Vec<i32>,
+    open: Vec<u8>,
+    adj: Vec<Vec<usize>>,
+}
+
+fn hash<T: Hash>(t: T) -> u64 {
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    t.hash(&mut s);
+    s.finish()
+}
+
+impl Graph {
+    /// Refined atom colours (Weisfeiler-Lehman).
+    fn colors(&self) -> Vec<u64> {
+        let n = self.elem.len();
+        let mut c: Vec<u64> = (0..n)
+            .map(|i| hash((&self.elem[i], self.q[i], self.iso[i], self.h[i], self.open[i], self.adj[i].len())))
+            .collect();
+        let mut classes = 0;
+        for _ in 0..n.max(1) {
+            let next: Vec<u64> = (0..n)
+                .map(|i| {
+                    let mut nb: Vec<u64> = self.adj[i].iter().map(|&j| c[j]).collect();
+                    nb.sort_unstable();
+                    hash((c[i], nb))
+                })
+                .collect();
+            let mut distinct = next.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            c = next;
+            if distinct.len() == classes {
+                break;
+            }
+            classes = distinct.len()
+        }
+        c
+    }
+}
+
+fn graph_hash(colors: &[u64]) -> u64 {
+    let mut v = colors.to_vec();
+    v.sort_unstable();
+    hash(v)
+}
+
+/// An isomorphism `a` → `b` that respects the colours.
+fn isomorphism(a: &Graph, ca: &[u64], b: &Graph, cb: &[u64]) -> Option<Vec<usize>> {
+    let n = a.elem.len();
+    if n != b.elem.len() {
+        return None;
+    }
+    if n == 0 {
+        return Some(vec![]);
+    }
+    // Visit `a` breadth-first from its rarest colour.
+    let mut freq: HashMap<u64, usize> = HashMap::new();
+    for c in ca {
+        *freq.entry(*c).or_default() += 1
+    }
+    let mut order = vec![];
+    let mut seen = vec![false; n];
+    while order.len() < n {
+        let s = (0..n).filter(|&i| !seen[i]).min_by_key(|&i| (freq[&ca[i]], i))?;
+        seen[s] = true;
+        let mut k = order.len();
+        order.push(s);
+        while k < order.len() {
+            for &j in &a.adj[order[k]] {
+                if !seen[j] {
+                    seen[j] = true;
+                    order.push(j)
+                }
+            }
+            k += 1
+        }
+    }
+    let mut map = vec![usize::MAX; n];
+    let mut used = vec![false; n];
+    let mut budget = 200_000usize;
+    #[allow(clippy::too_many_arguments)] // the search state, passed down the recursion
+    fn step(
+        k: usize,
+        order: &[usize],
+        a: &Graph,
+        ca: &[u64],
+        b: &Graph,
+        cb: &[u64],
+        map: &mut [usize],
+        used: &mut [bool],
+        budget: &mut usize,
+    ) -> bool {
+        if k == order.len() {
+            return true;
+        }
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let u = order[k];
+        let anchor = a.adj[u].iter().find(|&&w| map[w] != usize::MAX).copied();
+        let candidates: Vec<usize> = match anchor {
+            Some(w) => b.adj[map[w]].clone(),
+            None => (0..b.elem.len()).collect(),
+        };
+        let mapped_u = a.adj[u].iter().filter(|&&w| map[w] != usize::MAX).count();
+        for v in candidates {
+            if used[v] || cb[v] != ca[u] {
+                continue;
+            }
+            if !a.adj[u].iter().all(|&w| map[w] == usize::MAX || b.adj[v].contains(&map[w])) {
+                continue;
+            }
+            if b.adj[v].iter().filter(|&&x| used[x]).count() != mapped_u {
+                continue;
+            }
+            map[u] = v;
+            used[v] = true;
+            if step(k + 1, order, a, ca, b, cb, map, used, budget) {
+                return true;
+            }
+            map[u] = usize::MAX;
+            used[v] = false;
+        }
+        false
+    }
+    step(0, &order, a, ca, b, cb, &mut map, &mut used, &mut budget).then_some(map)
+}
+
+/// The heavy-atom graph of a drawing: (graph, heavy index → doc atom).
+fn doc_graph(d: &Doc) -> (Graph, Vec<usize>) {
+    let vals = d.valences();
+    let heavy: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.atoms[i].e != "H").collect();
+    let mut index = vec![usize::MAX; d.atoms.len()];
+    for (k, &i) in heavy.iter().enumerate() {
+        index[i] = k
+    }
+    let mut g = Graph::default();
+    for &i in &heavy {
+        let a = &d.atoms[i];
+        g.elem.push(a.e.clone());
+        g.q.push(a.q);
+        g.iso.push(a.isotope);
+        g.h.push(d.hydrogens(i, vals[i]).max(0));
+        g.open.push(0);
+        g.adj.push(vec![]);
+    }
+    for b in &d.bonds {
+        if b.2 == 17 {
+            continue;
+        }
+        let (x, y) = (index[b.0], index[b.1]);
+        match (x != usize::MAX, y != usize::MAX) {
+            (true, true) => {
+                g.adj[x].push(y);
+                g.adj[y].push(x)
+            }
+            (true, false) => g.h[x] += 1,
+            (false, true) => g.h[y] += 1,
+            _ => {}
+        }
+    }
+    (g, heavy)
+}
+
+/// A library monomer with some attachment points linked.
+struct Variant {
+    monomer: usize,
+    graph: Graph,
+    colors: Vec<u64>,
+    /// Linked R numbers per graph atom.
+    open: Vec<Vec<u8>>,
+    /// CIP label per graph atom (None when not a defined stereocentre).
+    cip: Vec<Option<char>>,
+}
+
+/// Library monomers by graph hash.
+pub struct Index {
+    variants: Vec<Variant>,
+    by_hash: HashMap<u64, Vec<usize>>,
+    /// Monomers that could not be built (symbol: reason).
+    pub failed: Vec<String>,
+}
+
+fn subsets(k: usize) -> Vec<u32> {
+    if k <= 4 {
+        return (0..1u32 << k).collect();
+    }
+    let all = (1u32 << k) - 1;
+    let mut v = vec![0, all];
+    for i in 0..k {
+        v.push(1 << i);
+        for j in i + 1..k {
+            v.push(1 << i | 1 << j)
+        }
+    }
+    v
+}
+
+impl Index {
+    pub fn new(lib: &Library) -> Self {
+        let mut ix = Index { variants: vec![], by_hash: HashMap::new(), failed: vec![] };
+        for (mi, m) in lib.monomers.iter().enumerate() {
+            let built = match m.build() {
+                Ok(b) => b,
+                Err(e) => {
+                    ix.failed.push(e);
+                    continue;
+                }
+            };
+            let (full, heavy) = doc_graph(&built.doc);
+            let mut pos = vec![usize::MAX; built.doc.atoms.len()];
+            for (k, &i) in heavy.iter().enumerate() {
+                pos[i] = k
+            }
+            let stereo = built.doc.stereo();
+            let mut cip_full = vec![None; full.elem.len()];
+            for (i, c) in &stereo.centres {
+                if pos[*i] != usize::MAX {
+                    cip_full[pos[*i]] = *c
+                }
+            }
+            for mask in subsets(built.attach.len()) {
+                let mut g = full.clone();
+                let mut open = vec![vec![]; g.elem.len()];
+                let mut drop = vec![false; g.elem.len()];
+                let mut ok = true;
+                for (bit, &(r, cap, at)) in built.attach.iter().enumerate() {
+                    if mask & (1 << bit) == 0 {
+                        continue;
+                    }
+                    let a = pos[at];
+                    if a == usize::MAX {
+                        ok = false;
+                        break;
+                    }
+                    if pos[cap] != usize::MAX {
+                        // A heavy cap leaves; its place becomes one hydrogen.
+                        drop[pos[cap]] = true;
+                        g.h[a] += 1;
+                    }
+                    g.open[a] += 1;
+                    open[a].push(r);
+                }
+                if !ok {
+                    continue;
+                }
+                let keep: Vec<usize> = (0..g.elem.len()).filter(|&i| !drop[i]).collect();
+                let (sub, open, cip) = induced(&g, &keep, open, &cip_full);
+                let colors = sub.colors();
+                let key = graph_hash(&colors);
+                ix.by_hash.entry(key).or_default().push(ix.variants.len());
+                ix.variants.push(Variant { monomer: mi, graph: sub, colors, open, cip });
+            }
+        }
+        ix
+    }
+}
+
+fn induced(g: &Graph, keep: &[usize], open: Vec<Vec<u8>>, cip: &[Option<char>]) -> (Graph, Vec<Vec<u8>>, Vec<Option<char>>) {
+    let mut index = vec![usize::MAX; g.elem.len()];
+    for (k, &i) in keep.iter().enumerate() {
+        index[i] = k
+    }
+    let mut s = Graph::default();
+    let mut o = vec![];
+    let mut c = vec![];
+    for &i in keep {
+        s.elem.push(g.elem[i].clone());
+        s.q.push(g.q[i]);
+        s.iso.push(g.iso[i]);
+        s.h.push(g.h[i]);
+        s.open.push(g.open[i]);
+        s.adj.push(g.adj[i].iter().filter(|&&j| index[j] != usize::MAX).map(|&j| index[j]).collect());
+        o.push(open[i].clone());
+        c.push(cip[i]);
+    }
+    (s, o, c)
+}
+
+/// The index of the editor's library, built on first use.
+pub fn global_index() -> &'static Index {
+    static IX: OnceLock<Index> = OnceLock::new();
+    IX.get_or_init(|| Index::new(crate::monomers::global()))
+}
+
+/// The HELM of every biopolymer in `d` with the editor's library.
+pub fn helm_of(d: &Doc) -> Result<String> {
+    Ok(recognize(d, crate::monomers::global(), global_index())?.write())
+}
+
+/// Copy As HELM (Natural Analog) with the library: every recognised
+/// monomer is written as its natural analog (X for peptides and N for
+/// bases without one; sugars R, linkers P).
+pub fn natural_analog_of(d: &Doc) -> Result<String> {
+    let lib = crate::monomers::global();
+    let mut h = recognize(d, lib, global_index())?;
+    to_natural(&mut h, lib);
+    Ok(h.write())
+}
+
+pub fn to_natural(h: &mut Helm, lib: &Library) {
+    fn walk(units: &mut [Unit], kind: PolymerType, lib: &Library) {
+        for u in units {
+            match u {
+                Unit::Plain(elems, _) => {
+                    for e in elems.iter_mut() {
+                        let Some(m) = lib.find(kind, &e.id) else { continue };
+                        let nat = if m.natural.chars().count() == 1 && m.natural != "X" {
+                            m.natural.clone()
+                        } else {
+                            match (kind, m.role) {
+                                (PolymerType::Peptide, _) => "X".into(),
+                                (PolymerType::Rna, Role::Branch) => "N".into(),
+                                (PolymerType::Rna, _) if m.has_r(3) => "R".into(),
+                                (PolymerType::Rna, _) => "P".into(),
+                                _ => continue,
+                            }
+                        };
+                        e.bracket = nat.chars().count() != 1;
+                        e.id = nat;
+                    }
+                }
+                Unit::Group(inner, _) => walk(inner, kind, lib),
+            }
+        }
+    }
+    for p in &mut h.polymers {
+        walk(&mut p.units, p.kind, lib)
+    }
+}
+
+/// Bonds of the heavy graph: (heavy a, heavy b, doc bond kind).
+fn heavy_bonds(d: &Doc, heavy: &[usize]) -> Vec<(usize, usize, u8)> {
+    let mut index = vec![usize::MAX; d.atoms.len()];
+    for (k, &i) in heavy.iter().enumerate() {
+        index[i] = k
+    }
+    d.bonds
+        .iter()
+        .filter(|b| b.2 != 17 && index[b.0] != usize::MAX && index[b.1] != usize::MAX)
+        .map(|b| (index[b.0], index[b.1], b.2))
+        .collect()
+}
+
+/// Whether bond a–b lies in a ring of at most `max` atoms.
+fn in_small_ring(g: &Graph, a: usize, b: usize, max: usize) -> bool {
+    in_ring_without(g, a, b, max, &|_, _| false)
+}
+
+/// Whether bond a–b lies in a ring of at most `max` atoms that uses no bond
+/// `skip` names.
+fn in_ring_without(g: &Graph, a: usize, b: usize, max: usize, skip: &dyn Fn(usize, usize) -> bool) -> bool {
+    let mut dist = HashMap::from([(a, 0usize)]);
+    let mut queue = std::collections::VecDeque::from([a]);
+    while let Some(x) = queue.pop_front() {
+        let d = dist[&x];
+        if d + 1 >= max {
+            continue;
+        }
+        for &y in &g.adj[x] {
+            if x == a && y == b || skip(x, y) {
+                continue;
+            }
+            if y == b {
+                return true;
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(y) {
+                e.insert(d + 1);
+                queue.push_back(y)
+            }
+        }
+    }
+    false
+}
+
+/// Cut candidates: (primary, secondary) bond indices into `bonds`.
+fn cut_bonds(g: &Graph, bonds: &[(usize, usize, u8)]) -> (Vec<usize>, Vec<usize>) {
+    let double_o = |c: usize| bonds.iter().any(|&(x, y, k)| (x == c || y == c) && crate::model::bond_order(k) == 2. && g.elem[x + y - c] == "O");
+    let heavy_deg = |i: usize| g.adj[i].len();
+    let (mut primary, mut secondary) = (vec![], vec![]);
+    for (k, &(x, y, kind)) in bonds.iter().enumerate() {
+        if crate::model::bond_order(kind) != 1. || kind == 14 {
+            continue;
+        }
+        let pair = |p: &str, q: &str| {
+            if g.elem[x] == p && g.elem[y] == q {
+                Some((x, y))
+            } else if g.elem[y] == p && g.elem[x] == q {
+                Some((y, x))
+            } else {
+                None
+            }
+        };
+        let mut class = 0; // 1 primary, 2 secondary
+        if let Some((c, n)) = pair("C", "N") {
+            if double_o(c) {
+                class = if heavy_deg(n) >= 2 { 1 } else { 2 };
+            } else if g.adj[c].iter().any(|&o| g.elem[o] == "O" && in_small_ring(g, c, o, 8)) && g.adj[n].len() == 3 && g.adj[n].iter().filter(|&&m| m != c && in_small_ring(g, n, m, 8)).count() == 2 {
+                class = 1; // glycosidic bond
+            }
+        } else if let Some((_, o)) = pair("P", "O") {
+            if g.adj[o].len() == 2 && g.adj[o].iter().any(|&c| g.elem[c] == "C") {
+                class = 1
+            }
+        } else if pair("S", "S").is_some() {
+            class = 1
+        }
+        // A disulfide between neighbouring residues closes an 8-ring
+        // through their amide (R12-0): S–S is kept whole only in rings of up
+        // to seven atoms, and a ring that runs through S–S does not keep
+        // another bond whole.
+        let ss = |p: usize, q: usize| g.elem[p] == "S" && g.elem[q] == "S";
+        let small = if ss(x, y) { in_ring_without(g, x, y, 7, &|_, _| false) } else { in_ring_without(g, x, y, 8, &ss) };
+        if class == 0 || small {
+            continue;
+        }
+        if class == 1 {
+            primary.push(k)
+        } else {
+            secondary.push(k)
+        }
+    }
+    (primary, secondary)
+}
+
+/// Connected pieces of `g` without the `cut` bonds.
+fn pieces(n: usize, bonds: &[(usize, usize, u8)], cut: &[bool]) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i]
+        }
+        i
+    }
+    for (k, &(x, y, _)) in bonds.iter().enumerate() {
+        if !cut[k] {
+            let (a, b) = (root(&mut parent, x), root(&mut parent, y));
+            parent[a] = b
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(i)
+    }
+    let mut v: Vec<Vec<usize>> = groups.into_values().collect();
+    v.sort_by_key(|p| p[0]);
+    v
+}
+
+/// A matched piece: variant and piece atom → variant atom.
+#[derive(Clone)]
+struct Match {
+    variant: usize,
+    map: Vec<usize>,
+}
+
+struct Matcher<'a> {
+    g: &'a Graph,
+    bonds: &'a [(usize, usize, u8)],
+    ix: &'a Index,
+    cip: OnceLock<Vec<Option<char>>>,
+    doc: &'a Doc,
+    heavy: &'a [usize],
+    cache: HashMap<(Vec<usize>, Vec<u8>), Option<Match>>,
+}
+
+impl Matcher<'_> {
+    fn cip(&self) -> &[Option<char>] {
+        self.cip.get_or_init(|| {
+            let mut v = vec![None; self.g.elem.len()];
+            let mut pos = vec![usize::MAX; self.doc.atoms.len()];
+            for (k, &i) in self.heavy.iter().enumerate() {
+                pos[i] = k
+            }
+            for (i, c) in self.doc.stereo().centres {
+                if pos[i] != usize::MAX {
+                    v[pos[i]] = c
+                }
+            }
+            v
+        })
+    }
+    /// The piece's graph with cut bonds as open points.
+    fn piece_graph(&self, atoms: &[usize], cut: &[bool]) -> Graph {
+        let mut local = HashMap::new();
+        for (k, &i) in atoms.iter().enumerate() {
+            local.insert(i, k);
+        }
+        let mut s = Graph::default();
+        for &i in atoms {
+            s.elem.push(self.g.elem[i].clone());
+            s.q.push(self.g.q[i]);
+            s.iso.push(self.g.iso[i]);
+            s.h.push(self.g.h[i]);
+            s.open.push(0);
+            s.adj.push(vec![]);
+        }
+        for (k, &(x, y, _)) in self.bonds.iter().enumerate() {
+            match (local.get(&x), local.get(&y)) {
+                (Some(&a), Some(&b)) if !cut[k] => {
+                    s.adj[a].push(b);
+                    s.adj[b].push(a)
+                }
+                (Some(&a), Some(&b)) => {
+                    // A cut inside one piece (a ring closure): both ends open.
+                    for e in [a, b] {
+                        s.h[e] += 1;
+                        s.open[e] += 1
+                    }
+                }
+                (Some(&a), None) | (None, Some(&a)) => {
+                    s.h[a] += 1;
+                    s.open[a] += 1
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+    fn find(&mut self, atoms: &[usize], cut: &[bool]) -> Option<Match> {
+        let s = self.piece_graph(atoms, cut);
+        let key = (atoms.to_vec(), s.open.clone());
+        if let Some(m) = self.cache.get(&key) {
+            return m.clone();
+        }
+        let colors = s.colors();
+        let mut found: Vec<Match> = vec![];
+        for &vi in self.ix.by_hash.get(&graph_hash(&colors)).map(Vec::as_slice).unwrap_or(&[]) {
+            let v = &self.ix.variants[vi];
+            if found.iter().any(|f| self.ix.variants[f.variant].monomer == v.monomer) {
+                continue;
+            }
+            if let Some(map) = isomorphism(&s, &colors, &v.graph, &v.colors) {
+                found.push(Match { variant: vi, map });
+                if found.len() >= 6 {
+                    break;
+                }
+            }
+        }
+        // Several monomers may share the skeleton (L and D forms): take the
+        // one whose stereocentres agree with the drawing. One that
+        // disagrees is never taken, even when it is the only one, or a
+        // drawn D-amino acid would be written as its L form (review-12).
+        let best = if found.is_empty() {
+            None
+        } else {
+            let cip = self.cip().to_vec();
+            let agrees = |m: &Match| {
+                let v = &self.ix.variants[m.variant];
+                atoms.iter().enumerate().all(|(k, &i)| match (cip[i], v.cip[m.map[k]]) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                })
+            };
+            found.iter().find(|m| agrees(m)).cloned()
+        };
+        self.cache.insert(key, best.clone());
+        best
+    }
+}
+
+/// One recognised monomer.
+struct Res<'a> {
+    monomer: &'a Monomer,
+    /// Smallest drawing atom index (drawing order).
+    first: usize,
+}
+
+/// Recognises the biopolymers of `d`.
+pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
+    let not = || "Not a biopolymer".to_string();
+    let d = if crate::labels::has_custom(d) { crate::labels::expanded(d) } else { d.clone() };
+    if d.atoms.is_empty() || d.atoms.iter().any(|a| crate::model::element(&a.e).is_none() || a.query.is_some()) {
+        return Err(not());
+    }
+    let (g, heavy) = doc_graph(&d);
+    let bonds = heavy_bonds(&d, &heavy);
+    let (primary, secondary) = cut_bonds(&g, &bonds);
+    let mut cut = vec![false; bonds.len()];
+    for &k in &primary {
+        cut[k] = true
+    }
+    let mut m = Matcher { g: &g, bonds: &bonds, ix, cip: OnceLock::new(), doc: &d, heavy: &heavy, cache: HashMap::new() };
+    let mut rounds = 0;
+    let (parts, matches) = loop {
+        rounds += 1;
+        if rounds > 4 * bonds.len() + 10 {
+            return Err(not());
+        }
+        let parts = pieces(g.elem.len(), &bonds, &cut);
+        let matches: Vec<Option<Match>> = parts.iter().map(|p| m.find(p, &cut)).collect();
+        let Some(bad) = matches.iter().position(Option::is_none) else {
+            break (parts, matches.into_iter().map(Option::unwrap).collect::<Vec<_>>());
+        };
+        let piece = &parts[bad];
+        let inside = |k: usize| piece.binary_search(&bonds[k].0).is_ok() && piece.binary_search(&bonds[k].1).is_ok();
+        // Split at a primary amide (a C-terminal amide, an N-acyl group).
+        let mut fixed = false;
+        let inner: Vec<usize> = secondary.iter().copied().filter(|&k| !cut[k] && inside(k)).collect();
+        for k in inner {
+            cut[k] = true;
+            let two = pieces(g.elem.len(), &bonds, &cut);
+            let ok = two
+                .iter()
+                .filter(|p| p.binary_search(&bonds[k].0).is_ok() || p.binary_search(&bonds[k].1).is_ok())
+                .all(|p| m.find(p, &cut).is_some());
+            if ok {
+                fixed = true;
+                break;
+            }
+            cut[k] = false
+        }
+        if fixed {
+            continue;
+        }
+        // Merge with a neighbour across a cut.
+        let touching: Vec<usize> = (0..bonds.len())
+            .filter(|&k| cut[k] && (piece.binary_search(&bonds[k].0).is_ok() != piece.binary_search(&bonds[k].1).is_ok() || inside(k)))
+            .collect();
+        for &k in &touching {
+            cut[k] = false;
+            let merged = pieces(g.elem.len(), &bonds, &cut);
+            let p = merged.iter().find(|p| p.binary_search(&bonds[k].0).is_ok()).unwrap();
+            if m.find(p, &cut).is_some() {
+                fixed = true;
+                break;
+            }
+            cut[k] = true
+        }
+        if !fixed {
+            return Err(not());
+        }
+    };
+    // Piece of each heavy atom.
+    let mut piece_of = vec![0; g.elem.len()];
+    for (p, atoms) in parts.iter().enumerate() {
+        for &a in atoms {
+            piece_of[a] = p
+        }
+    }
+    let local = |p: usize, a: usize| parts[p].binary_search(&a).unwrap();
+    // Remaining linked R numbers per piece atom.
+    let mut pool: Vec<Vec<Vec<u8>>> = parts
+        .iter()
+        .zip(&matches)
+        .map(|(atoms, mt)| {
+            let v = &ix.variants[mt.variant];
+            (0..atoms.len()).map(|k| v.open[mt.map[k]].clone()).collect()
+        })
+        .collect();
+    let mut pending: Vec<usize> = (0..bonds.len()).filter(|&k| cut[k]).collect();
+    let mut links: Vec<(usize, u8, usize, u8)> = vec![];
+    let prefer = |ra: u8, rb: u8| match (ra, rb) {
+        (2, 1) | (1, 2) => 0,
+        (3, 3) => 1,
+        (3, 1) | (1, 3) => 2,
+        _ => 3,
+    };
+    while !pending.is_empty() {
+        // Most constrained bond first.
+        let (pi, k) = pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, &k)| {
+                let (x, y, _) = bonds[k];
+                let (px, py) = (piece_of[x], piece_of[y]);
+                pool[px][local(px, x)].len() * pool[py][local(py, y)].len()
+            })
+            .map(|(i, &k)| (i, k))
+            .unwrap();
+        pending.swap_remove(pi);
+        let (x, y, _) = bonds[k];
+        let (px, py) = (piece_of[x], piece_of[y]);
+        let (lx, ly) = (local(px, x), local(py, y));
+        let (ca, cb) = (pool[px][lx].clone(), pool[py][ly].clone());
+        let best = ca
+            .iter()
+            .flat_map(|&a| cb.iter().map(move |&b| (a, b)))
+            .filter(|&(a, b)| px != py || lx != ly || a != b)
+            .min_by_key(|&(a, b)| (prefer(a, b), a, b))
+            .ok_or_else(not)?;
+        let rm = |v: &mut Vec<u8>, r: u8| {
+            if let Some(i) = v.iter().position(|&x| x == r) {
+                v.remove(i);
+            }
+        };
+        rm(&mut pool[px][lx], best.0);
+        rm(&mut pool[py][ly], best.1);
+        links.push((px, best.0, py, best.1));
+    }
+    let res: Vec<Res> = parts
+        .iter()
+        .zip(&matches)
+        .map(|(atoms, mt)| Res {
+            monomer: &lib.monomers[ix.variants[mt.variant].monomer],
+            first: atoms.iter().map(|&a| heavy[a]).min().unwrap_or(0),
+        })
+        .collect();
+    assemble_helm(&res, &links)
+}
+
+fn chain_type(m: &Monomer) -> bool {
+    matches!(m.polymer, PolymerType::Peptide | PolymerType::Rna) && m.role != Role::Branch
+}
+
+/// Builds the HELM text model from recognised monomers and their links.
+fn assemble_helm(res: &[Res], links: &[(usize, u8, usize, u8)]) -> Result<Helm> {
+    let n = res.len();
+    let mut next = vec![None; n];
+    let mut prev = vec![None; n];
+    let mut branch = vec![None; n];
+    let mut parent = vec![None; n];
+    let mut extra = vec![];
+    for (li, &(a, ra, b, rb)) in links.iter().enumerate() {
+        let (a, ra, b, rb) = if (ra, rb) == (1, 2) || (ra, rb) == (1, 3) { (b, rb, a, ra) } else { (a, ra, b, rb) };
+        let (ma, mb) = (res[a].monomer, res[b].monomer);
+        if (ra, rb) == (2, 1) && chain_type(ma) && chain_type(mb) && ma.polymer == mb.polymer && next[a].is_none() && prev[b].is_none() {
+            next[a] = Some((b, li));
+            prev[b] = Some(a);
+        } else if (ra, rb) == (3, 1)
+            && ma.polymer == PolymerType::Rna
+            && chain_type(ma)
+            && mb.role == Role::Branch
+            && branch[a].is_none()
+            && parent[b].is_none()
+        {
+            branch[a] = Some(b);
+            parent[b] = Some(a);
+        } else {
+            extra.push(li)
+        }
+    }
+    // Chains: from each start, or around a ring from its first-drawn monomer.
+    let mut chains: Vec<Vec<usize>> = vec![];
+    let mut done = vec![false; n];
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| res[i].first);
+    let walk = |s: usize, done: &mut Vec<bool>, extra: &mut Vec<usize>| {
+        let mut c = vec![];
+        let mut i = s;
+        loop {
+            done[i] = true;
+            c.push(i);
+            match next[i] {
+                Some((j, _)) if !done[j] => i = j,
+                Some((_, li)) => {
+                    extra.push(li); // ring closure
+                    break;
+                }
+                None => break,
+            }
+        }
+        c
+    };
+    for &s in &order {
+        if !done[s] && parent[s].is_none() && prev[s].is_none() {
+            chains.push(walk(s, &mut done, &mut extra))
+        }
+    }
+    for &s in &order {
+        if !done[s] && parent[s].is_none() {
+            chains.push(walk(s, &mut done, &mut extra))
+        }
+    }
+    chains.sort_by_key(|c| res[c[0]].first);
+    if !chains.iter().flatten().any(|&i| matches!(res[i].monomer.polymer, PolymerType::Peptide | PolymerType::Rna)) {
+        return Err("Not a biopolymer".into());
+    }
+    // Polymers with positions.
+    let mut counts: BTreeMap<PolymerType, usize> = BTreeMap::new();
+    let mut polymers = vec![];
+    let mut place: HashMap<usize, (usize, usize)> = HashMap::new();
+    for c in &chains {
+        let kind = res[c[0]].monomer.polymer;
+        let num = counts.entry(kind).or_default();
+        *num += 1;
+        let id = format!("{}{}", kind.name(), num);
+        let pidx = polymers.len();
+        let mut units: Vec<Unit> = vec![];
+        let mut pos = 0;
+        let mut cur: Vec<Elem> = vec![];
+        let mut cur_sugar = false;
+        let elem = |m: &Monomer, branch: bool| Elem { id: m.symbol.clone(), bracket: m.symbol.chars().count() != 1, branch, note: None };
+        for &i in c {
+            let m = res[i].monomer;
+            let sugar = m.has_r(3);
+            if kind == PolymerType::Rna && sugar && cur_sugar && !cur.is_empty() {
+                units.push(Unit::Plain(std::mem::take(&mut cur), None));
+                cur_sugar = false;
+            }
+            pos += 1;
+            place.insert(i, (pidx, pos));
+            cur.push(elem(m, false));
+            if let Some(b) = branch[i] {
+                pos += 1;
+                place.insert(b, (pidx, pos));
+                cur.push(elem(res[b].monomer, true));
+            }
+            cur_sugar |= sugar;
+            if kind != PolymerType::Rna || !sugar {
+                units.push(Unit::Plain(std::mem::take(&mut cur), None));
+                cur_sugar = false;
+            }
+        }
+        if !cur.is_empty() {
+            units.push(Unit::Plain(cur, None))
+        }
+        polymers.push(Polymer { kind, id, units, blob: String::new(), note: None });
+    }
+    // Connections, each written from its earlier end.
+    // (polymer, position, R) of each end.
+    type End = (usize, usize, u8);
+    let mut ends: Vec<(End, End)> = vec![];
+    for li in extra {
+        let (a, ra, b, rb) = links[li];
+        let (Some(&(pa, qa)), Some(&(pb, qb))) = (place.get(&a), place.get(&b)) else {
+            return Err("Not a biopolymer".into());
+        };
+        let (x, y) = ((pa, qa, ra), (pb, qb, rb));
+        ends.push(if (pa, qa) <= (pb, qb) { (x, y) } else { (y, x) });
+    }
+    ends.sort();
+    ends.dedup();
+    let connections = ends
+        .into_iter()
+        .map(|((pa, qa, ra), (pb, qb, rb))| Connection {
+            from: polymers[pa].id.clone(),
+            to: polymers[pb].id.clone(),
+            from_pos: qa.to_string(),
+            from_r: format!("R{ra}"),
+            to_pos: qb.to_string(),
+            to_r: format!("R{rb}"),
+            note: None,
+        })
+        .collect();
+    Ok(Helm { polymers, connections, groups: String::new(), annotation: String::new(), v2: true })
+}
+
+#[cfg(test)]
+mod debug_tests {
+    #[test]
+    #[ignore]
+    fn render_helm_pngs() {
+        let out = std::env::var("OUT").unwrap();
+        let lib = crate::monomers::Library::built_in();
+        for (name, h) in [
+            ("peptide", "PEPTIDE1{A.C.D.E.F.G.H.I.K.L.M.N}$$$$V2.0"),
+            ("cyclic", "PEPTIDE1{A.C.D.E.F.G}$PEPTIDE1,PEPTIDE1,1:R1-6:R2$$$V2.0"),
+            ("rna", "RNA1{R(A)P.R(C)P.R(G)P.R(U)}$$$$V2.0"),
+            ("insulin", "PEPTIDE1{G.I.V.E.Q.C.C.T.S.I.C.S.L.Y.Q.L.E.N.Y.C.N}|PEPTIDE2{F.V.N.Q.H.L.C.G.S.H.L.V.E.A.L.Y.L.V.C.G.E.R.G.F.F.Y.T.P.K.T}$PEPTIDE1,PEPTIDE1,6:R3-11:R3|PEPTIDE1,PEPTIDE2,7:R3-7:R3|PEPTIDE1,PEPTIDE2,20:R3-19:R3$$$V2.0"),
+        ] {
+            let d = crate::helm_build::structure(h, &lib).unwrap();
+            let Ok(png) = crate::imgexport::export(&d, crate::imgexport::ImageFormat::Png, true, crate::imgexport::ImageOptions { dpi: 40, transparent: false }) else { continue };
+            std::fs::write(format!("{out}/{name}.png"), png).unwrap();
+        }
+    }
+}

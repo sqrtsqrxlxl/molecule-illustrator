@@ -111,12 +111,20 @@ ChemDraw 23, checked by the lead in ChemDraw's own window. Sessions:
 - 2026-12-16 (reverse check 1): the resaves of that day's build. It found R1–R4.
 - 2026-12-17 (reverse check 2): the 36 Samples resaved by build c16e070, plus mapped_reaction.
 - 2026-12-17 (round-10 resaves): built from 6becc24, compared side by side with the originals.
+- 2026-12-17 (round-11 resaves): built from d498fd2, compared side by side with the originals, plus Bondpaper-written Document Properties files.
 
 Much of the 2026-12-17 time was lost when ChemDraw's streaming server hung, so tools/chemdraw_check.md part 2 is not complete. Still open: checklist B5 (the edited case), B7 (the CDX resaves), and C–G.
 
 ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1, rows 01–38): 1 of 38 is present, 33_document_properties (.cdx and .cdxml). `tests_r7_3` and `tests_r11_3` check it property by property.
 
-Bondpaper resaves of the Samples since round 11 have not been opened in the window yet. Their re-check list is in the round-11 package reports.
+The round-11 resaves (d498fd2) of Human Insulin, Cyclic Peptide, pBI Plasmid, Codon Triplets and Stereoisomerism are identical to the originals in the window. Nothing built in round 12 has been opened there yet. Round 12 asks for these checks (file lists in the round-12 package reports):
+
+- R12-2: ChemDraw 23's own CDX of the Samples read by Bondpaper and saved again as CDX: Human Insulin gel labels and leader arrows, pBI Plasmid marker leaders, the HIV Infections "CD4 / < 800" line break, the Carbon Hybridization arrow's source and target, the sequence display of Cyclic Peptide and Creatine Synthesis.
+- R12-3 and R12-4: Human Insulin, Codon Triplets, pBI Plasmid, Cyclic Peptide and Condensation resaved as CDXML and CDX: plate outline and region arcs as in the original, no Bondpaper attributes left on the root, the gel or the residue properties, and nothing changes when ChemDraw saves them again.
+- R12-W: the exported style sheets (.cds) apply with ChemDraw's values for the same preset, and the exported template sets (.ctp) open as template palettes with panes of the right size.
+- R12-H1: ChemDraw accepts the HELM that Bondpaper copies (insulin, a cyclic peptide, `[ac]`/`[am]` caps), and ChemDraw's own Copy As HELM of Human Insulin and Cyclic Peptide pastes into Bondpaper with the same formula.
+- R12-0: a caption whose line height ChemDraw's CDXML spells "3.90" keeps its spacing in a Bondpaper CDX.
+- R12-H2: a Bondpaper-written disulfide peptide (H-Cys-Tyr-Phe-Gln-Asn-Cys-OH), a numbered cyclic peptide and a DNA strand (written without `SequenceType`), each as CDXML and CDX: three-letter residue labels in a zig-zag row, the disulfide bracket, the visible N-terminal H, residue IDs where Bondpaper puts them, that ChemDraw's own Expand gives the disulfide, and that ChemDraw accepts residue nodes without `BeginAttach`/`EndAttach`/`ConnectionOrder`. Regenerate the files with `cargo test --release write_biopolymer_check_files -- --ignored --nocapture` and `BONDPAPER_CHECK_DIR` set.
 
 "Not recorded" means that column was not noted in that session.
 
@@ -137,3 +145,6 @@ Bondpaper resaves of the Samples since round 11 have not been opened in the wind
 | PTEN Pathway (6becc24 resave) | not recorded | not recorded | yes | |
 | Solid-phase Peptide Synthesis (6becc24 resave) | not recorded | not recorded | yes | |
 | Endocrine System (6becc24 resave) | not recorded | not recorded | yes | |
+| Human Insulin, Cyclic Peptide, pBI Plasmid, Stereoisomerism (d498fd2 resaves) | not recorded | not recorded | yes | Identical to the originals: the R5, R8, R9 and R10 fixes are confirmed in the window. |
+| Codon Triplets (d498fd2 resave) | not recorded | not recorded | yes | The offset plasmid regions are identical. |
+| Document Properties written by Bondpaper (CDX and CDXML) | yes | — | yes | Every type and rule, negative and tiny numbers, & < > " é ° list correctly in File ▸ Document Properties. ChemDraw blocks Save on an empty Required value (Edit / Cancel) and saves silently with an empty Recommended one; Bondpaper does the same since 6ca22b5. |

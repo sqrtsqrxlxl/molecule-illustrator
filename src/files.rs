@@ -173,6 +173,7 @@ impl Doc {
                 .any(|a| !a.valid() || !valid(a.0) || !valid(a.1))
             || !crate::symbols::valid(&d)
             || !crate::annotate::valid(&d)
+            || !d.display.bio.valid()
         {
             return Err("Unsupported atom, charge, size or coordinate".into());
         }
@@ -619,6 +620,7 @@ impl Doc {
         crate::cdxml_compat::read_colored_areas(root, &mut d, &map, &colors, &mut skipped);
         crate::highlight_xml::read(root, &mut d, &map, &colors);
         crate::residue_labels::read(root, &mut d, &map);
+        crate::biopoly::read(root, &mut d);
         for &k in paired_away.iter().rev() {
             crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, k)
         }

@@ -272,6 +272,18 @@ pub enum Cmd {
     StackedBelow,
     // R9-6: View ▸ 3D Preview (`crate::preview3d`).
     Preview3d,
+    // R12-H2: biopolymer editing (`crate::biopoly`).
+    MonomerPalette,
+    BioCyclize,
+    BioCrossLink,
+    BioExpandResidues,
+    BioContractResidues,
+    BioCleanUp,
+    BioTermini,
+    BioResidueIds,
+    BioColorByType,
+    BioZigZag,
+    BioBlocks,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -507,6 +519,17 @@ pub const TABLE: &[Row] = {
         (AtomProperties, M::Structure, "Atom Properties…", None),
         (BondProperties, M::Structure, "Bond Properties…", None),
         (ExpandLabel, M::Structure, "Expand Label", None),
+        (MonomerPalette, M::Structure, "Monomers…", None),
+        (BioCyclize, M::Structure, "Cyclize Sequence", None),
+        (BioCrossLink, M::Structure, "Add Cross-link", None),
+        (BioExpandResidues, M::Structure, "Expand Residues", None),
+        (BioContractResidues, M::Structure, "Contract Residues", None),
+        (BioCleanUp, M::Structure, "Biopolymer Clean Up", None),
+        (BioTermini, M::Structure, "Show Terminal Groups", None),
+        (BioResidueIds, M::Structure, "Show Residue Numbers", None),
+        (BioColorByType, M::Structure, "Color by Monomer Type", None),
+        (BioZigZag, M::Structure, "Zig-zag Residues", None),
+        (BioBlocks, M::Structure, "Number Residue Blocks", None),
         (ContractLabel, M::Structure, "Contract Label…", None),
         (DefineNickname, M::Structure, "Define Nickname…", None),
         (HelpContents, M::Help, "Contents", k(N, N, N, K::F1)),
@@ -736,6 +759,7 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::PeakAssign => "Assign Peak",
         Tool::Plasmid => "Plasmid Map",
         Tool::Integrate => "Integrate",
+        Tool::Monomer => "Monomer",
         Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
         Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
         Tool::Query(_) => "Stereo Flag",
@@ -755,7 +779,9 @@ pub fn mol_v3000(d: &Doc) -> crate::files::Result<String> {
 }
 
 /// A single linear HELM polymer such as `PEPTIDE1{A.C.G}$$$$` or
-/// `RNA1{R(A)P.R(U)}$$$$V2.0`.
+/// `RNA1{R(A)P.R(U)}$$$$V2.0`. Paste Special ▸ HELM now reads full HELM
+/// through `crate::helm` (R12-H1); this reader remains for its tests.
+#[cfg(test)]
 pub fn parse_helm(text: &str) -> crate::files::Result<(Vec<char>, crate::sequence::Kind)> {
     use crate::sequence::Kind;
     let t = text.trim();
@@ -1061,10 +1087,8 @@ impl Editor {
         let t = text.trim();
         let d = match cmd {
             Cmd::PasteSmiles => Doc::from_smiles(crate::names::lookup(t).unwrap_or(t))?,
-            Cmd::PasteHelm => {
-                let (seq, kind) = parse_helm(t)?;
-                Doc::from_smiles(&crate::sequence::smiles(&seq, kind))?
-            }
+            // Full HELM 2.0 with the monomer library (R12-H1).
+            Cmd::PasteHelm => crate::helm_build::structure(t, crate::monomers::global())?,
             Cmd::PasteFastaPeptide => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Peptide)?,
             Cmd::PasteFastaDna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Dna)?,
             Cmd::PasteFastaRna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Rna)?,
@@ -1158,6 +1182,11 @@ impl Editor {
             }
             ClearReactionNumbers => self.doc.has_reaction_numbers(),
             ClearReactionMap => self.doc.atoms.iter().any(|a| a.map != 0),
+            // Biopolymer commands need a sequence in the drawing (R12-H2).
+            BioCyclize | BioExpandResidues | BioCleanUp | BioTermini | BioResidueIds | BioColorByType | BioZigZag
+            | BioBlocks => !crate::biopoly::chains(&self.doc).is_empty(),
+            BioCrossLink => self.selection.atoms.iter().filter(|&&i| crate::biopoly::is_residue(&self.doc, i)).count() == 2,
+            BioContractResidues => !self.doc.atoms.is_empty(),
             _ => true,
         }
     }
@@ -1173,6 +1202,13 @@ impl Editor {
             AtomBar => p.show_atom_bar,
             AnalysisPanel => self.analysis_open,
             NmrWindow => self.nmr.open,
+            // Sequence display settings (R12-H2).
+            MonomerPalette => self.bio.open,
+            BioTermini => self.doc.display.bio.termini,
+            BioResidueIds => self.doc.display.bio.ids,
+            BioColorByType => self.doc.display.bio.color_by_type,
+            BioZigZag => self.doc.display.bio.zigzag,
+            BioBlocks => self.doc.display.bio.blocks,
             FixedLengths => self.bond_tools.fixed_lengths,
             FixedAngles => self.bond_tools.fixed_angles,
             ShowStereo => self.stereo.show,
@@ -1527,6 +1563,23 @@ impl Editor {
             GettingStarted => self.getting_started(ctx),
             Welcome => self.r55.welcome = !self.r55.welcome,
             Splitter => crate::splitter::toggle(self),
+            // Biopolymer editing (R12-H2, `crate::biopoly`).
+            MonomerPalette => {
+                self.bio.open = !self.bio.open;
+                if self.bio.open {
+                    self.tool = Tool::Monomer
+                }
+            }
+            BioCyclize => self.bio_cyclize(),
+            BioCrossLink => self.bio_cross_link(),
+            BioExpandResidues => self.bio_expand(),
+            BioContractResidues => self.bio_contract(),
+            BioCleanUp => self.bio_clean_up(),
+            BioTermini => self.bio_toggle(crate::biopoly::Setting::Termini),
+            BioResidueIds => self.bio_toggle(crate::biopoly::Setting::Ids),
+            BioColorByType => self.bio_toggle(crate::biopoly::Setting::Colors),
+            BioZigZag => self.bio_toggle(crate::biopoly::Setting::ZigZag),
+            BioBlocks => self.bio_toggle(crate::biopoly::Setting::Blocks),
             Preview3d => self.preview3d.open = !self.preview3d.open,
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {

@@ -524,6 +524,13 @@ pub fn read(
     original: &str,
 ) {
     if root.attribute("BondpaperRxnAutonumberStyle").is_some() && root.attribute("BondpaperSource").is_none() {
+        // Display Warnings off is Bondpaper's own setting too (R12-W: it
+        // was lost on reading Bondpaper's own files).
+        for n in root.descendants().filter(|n| n.has_tag_name("n") && n.attribute("IgnoreWarnings") == Some("yes")) {
+            if let Some(a) = n.attribute("id").and_then(|id| map.get(id)).and_then(|&i| d.atoms.get_mut(i)) {
+                a.warn_off = true
+            }
+        }
         return;
     }
     let mut src = Source {
@@ -960,6 +967,12 @@ fn root_edit(xml: &str, root: roxmltree::Node, d: &Doc, edits: &mut Vec<(usize, 
         let before = attrs.len();
         attrs.retain(|a| !(a.0.starts_with("RxnAutonumber") && attr(&src.root, &a.0).is_none()));
         changed |= attrs.len() != before
+    }
+    // R12-4: no Bondpaper markers on a ChemDraw document that reads back
+    // the same without them.
+    if crate::clean_attrs::drop_root_markers(d, &attrs) {
+        attrs.retain(|a| !crate::clean_attrs::ROOT_MARKERS.contains(&a.0.as_str()));
+        changed = true
     }
     if changed {
         let start = root.range().start;

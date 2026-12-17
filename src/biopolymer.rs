@@ -359,13 +359,18 @@ pub fn recognize(d: &Doc) -> Option<(Vec<char>, Kind)> {
 }
 
 /// HELM notation of every structure in `d` (Copy As HELM, Ctrl+Alt+E).
+/// Monomers are recognised with the HELM monomer library
+/// (`crate::helm_read`, R12-H1); the standard-residue recogniser stays as
+/// a fallback.
 pub fn helm_text(d: &Doc) -> Result<String> {
-    helm_with(d, recognize)
+    crate::helm_read::helm_of(d).or_else(|e| helm_with(d, recognize).map_err(|_| e))
 }
 /// Copy As HELM (Natural Analog): modified residues as their natural
 /// analogs, unknown ones as X (peptide) or N (nucleotide).
 pub fn helm_natural_analog(d: &Doc) -> Result<String> {
-    helm_with(d, recognize_analog)
+    // Library monomers (R12-H1) first: a modified residue the library knows
+    // is written as its natural analog; otherwise the skeleton matcher.
+    crate::helm_read::natural_analog_of(d).or_else(|_| helm_with(d, recognize_analog))
 }
 /// Puts Edit ▸ Copy As ▸ HELM (Natural Analog) after HELM (R4-8).
 pub fn copy_as_extras(v: &mut [crate::menus::Item]) {

@@ -3,7 +3,8 @@
 //! Whole Number or a Decimal and has a rule, Required, Recommended or
 //! Optional. The dialog shows a status per row and sorts by any column.
 //! Save holds back while a Required property is empty or a value does not
-//! match its type; an empty Recommended property asks before saving (R11-3).
+//! match its type; an empty Recommended property is only marked, as
+//! ChemDraw 23 saves silently with one (window, 2026-12-17).
 //!
 //! In CDXML and CDX properties are written in ChemDraw's own form (R11-3,
 //! checked against a file saved by ChemDraw 23): a `<DocumentProperties>`

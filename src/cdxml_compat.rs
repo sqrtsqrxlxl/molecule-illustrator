@@ -1273,7 +1273,11 @@ fn arc_points(n: roxmltree::Node, tail: V, head: V, scale: f32) -> Option<Vec<V>
 /// not read, as opening a file does.
 pub fn paste_status(incoming: &crate::clipboard::Incoming) -> String {
     let unread = match incoming {
-        crate::clipboard::Incoming::Cdx(b) => crate::cdx::to_cdxml(b).ok().and_then(|t| crate::savefmt::unread_cdxml(&t)),
+        crate::clipboard::Incoming::Cdx(b) => {
+            // (R12-2: CDX properties the reader has no decoding for count too.)
+            let list: Vec<String> = crate::cdx::to_cdxml(b).ok().and_then(|t| crate::savefmt::unread_cdxml(&t)).into_iter().chain(crate::cdx::unread_note(b)).collect();
+            (!list.is_empty()).then(|| list.join(", "))
+        }
         crate::clipboard::Incoming::Text(t) if t.contains("<CDXML") => crate::savefmt::unread_cdxml(t),
         _ => None,
     };

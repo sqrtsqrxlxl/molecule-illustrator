@@ -1,6 +1,6 @@
 # Scope
 
-Bondpaper aims to give ChemDraw's drawing, chemistry and document features with its own interface. It reads and writes ChemDraw's CDXML and CDX files, including the documents that ship with ChemDraw. The items below are deliberately not replicated. Each one is either ChemDraw's interface rather than a feature, part of another product or service, operating-system integration, or an obsolete format. The tracker in [parity.md](parity.md) lists what is implemented and what is still owed.
+Bondpaper aims to give ChemDraw's drawing, chemistry, biopolymer and document features with its own interface. It reads and writes ChemDraw's CDXML and CDX files, including the documents that ship with ChemDraw. The items under "Not replicated" are deliberately left out. Each one is either ChemDraw's interface rather than a feature, part of another product or service, operating-system integration, or an obsolete format. The tracker in [parity.md](parity.md) lists what is implemented and what is still owed.
 
 ## Not replicated
 
@@ -31,7 +31,6 @@ These are services of the platform, not drawing features. Embedding itself is co
 
 - SKC, TGF, CT, MSM, SMD and CHM.
 - SLN and 3MF.
-- Writing ChemDraw .cds style sheets and .ctp templates (reading them is supported).
 
 These formats are no longer in common use or are meant for 3D printing.
 
@@ -41,17 +40,29 @@ These formats are no longer in common use or are meant for 3D printing.
 
 These exist to build queries for 3D database searches. Bondpaper does not search databases.
 
-## Deferred
+## In scope, partly covered
 
-### HELM and biomolecule tooling
+These are ChemDraw features Bondpaper owes. Since round 12 the goal has no small-molecule qualifier, so biopolymer tooling and writing ChemDraw's style sheets and templates are in scope.
 
-- The HELM monomer toolbar and in-place sequence editing.
-- The Biomolecule Editor, biopolymer clean-up and display settings, and monomer libraries.
+### Biopolymers and HELM
 
-This is ChemDraw Professional's biologics tooling and is a product of its own. Bondpaper has the Sequence dialog, HELM and FASTA copy and paste, and bead and full-atom sequences, but not this editor. Until it is done, Bondpaper's parity claim covers small-molecule ChemDraw.
+Delivered:
 
-### Partly covered
+- The Sequence dialog, FASTA paste, and bead and full-atom sequences for peptides, DNA and RNA.
+- Monomer libraries (R12-H1): Bondpaper's own natural set of 32 hand-written monomers, then, read only at run time, the monomer files of an installed ChemDraw and a user file.
+- Full HELM 2.0 copy and paste (R12-H1): Edit ▸ Paste Special ▸ HELM draws every atom of linear and cyclic peptides, disulfides, RNA and DNA with branches, CHEM linkers, caps and repeats. Edit ▸ Copy As ▸ HELM and HELM (Natural Analog) recognise library monomers by graph matching and write chains, branches and connections, including a disulfide between neighbouring cysteines (R12-0).
+- Biopolymer editing residue by residue (R12-H2): the Monomer tool and Monomers window, typed sequences, insert, delete and replace, cyclisation, disulfide cross-links, Expand and Contract Residues, Biopolymer Clean Up and the residue display settings, written in ChemDraw's sequence form.
+
+Still open:
+
+- The Biomolecule Editor and the Monomer Manager.
+- The limits of the editing: Contract Residues reads peptide chains whose links are rings and disulfides, a cross-link only joins two thiol residues, and DNA and RNA chains are written without `SequenceType`. The parity table lists the rest.
+- HELM paste draws all atoms, not ChemDraw's contracted residue labels.
+- Copy As HELM does not recognise thioether or ester linkers. Repeat ranges, BLOB polymers and `?` positions are refused with a message.
+
+### Other features
 
 - Plasmid maps are done (R7-6): the Plasmid map tool, the Plasmid bar and the map's context menu add, move, resize, restyle, recolour, name and delete regions and markers and set the base pairs. Region names are a Bondpaper attribute that ChemDraw does not show.
-- Document Properties follow ChemDraw's model (R10-4): String, Whole Number and Decimal values, the rules Required, Recommended and Optional, a status column and sortable columns, and Save waits for an empty Required property and asks about an empty Recommended one. Since R11-3 they travel in ChemDraw's own CDXML and CDX form, taken from a file saved by ChemDraw (fixture 33), so ChemDraw's properties are read and written back exactly (fixture 33, byte-identical CDX subtree); that ChemDraw lists a Bondpaper-written file's properties is not yet confirmed in ChemDraw's window; Bondpaper's older `<property>` page elements are still read.
+- Document Properties follow ChemDraw's model (R10-4): String, Whole Number and Decimal values, the rules Required, Recommended and Optional, a status column and sortable columns. Save waits for an empty Required property; an empty Recommended one is only marked, as ChemDraw does with its default settings. Since R11-3 they travel in ChemDraw's own CDXML and CDX form, taken from a file saved by ChemDraw (fixture 33), so ChemDraw's properties are read and written back exactly (byte-identical CDX subtree). ChemDraw lists the properties of a Bondpaper-written file correctly (window, 2026-12-17). Bondpaper's older `<property>` page elements are still read.
+- ChemDraw style sheets (.cds) and template documents (.ctp) are read and, since R12-W, written: File ▸ Style Sheets ▸ Export as ChemDraw Style Sheet… and File ▸ ChemDraw Items ▸ Export Template Set as ChemDraw Templates. Bondpaper reads back what it wrote, and every installed .cds and .ctp survives read, write and read unchanged. That ChemDraw applies the exported sheets and shows the exported template grids as its own has not yet been checked in ChemDraw. A drawing-size page is written as A4 (a style sheet has no drawing to fit), and captions inside templates are not yet read.
 - Spectra are done for 1D data (R7-6): JCAMP-DX and SPC import, peaks and atom assignment, integrals, overlays and Mass Spec Analysis. Still not done: 2D spectra, baseline correction and editing the trace itself; ChemDraw shows only the main trace of an overlaid spectrum and does not show Bondpaper's integrals.

@@ -104,7 +104,11 @@ pub(crate) const DEFAULTS: &[(&str, &str, &str)] = &[
 /// as (kind, attribute, reason). A kind matches its last path parts
 /// (`group` matches `page/group`); `cdx:` limits it to the CDX path.
 pub(crate) const ALLOWED: &[(&str, &str, &str)] = &[
-    ("*", "Bondpaper*", "Bondpaper's private attributes: ChemDraw ignores unknown attributes, Bondpaper reads them back"),
+    // R12-4: the only private attribute a resave of an unchanged ChemDraw
+    // document still adds. ChemDraw's own CDX stores the wrap width in
+    // whole points (its CDX of Condensation has 107 for the CDXML's
+    // 106.70), so the exact width cannot be said in ChemDraw's vocabulary.
+    ("cdx:t", "BondpaperWordWrapWidth", "a caption's fractional wrap width, which CDX's whole-point WordWrapWidth cannot hold (R12-4)"),
     ("graphic", "#lost-superseded", "a legacy graphic kept for readers older than the arrow or bracket that supersedes it: ChemDraw draws the superseding object, which is kept"),
     ("fragment", "BoundingBox", "a container's bounds: derived from its members, recomputed by ChemDraw"),
     ("group", "BoundingBox", "a container's bounds: derived from its members, recomputed by ChemDraw"),
@@ -125,10 +129,8 @@ pub(crate) const OTHERS: &[(&str, &str, &str)] = &[
 /// show (summed over both paths): the test fails when one grows or a new
 /// one appears.
 pub(crate) const KNOWN: &[(&str, &str, usize, &str)] = &[
-    ("plasmidregion", "BoundingBox", 190, "plasmid regions (Codon Triplets, pBI): bounds rebuilt from the region's outline, without ChemDraw's arrowhead allowance"),
-    ("plasmidregion", "MajorAxisEnd3D", 8, "Codon Triplets offset regions: ring radius + RegionOffset rounds to within 0.02 pt of ChemDraw's stored axis"),
-    ("plasmidregion", "MinorAxisEnd3D", 10, "as above, the minor axis"),
-    ("gepplate", "BoundingBox", 2, "Human Insulin gel: Bondpaper writes no plate bounds (ChemDraw's include the scale labels)"),
+    // (R12-3 emptied it: plasmid regions and gel plates keep ChemDraw's
+    // derived bounds and axes while unchanged, `crate::kept_geometry`.)
 ];
 
 struct Side<'a> {
@@ -798,13 +800,14 @@ fn chemdraw_corpus_keeps_every_attribute() {
 #[test]
 fn allowlist_stays_small() {
     assert!(ALLOWED.len() <= 8, "{}", ALLOWED.len());
-    assert!(KNOWN.len() <= 12, "{}", KNOWN.len());
+    assert!(KNOWN.is_empty(), "{}", KNOWN.len());
     for (k, a, why) in ALLOWED.iter().chain(OTHERS) {
         assert!(!k.is_empty() && !a.is_empty() && why.len() > 20, "{k} {a}");
     }
-    // No entry hides chemistry or colour wholesale.
+    // No entry hides chemistry or colour wholesale, nor Bondpaper's
+    // private attributes (R12-4: each one is listed with its proof).
     for (k, a, _) in ALLOWED {
-        assert!(*k != "*" || a.starts_with("Bondpaper"), "{k} {a}");
+        assert!(*k != "*" && !a.ends_with('*'), "{k} {a}");
         assert!(!matches!(*a, "*" | "color" | "bgcolor" | "Element" | "Charge" | "Order" | "#text" | "#runs" | "#lost" | "#Z-order"), "{k} {a}");
     }
 }
