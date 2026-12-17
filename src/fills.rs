@@ -43,6 +43,12 @@ pub struct Look {
     /// symbols among the shapes (R8-V, `crate::visual_fix`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub z: Option<i64>,
+    /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
+    #[serde(skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
+    /// Individual Definition (R9-5, `crate::pagedef_user`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_def: Option<crate::pagedef::PageDef>,
 }
 impl Look {
     pub fn is_default(&self) -> bool {

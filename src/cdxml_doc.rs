@@ -156,28 +156,33 @@ pub fn write(d: &Doc) -> String {
         let at = s.rfind('>').unwrap_or(s.len());
         s.insert_str(at, &format!(r#" BondpaperBondLength="{}""#, num(st.bond_length)))
     }
-    // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial.
-    s += &crate::fonts::cdxml_table(d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)));
-    let (lo, hi) = d.bounds();
+    // Page and coordinates: a ChemDraw document keeps its own, a new
+    // drawing gets the pages it needs (R9-R).
+    let place = crate::resave::place(d, k);
+    let at = s.rfind('>').unwrap_or(s.len());
+    let extra = crate::resave::root_attrs(d, &s, &place.bounds);
+    s.insert_str(at, &extra);
+    // Caption typefaces (WP-B Text ▸ Font); id 3 is always Arial. A
+    // ChemDraw document keeps its label and caption fonts (R9-R).
+    let (label_font, caption_font) = crate::resave::doc_fonts(d);
+    for (name, font) in [("LabelFont", &label_font), ("CaptionFont", &caption_font)] {
+        if let Some(f) = font {
+            s = s.replacen(&format!(r#" {name}="3""#), &format!(r#" {name}="{}""#, crate::fonts::cdxml_id(Some(f))), 1)
+        }
+    }
+    s += &crate::fonts::cdxml_table(
+        d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)).chain([label_font.as_deref(), caption_font.as_deref()]),
+    );
     let insert = s.len();
-    let size = (hi - lo) * k + V::splat(90.);
-    // Page coordinates start at the drawing's corner, except for a drawing
-    // that reaches across most of the ±1e6 range: read back from 0 it would
-    // pass the limit, so it is written centred on the origin instead. The
-    // reader keeps Bondpaper's bond length (`model_bond`), so the drawing
-    // reads back at its own size.
-    let origin = if (hi - lo).max_elem() + 2000. >= crate::insert::COORD_LIMIT { (lo + hi) * 0.5 } else { lo };
-    let at = |p: V| (p - origin) * k + V::splat(45.);
+    // The reader keeps Bondpaper's bond length (`model_bond`), so the
+    // drawing reads back at its own size.
+    let (origin, offset) = (place.origin, place.offset);
+    let at = |p: V| (p - origin) * k + offset;
     let pos = |p: V| {
         let v = at(p);
         format!("{:.4} {:.4}", v.x, v.y)
     };
-    s += &format!(
-        r#"<page id="1" BoundingBox="0 0 {} {}"{}>"#,
-        num(size.x.max(540.)),
-        num(size.y.max(720.)),
-        crate::cdxml_attrs::page_attrs(d)
-    );
+    s += &format!(r#"<page id="1"{}>"#, place.page);
     // Shown CIP descriptors written as object tags (R7-1).
     let stereo = crate::cdxml_attrs::Stereo::new(d);
     // Items: (xml, members); nickname and formula labels are nodes with an
@@ -197,9 +202,12 @@ pub fn write(d: &Doc) -> String {
             continue;
         }
         let frag = next;
-        let mut x = format!(r#"<fragment id="{next}">"#);
+        // Parts of one ChemDraw fragment stay one fragment (R9-R).
+        let group = crate::resave::fragment_atoms(d, i, &seen);
+        // Kept fragment attributes (R9-R).
+        let fh = group.iter().map(|&j| crate::resave::fragment_handle(d, j)).find(|&h| h != 0).unwrap_or(0);
+        let mut x = format!(r#"<fragment id="{next}"{}>"#, crate::resave::keep_marker(d, fh));
         next += 1;
-        let group = d.component(i);
         for &j in &group {
             seen[j] = true;
             fragment_of[j] = frag;
@@ -207,7 +215,9 @@ pub fn write(d: &Doc) -> String {
             let written = crate::labeltext::t_xml(d, j, &pos, &crate::cdxml_attrs::label_t_attrs(&d.atoms[j]), &mut colors);
             if let Some(xml) = labels.node(j, &pos, &mut next, written.as_deref()) {
                 let xml = crate::cdxml_attrs::decorate_label_node(d, j, xml, &pos, &stereo, k);
-                x += &crate::highlight_xml::insert(xml, &crate::highlight_xml::atom_attr(d, j, &mut colors));
+                let mut xml = crate::highlight_xml::insert(xml, &crate::highlight_xml::atom_attr(d, j, &mut colors));
+                crate::resave::insert_attrs(&mut xml, &crate::resave::node_extra(d, j));
+                x += &xml;
                 continue;
             }
             let inner = written.unwrap_or_default() + &crate::cdxml_attrs::node_children(d, j, &pos, &stereo, k);
@@ -221,7 +231,7 @@ pub fn write(d: &Doc) -> String {
                 color_attribute(d.atoms[j].color, &mut colors),
                 crate::objsettings::atom_cdxml(d, j),
                 crate::cdxml_attrs::node_attrs(d, j),
-                crate::highlight_xml::atom_attr(d, j, &mut colors),
+                crate::highlight_xml::atom_attr(d, j, &mut colors) + &crate::resave::node_extra(d, j),
                 if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</n>") }
             )
         }
@@ -237,7 +247,7 @@ pub fn write(d: &Doc) -> String {
                     color_attribute(d.meta(bi).color, &mut colors),
                     crate::objsettings::bond_cdxml(d, bi),
                     crate::cdxml_attrs::bond_attrs(d, bi),
-                    crate::highlight_xml::bond_attr(d, bi, &mut colors),
+                    crate::highlight_xml::bond_attr(d, bi, &mut colors) + &crate::resave::bond_extra(d, bi),
                     if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</b>") }
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);
@@ -260,7 +270,10 @@ pub fn write(d: &Doc) -> String {
             let (ty, private, represents) = symbol_names(sym.kind);
             let c = at(sym.pos(d));
             let c = format!("{} {}", num(c.x), num(c.y));
-            x += &format!(r#"<graphic id="{next}" BoundingBox="{c} {c}" GraphicType="Symbol""#);
+            x += &format!(r#"<graphic id="{next}" BoundingBox="{c} {c}" GraphicType="Symbol" BondpaperLayer="symbol""#);
+            if let Some(z) = sym.z {
+                x += &format!(r#" BondpaperZ="{z}""#)
+            }
             if let Some(t) = ty {
                 x += &format!(r#" SymbolType="{t}""#)
             }
@@ -270,6 +283,7 @@ pub fn write(d: &Doc) -> String {
             if sym.n != 0 {
                 x += &format!(r#" BondpaperRank="{}""#, sym.n)
             }
+            x += &color_attribute(crate::symbol_ink::color(d, sym), &mut colors);
             x += ">";
             for r in represents {
                 x += &format!(r#"<represent object="{}" attribute="{r}"/>"#, sym.atom + 2)
@@ -285,7 +299,7 @@ pub fn write(d: &Doc) -> String {
             let (c, rad) = ring_circle(d, r);
             let (a, b) = (at(c - V::splat(rad)), at(c + V::splat(rad)));
             x += &format!(
-                r#"<graphic id="{next}" BoundingBox="{} {} {} {}" GraphicType="Oval" OvalType="Circle" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0" LineWidth="{}"/>"#,
+                r#"<graphic id="{next}" BondpaperLayer="ring" BoundingBox="{} {} {} {}" GraphicType="Oval" OvalType="Circle" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0" LineWidth="{}"/>"#,
                 num(a.x),
                 num(a.y),
                 num(b.x),
@@ -308,7 +322,7 @@ pub fn write(d: &Doc) -> String {
         let (a, b) = (at(r.min.to_vec2()), at(r.max.to_vec2()));
         items.push((
             format!(
-                r#"<graphic id="{next}" BoundingBox="{} {} {} {}" GraphicType="Symbol" SymbolType="Plus"/>"#,
+                r#"<graphic id="{next}" BondpaperLayer="symbol" BoundingBox="{} {} {} {}" GraphicType="Symbol" SymbolType="Plus"/>"#,
                 num(a.x),
                 num(a.y),
                 num(b.x),
@@ -320,12 +334,18 @@ pub fn write(d: &Doc) -> String {
     }
     // Stoichiometry grids (R4-2).
     for g in 0..d.grids.len() {
-        items.push((crate::stoich::to_cdxml(d, g, &mut next, &at, k), vec![]));
+        let mut xml = crate::stoich::to_cdxml(d, g, &mut next, &at, k);
+        crate::resave::insert_attrs(&mut xml, r#" BondpaperLayer="top""#);
+        items.push((xml, vec![]));
     }
     for (i, note) in d.notes.iter().enumerate() {
         // ChemDraw places a caption by its first baseline (R8-T).
         let anchor = note.baseline_anchor(d.style.caption);
-        items.push((note.xml(&pos(anchor), next, d.style, &mut colors), vec![(Kind::Note, i)]));
+        let mut xml = note.xml(&pos(anchor), next, d.style, &mut colors);
+        crate::resave::insert_attrs(&mut xml, &crate::resave::object_marker(d, note.2.keep, note));
+        crate::resave::insert_attrs(&mut xml, &crate::pagedef_user::attr(note.2.page_def));
+        crate::resave::insert_attrs(&mut xml, &crate::node_display::line_heights_attr(&note.2.chem_heights));
+        items.push((xml, vec![(Kind::Note, i)]));
         note_ids.push(next);
         next += 1;
     }
@@ -349,7 +369,9 @@ pub fn write(d: &Doc) -> String {
         }
         items.push((
             format!(
-                r#"<arrow id="{next}" Tail3D="{} 0" Head3D="{} 0" {props}/>"#,
+                r#"<arrow id="{next}"{}{} Tail3D="{} 0" Head3D="{} 0" {props}/>"#,
+                crate::resave::object_marker(d, arrow.5.keep, &d.arrows[i]),
+                crate::pagedef_user::attr(arrow.5.page_def),
                 pos(arrow.0),
                 pos(arrow.1)
             ),
@@ -362,7 +384,7 @@ pub fn write(d: &Doc) -> String {
     let mut figure_ids = vec![0; d.figures.len()];
     for (i, f) in d.figures.iter().enumerate() {
         // Bio shapes and plasmid maps number their own elements (R6-5).
-        let xml = match &f.bio {
+        let mut xml = match &f.bio {
             Some(b) => crate::bioshapes::to_xml(f, b, &mut next, &at, k, &mut colors),
             None => {
                 next += 1;
@@ -370,6 +392,8 @@ pub fn write(d: &Doc) -> String {
                 crate::figure_xml::to_xml(f, next - 1, &at, k, &mut colors)
             }
         };
+        crate::resave::insert_attrs(&mut xml, &crate::resave::object_marker(d, f.look.keep, f));
+        crate::resave::insert_attrs(&mut xml, &crate::pagedef_user::attr(f.look.page_def));
         items.push((xml, vec![(Kind::Figure, i)]));
     }
     for (item, j) in under {
@@ -471,11 +495,13 @@ pub fn write(d: &Doc) -> String {
     emit(d, None, &items, &home, &mut next, &mut s, 0);
     s += &crate::cdxml_compat::schemes_xml(d, &fragment_of, &note_ids, &arrow_ids, &plus_ids, &mut next);
     // Mapped reactions and linked captions (R7-1).
-    s += &crate::cdxml_attrs::page_xml(d, &fragment_of, &note_ids, &bond_ids, &arrow_ids, &plus_ids, &mut next);
+    s += &crate::cdxml_attrs::page_xml(d, &fragment_of, &note_ids, &bond_ids, &arrow_ids, &plus_ids, &mut next, &at);
     if !d.notes.is_empty() || !d.figures.is_empty() || colors.len() > 2 {
         s.insert_str(insert, &crate::captions::color_table(&colors));
     }
-    s + &crate::docprops::cdxml(d, &mut next) + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>"
+    let s = s + &crate::docprops::cdxml(d, &mut next) + "</page>" + &crate::annotate::cdxml_document(d, &mut next) + "</CDXML>";
+    // Drawing order and kept attributes (R9-R).
+    crate::resave::finish(s, d)
 }
 
 // ------------------------------------------------------------------ reading
@@ -653,7 +679,8 @@ pub fn finish(
             if bb.len() != 4 {
                 continue;
             }
-            let c = vec2(bb[0] + bb[2], bb[1] + bb[3]) * 0.5 * scale;
+            // A charge or electron sits at the box's first point (R9-V).
+            let c = crate::symbol_ink::position(kind, &bb) * scale;
             let linked = n
                 .children()
                 .filter(|r| r.has_tag_name("represent"))
@@ -672,6 +699,7 @@ pub fn finish(
                 offset: c - d.atoms[atom].p,
                 n: n.attribute("BondpaperRank").and_then(|v| v.parse().ok()).unwrap_or(0),
                 z: crate::visual_fix::z_attr(n),
+                ink: crate::symbol_ink::read(n, colors),
             });
             continue;
         }

@@ -1009,6 +1009,11 @@ impl Doc {
     /// Sets atom `i` from typed label text, with valence-aware hydrogens.
     pub fn set_label(&mut self, i: usize, text: &str) {
         let text = text.trim();
+        // A residue given another label no longer holds the aligned inner
+        // labels kept from its ChemDraw fragment (R8-4).
+        if self.atoms[i].e != text {
+            crate::residue_labels::relabeled(self, i)
+        }
         if text.is_empty() {
             let a = &mut self.atoms[i];
             a.relabel("C");

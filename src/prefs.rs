@@ -194,6 +194,15 @@ pub struct Prefs {
     /// of the retained names ("acetic acid", `crate::name_style`).
     #[serde(default)]
     pub systematic_names: bool,
+    // ------------------------------------------------ R9-4
+    /// "Don't ask again" on the Register for Office notice
+    /// (`crate::office_notice`).
+    #[serde(default)]
+    pub office_notice_off: bool,
+    /// The last User Defined page definition set in Page Setup (R9-5,
+    /// `crate::pagedef_user`).
+    #[serde(default)]
+    pub page_user_def: Option<crate::pagedef_user::UserDef>,
 }
 /// Save formats offered by Open/Save ▸ default save format.
 pub const SAVE_FORMATS: [(&str, &str); 3] = [
@@ -276,6 +285,8 @@ impl Default for Prefs {
             template_strips: vec![],
             chemdraw_items_dir: None,
             systematic_names: false,
+            office_notice_off: false,
+            page_user_def: None,
         }
     }
 }

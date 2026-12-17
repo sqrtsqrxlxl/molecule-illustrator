@@ -373,7 +373,8 @@ pub fn has_depth(d: &Doc) -> bool {
 /// drawing has depth. Computed once per drawing pass, not per atom or bond
 /// (R5 review: the per-call scan made rendering quadratic).
 pub fn depth_range(d: &Doc) -> Option<(f32, f32)> {
-    if !d.depth_cue {
+    // Per-object ChemDraw `ShowPerspective` flags count too (R9-X).
+    if !d.depth_cue && !crate::node_display::any_perspective(d) {
         return None;
     }
     let (lo, hi) = d
@@ -400,7 +401,7 @@ pub fn depth_cue(d: &Doc, per: Vec<Vec<crate::render::Mark>>) -> Vec<Vec<crate::
         .enumerate()
         .map(|(k, marks)| {
             let Some(b) = d.bonds.get(k) else { return marks };
-            if d.meta(k).color.is_some() {
+            if d.meta(k).color.is_some() || !(d.depth_cue || d.meta(k).perspective) {
                 return marks;
             }
             let z = (d.atoms[b.0].z + d.atoms[b.1].z) * 0.5;
@@ -491,6 +492,9 @@ impl Editor {
         let mut d = self.doc.clone();
         d.depth_cue = !d.depth_cue;
         let on = d.depth_cue;
+        if !on {
+            crate::node_display::clear_perspective(&mut d)
+        }
         self.cmds.action = Some("Structure Perspective".into());
         self.change(d);
         if on {

@@ -110,6 +110,11 @@ pub struct Symbol {
     /// drawn among the shapes, under those drawn after it (R8-V).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z: Option<i64>,
+    /// Colour of the symbol (R9-V, `crate::symbol_ink`): by default it
+    /// follows its atom; a symbol read from ChemDraw keeps its own colour,
+    /// or the foreground when it has none.
+    #[serde(default, skip_serializing_if = "crate::symbol_ink::is_atom")]
+    pub ink: crate::symbol_ink::SymInk,
 }
 impl Symbol {
     pub fn pos(&self, d: &Doc) -> V {
@@ -220,6 +225,7 @@ pub fn attach(d: &mut Doc, i: usize, kind: SymKind, toward: Option<V>) -> usize 
         offset: direction * kind.radius() * scale,
         n,
         z: None,
+        ink: Default::default(),
     });
     apply(d, i, kind, 1);
     d.symbols.len() - 1
@@ -337,7 +343,7 @@ pub fn marks(d: &Doc) -> Vec<Mark> {
     let ink = d.style.color();
     let pen = Pen {
         rgb: d.style.ink,
-        width: (d.style.stroke * 0.65).max(0.8),
+        width: crate::symbol_ink::pen_width(d.style.stroke),
         filled: false,
         dashed: false,
         outline: true,
@@ -450,6 +456,7 @@ pub fn free_plus(at: V) -> Symbol {
         offset: at,
         n: 0,
         z: None,
+        ink: Default::default(),
     }
 }
 /// Box of free symbol `s`.
@@ -500,6 +507,7 @@ pub fn icon(kind: SymKind) -> Vec<Mark> {
         offset: V::ZERO,
         n: 1,
         z: None,
+        ink: Default::default(),
     });
     marks(&d)
 }

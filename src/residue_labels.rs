@@ -134,6 +134,26 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Drops the inner labels of atom `i` when its label is replaced.
+pub fn relabeled(d: &mut Doc, i: usize) {
+    d.display.inner_labels.retain(|l| l.atom != i);
+}
+
+/// Drops the inner labels of atoms that no longer carry a residue or other
+/// abbreviation label (an edit made them plain atoms), so what is kept is
+/// what the writer can place.
+pub fn sync(d: &mut Doc) {
+    if d.display.inner_labels.is_empty() {
+        return;
+    }
+    let atoms = &d.atoms;
+    d.display.inner_labels.retain(|l| {
+        atoms
+            .get(l.atom)
+            .is_some_and(|a| crate::labels::custom(&a.e) || crate::nicknames::nickname(&a.e).is_some())
+    });
+}
+
 /// Keeps the inner labels on their residue after atom `i` is removed.
 pub fn atom_removed(d: &mut Doc, i: usize) {
     d.display.inner_labels.retain(|l| l.atom != i);

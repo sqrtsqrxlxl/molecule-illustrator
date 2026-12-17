@@ -145,6 +145,8 @@ pub enum Act {
     /// File ▸ Update / Close and Return of an embedded drawing (R7-5,
     /// `crate::ole_ui`).
     Ole(crate::ole_ui::OAct),
+    /// Individual Definition of the selection (R9-5, `crate::pagedef_user`).
+    PageDef(crate::pagedef_user::PdAct),
 }
 /// The object a context menu's Object Settings acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +348,7 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
     crate::perspective::menu_extras(menu, &mut v);
     crate::migrate::menu_extras(e, menu, &mut v);
     crate::splitter::menu_extras(menu, &mut v);
+    crate::preview3d::menu_extras(menu, &mut v);
     crate::ole_ui::menu_extras(e, menu, &mut v);
     v
 }
@@ -552,6 +555,7 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
     crate::annotate::context_extras(e, t, p, &mut v);
     crate::plasmid_edit::context_extras(e, t, p, &mut v);
     crate::spectrum_ext::context_extras(e, t, &mut v);
+    crate::pagedef_user::context_extras(e, t, &mut v);
     v
 }
 fn context_items(e: &Editor, t: Target, p: V) -> Vec<Item> {
@@ -995,6 +999,7 @@ impl Editor {
             Act::Plasmid(x) => return self.plasmid_act(x, ctx),
             Act::Spectrum(x) => return self.spectrum_act(x),
             Act::Ole(x) => return self.ole_act(x),
+            Act::PageDef(x) => return self.page_def_act(x),
             Act::RLogic => {
                 self.query_search.dialogs.rlogic = true;
                 return;

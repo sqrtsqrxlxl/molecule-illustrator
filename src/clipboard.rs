@@ -409,7 +409,9 @@ impl Editor {
         match write_os(&p) {
             Ok(()) => {
                 let embedded = EMBEDDED.load(std::sync::atomic::Ordering::Relaxed) && system();
-                self.status = format!("Copied ({}{})", describe(&p), if embedded { ", embedded object" } else { "" })
+                self.status = format!("Copied ({}{})", describe(&p), if embedded { ", embedded object" } else { "" });
+                // R9-4: the one-time Register for Office notice.
+                crate::office_notice::copied(embedded);
             }
             Err(e) => self.status = format!("Copied inside Bondpaper only · {e}"),
         }

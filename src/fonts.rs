@@ -66,7 +66,19 @@ fn face_data(name: &str, bold: bool, italic: bool) -> Data {
             fontdb::Style::Normal
         },
     };
-    let found = db().query(&query).and_then(|id| {
+    // A style name such as "Arial Black" or "Arial Narrow" is listed under
+    // its typographic family ("Arial"): look it up as that family's weight
+    // or width (R9-V: ChemDraw documents name such faces directly).
+    let id = db().query(&query).or_else(|| {
+        let (base, weight, stretch) = styled_face(name)?;
+        db().query(&fontdb::Query {
+            families: &[fontdb::Family::Name(&base)],
+            weight: fontdb::Weight(weight.max(query.weight.0)),
+            stretch,
+            style: query.style,
+        })
+    });
+    let found = id.and_then(|id| {
         db().with_face_data(id, |data, index| {
             let bytes: &'static [u8] = Box::leak(data.to_vec().into_boxed_slice());
             (bytes, index)
@@ -77,6 +89,56 @@ fn face_data(name: &str, bold: bool, italic: bool) -> Data {
         .unwrap_or_else(|e| e.into_inner())
         .insert(key, found);
     found
+}
+
+/// Weight and width words that end a style name such as "Arial Black".
+const STYLE_WORDS: [(&str, u16, fontdb::Stretch); 13] = [
+    ("black", 900, fontdb::Stretch::Normal),
+    ("heavy", 900, fontdb::Stretch::Normal),
+    ("extrabold", 800, fontdb::Stretch::Normal),
+    ("bold", 700, fontdb::Stretch::Normal),
+    ("semibold", 600, fontdb::Stretch::Normal),
+    ("demibold", 600, fontdb::Stretch::Normal),
+    ("medium", 500, fontdb::Stretch::Normal),
+    ("regular", 400, fontdb::Stretch::Normal),
+    ("light", 300, fontdb::Stretch::Normal),
+    ("thin", 100, fontdb::Stretch::Normal),
+    ("narrow", 400, fontdb::Stretch::Condensed),
+    ("condensed", 400, fontdb::Stretch::Condensed),
+    ("italic", 400, fontdb::Stretch::Normal),
+];
+
+/// The family, weight and width a style name stands for: "Arial Black" is
+/// Arial at weight 900, "Arial Narrow" Arial condensed. `None` when the last
+/// word is not a weight or width.
+fn styled_face(name: &str) -> Option<(String, u16, fontdb::Stretch)> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let mut weight = 400;
+    let mut stretch = fontdb::Stretch::Normal;
+    let mut end = words.len();
+    while end > 1 {
+        let Some(&(_, w, s)) = STYLE_WORDS.iter().find(|(k, ..)| words[end - 1].eq_ignore_ascii_case(k)) else { break };
+        weight = weight.max(w);
+        if s != fontdb::Stretch::Normal {
+            stretch = s
+        }
+        end -= 1
+    }
+    (end < words.len()).then(|| (words[..end].join(" "), weight, stretch))
+}
+
+/// SVG font attributes for a caption face: the family list and, for a style
+/// name that SVG renderers only know by its family ("Arial Black"), the
+/// weight and width that select it.
+pub fn svg_face(name: &str) -> (String, Option<u16>, Option<&'static str>) {
+    match styled_face(name) {
+        Some((base, weight, stretch)) => (
+            format!("{name},{base}"),
+            (weight != 400).then_some(weight),
+            (stretch == fontdb::Stretch::Condensed).then_some("condensed"),
+        ),
+        None => (name.to_string(), None, None),
+    }
 }
 
 /// Parsed face for measuring text in `name`; `None` when the family is not

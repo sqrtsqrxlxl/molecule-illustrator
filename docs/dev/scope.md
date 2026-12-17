@@ -15,7 +15,7 @@ Bondpaper has its own palette, toolbars and dialogs. The goal is the same capabi
 
 - Add-ins, Signals, Dropbox and ChemDraw+.
 - ChemScript and its Ctrl+Alt+R runner.
-- DB HotLink and Chem3D HotLink.
+- DB HotLink and Chem3D HotLink (launching Chem3D). ChemDraw's own 3D Preview window is covered: View ▸ 3D Preview (R9-6).
 
 These belong to other products or to online services. Bondpaper is a standalone editor and does not host scripts or plug-ins.
 

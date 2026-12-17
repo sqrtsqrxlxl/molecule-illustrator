@@ -902,6 +902,14 @@ pub fn restack(ed: &mut Editor, front: bool) {
     restack_z(&mut d, &s, front);
     let map = reorder(&mut d.figures, &mut s.figures, front);
     groups::permute(&mut d, groups::Kind::Figure, &map);
+    // A caption read from ChemDraw leaves its original place in the
+    // drawing order (R9 review).
+    for &i in &s.notes {
+        if let Some(h) = d.notes.get(i).map(|c| c.2.keep) {
+            let h = crate::resave::restacked(&mut d, h);
+            d.notes[i].2.keep = h
+        }
+    }
     let map = reorder(&mut d.notes, &mut s.notes, front);
     groups::permute(&mut d, groups::Kind::Note, &map);
     let map = reorder(&mut d.arrows, &mut s.arrows, front);

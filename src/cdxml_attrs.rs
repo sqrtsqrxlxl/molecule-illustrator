@@ -259,7 +259,8 @@ pub fn number_format(d: &Doc, n: String) -> String {
 /// labels left on Automatic).
 pub fn align_of(d: &Doc, a: &Atom) -> LabelAlign {
     match a.label_fmt.align {
-        LabelAlign::Auto => d.display.label_align,
+        // R9-X: the node's `LabelDisplay` when its label sets nothing.
+        LabelAlign::Auto => crate::node_display::display_align(a).unwrap_or(d.display.label_align),
         x => x,
     }
 }
@@ -380,6 +381,11 @@ pub fn notched_head(out: &mut Vec<Mark>, p: V, d: V, h: f32, w: f32, c: f32, hol
             out.push(Mark::Line(wing, notch));
         } else {
             out.push(Mark::Head(p, wing, notch));
+            // ChemDraw outlines a solid head with the arrow's line, so it is
+            // half a line width fuller all round than its polygon (R9-V, V9:
+            // Grignard C-C heads measure 7 pt wide for a 5.8 pt polygon).
+            out.push(Mark::Line(p, wing));
+            out.push(Mark::Line(wing, notch));
         }
     }
     if hollow && half != Half::Full {
@@ -503,7 +509,8 @@ pub fn label_t_attrs(a: &Atom) -> String {
     if al != LabelAlign::Auto {
         s += &format!(r#" LabelAlignment="{}""#, align_name(al))
     }
-    s + &rotation_attr(a.label_angle)
+    // ChemDraw's line heights of the label as read (R9-X).
+    s + &rotation_attr(a.label_angle) + &crate::node_display::line_heights_attr(&a.extra.label_heights)
 }
 // ------------------------------------------------------------------ writing
 
@@ -544,7 +551,8 @@ fn margin_of(m: &[f32; 4]) -> f32 {
 }
 /// Attributes of the `<page>`: page tiling.
 pub fn page_attrs(d: &Doc) -> String {
-    format!(r#" WidthPages="{}" HeightPages="{}""#, d.print.across, d.print.down)
+    // Poster, header/footer positions, trim marks, page definition (R9-X).
+    format!(r#" WidthPages="{}" HeightPages="{}""#, d.print.across, d.print.down) + &crate::page_exchange::attrs(d)
 }
 /// Attributes of atom `j`'s `<n>`.
 pub fn node_attrs(d: &Doc, j: usize) -> String {
@@ -556,7 +564,7 @@ pub fn node_attrs(d: &Doc, j: usize) -> String {
     if a.map != 0 {
         s += &format!(r#" BondpaperMap="{}""#, a.map)
     }
-    s
+    s + &crate::node_display::node_attrs(d, j)
 }
 /// Children of atom `j`'s `<n>`: a label `<t>` carrying alignment or
 /// rotation (element labels only; label nodes write their own), the shown
@@ -569,7 +577,8 @@ pub fn node_children(d: &Doc, j: usize, pos: &dyn Fn(V) -> String, stereo: &Ster
     // shown carbon writes its "CH4" so that ChemDraw shows it too.
     let kept = crate::labeltext::current(d, j).is_some();
     let lone_c = crate::labeltext::lone_carbon_shown(d, j);
-    if !kept && !labeled && (a.label_fmt.align != LabelAlign::Auto || !upright(&a.label_angle) || lone_c) {
+    let heights = !a.extra.label_heights.is_empty();
+    if !kept && !labeled && (a.label_fmt.align != LabelAlign::Auto || !upright(&a.label_angle) || lone_c || heights) {
         s += &format!(
             r#"<t p="{}"{}><s font="3" size="{}" face="96">{}</s></t>"#,
             pos(a.p),
@@ -585,7 +594,7 @@ pub fn node_children(d: &Doc, j: usize, pos: &dyn Fn(V) -> String, stereo: &Ster
 fn stereo_tag(item: Option<&(V, String)>, pos: &dyn Fn(V) -> String) -> String {
     match item {
         Some((p, text)) => format!(
-            r#"<objecttag TagType="Unknown" Name="stereo"><t p="{}"><s font="3" size="7.5" face="2">{}</s></t></objecttag>"#,
+            r#"<objecttag TagType="Unknown" Name="stereo"><t p="{}" CaptionLineHeight="variable"><s font="3" size="7.5" face="2">{}</s></t></objecttag>"#,
             pos(*p),
             escape(text)
         ),
@@ -596,7 +605,7 @@ fn tags_xml(d: &Doc, j: usize, pos: &dyn Fn(V) -> String, k: f32) -> String {
     let mut s = String::new();
     for t in d.display.tags.iter().filter(|t| t.atom == j) {
         s += &format!(
-            r#"<objecttag TagType="Unknown" Name="{}"{}><t p="{}"><s font="3" size="{}">{}</s></t></objecttag>"#,
+            r#"<objecttag TagType="Unknown" Name="{}"{}><t p="{}" CaptionLineHeight="variable"><s font="3" size="{}">{}</s></t></objecttag>"#,
             escape(&t.name),
             if t.visible { "" } else { r#" Visible="no""# },
             pos(d.atoms[j].p + t.offset),
@@ -633,7 +642,7 @@ pub fn bond_attrs(d: &Doc, i: usize) -> String {
             s += &format!(r#" {name}="{v}""#)
         }
     }
-    s
+    s + &crate::node_display::bond_attrs(d, i)
 }
 /// Children of bond `i`'s `<b>`: its shown E/Z descriptor.
 pub fn bond_children(i: usize, pos: &dyn Fn(V) -> String, stereo: &Stereo) -> String {
@@ -710,6 +719,7 @@ pub fn page_xml(
     arrows: &[usize],
     plusses: &[usize],
     next: &mut usize,
+    place: &dyn Fn(V) -> V,
 ) -> String {
     let mut s = String::new();
     if d.atoms.iter().any(|a| a.map != 0) {
@@ -793,8 +803,28 @@ pub fn page_xml(
             }
         }
         let active = l.auto && l.prop == Prop::Name;
+        // R9-X: absolute or offset positioning, with the caption's point
+        // (absolute) or its offset from the structure's centre.
+        let positioning = match l.absolute {
+            None => String::new(),
+            Some(abs) => {
+                let p = place(c.baseline_anchor(d.style.caption));
+                let off = if abs {
+                    p
+                } else {
+                    let (lo, hi) = members.iter().fold((V::splat(f32::INFINITY), V::splat(f32::NEG_INFINITY)), |(lo, hi), &a| (lo.min(d.atoms[a].p), hi.max(d.atoms[a].p)));
+                    p - place((lo + hi) * 0.5)
+                };
+                format!(
+                    r#" PositioningType="{}" PositioningOffset="{} {}""#,
+                    if abs { "absolute" } else { "offset" },
+                    crate::cdxml_doc::num(off.x),
+                    crate::cdxml_doc::num(off.y)
+                )
+            }
+        };
         s += &format!(
-            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}" ChemicalPropertyType="{}" ChemicalPropertyIsActive="{}" BasisObjects="{}" BondpaperProperty="{:?}" BondpaperActive="{}" BondpaperDecimals="{}"/>"#,
+            r#"<chemicalproperty id="{next}" ChemicalPropertyDisplayID="{id}" ChemicalPropertyType="{}" ChemicalPropertyIsActive="{}" BasisObjects="{}"{positioning} BondpaperProperty="{:?}" BondpaperActive="{}" BondpaperDecimals="{}"/>"#,
             prop_type(l.prop),
             if active { "yes" } else { "no" },
             basis.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
@@ -973,6 +1003,14 @@ pub fn read(
         if let Some(h) = pages("HeightPages") {
             d.print.down = h
         }
+        // The tiling set in Bondpaper when the page was enlarged to hold
+        // the drawing (R9-R).
+        let own: Vec<u8> = page.attribute("BondpaperPages").unwrap_or("").split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        if let [w, h] = own[..] {
+            d.print.across = w.clamp(1, 10);
+            d.print.down = h.clamp(1, 10)
+        }
+        crate::page_exchange::read(page, d);
     }
     // Atoms: shown stereo, label alignment and rotation, kept tags, maps.
     let mut mapped_by_file = false;
@@ -984,6 +1022,8 @@ pub fn read(
         }
         // An unlabeled atom without bonds is invisible in ChemDraw (R8-T).
         crate::labeltext::read_unlabeled(n, d, i);
+        // LabelDisplay and ShowPerspective (R9-X).
+        crate::node_display::read_node(n, d, i);
         let tag = |name: &str| {
             n.children()
                 .find(|c| c.has_tag_name("objecttag") && c.attribute("Name") == Some(name))
@@ -1051,6 +1091,7 @@ pub fn read(
             continue;
         };
         let Some(k) = d.find(x, y) else { continue };
+        crate::node_display::read_bond(b, d, k);
         let shown = yes_no(b.attribute("ShowBondStereo"))
             .or_else(|| {
                 b.children()
@@ -1108,6 +1149,7 @@ pub fn read(
             }
         }
     }
+    crate::node_display::finish(d);
     // Linked captions.
     let doc = root.document();
     let note_of: HashMap<&str, usize> = objects
@@ -1141,7 +1183,12 @@ pub fn read(
             .unwrap_or(2)
             .min(6);
         let at = d.notes[note].0;
-        d.notes[note].2.link = Some(Link { prop, anchor, auto, decimals, at })
+        let absolute = match c.attribute("PositioningType").map(str::trim) {
+            Some("absolute") => Some(true),
+            Some("offset") => Some(false),
+            _ => None,
+        };
+        d.notes[note].2.link = Some(Link { prop, anchor, auto, decimals, at, absolute })
     }
 }
 /// True for a node whose inner fragment Bondpaper expanded (its id then
@@ -1161,6 +1208,7 @@ pub fn counts(d: &Doc) -> Vec<(usize, &'static str)> {
         (d.notes.iter().filter(|c| !upright(&c.2.angle)).count(), "rotated captions"),
         (d.atoms.iter().filter(|a| !upright(&a.label_angle)).count(), "rotated atom labels"),
         (d.atoms.iter().filter(|a| a.label_fmt.align != LabelAlign::Auto).count(), "aligned atom labels"),
+        (d.notes.iter().filter(|c| c.2.link.as_ref().is_some_and(|l| l.absolute.is_some())).count(), "linked caption positioning"),
         (
             d.atoms.iter().filter(|a| a.stereo_shown.is_some()).count()
                 + d.bond_meta.iter().filter(|m| m.stereo_shown.is_some()).count(),

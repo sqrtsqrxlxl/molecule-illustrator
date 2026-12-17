@@ -137,8 +137,9 @@ fn stacked_written_labels_put_the_hydrogen_below_or_above() {
             })
         };
         let (n, h) = (span("N").unwrap(), span("H").unwrap());
-        // One line apart, and the H sits over or under the N.
-        assert!(((h.y - n.y) * sign - 11.5).abs() < 1.5, "{align}: {n:?} {h:?}");
+        // One stacked-label line apart (0.83 em in ChemDraw's files, R9-V),
+        // and the H sits over or under the N.
+        assert!(((h.y - n.y) * sign - 8.3).abs() < 0.5, "{align}: {n:?} {h:?}");
         assert!((h.x - n.x).abs() < 2., "{align}: {n:?} {h:?}");
         // The N stays where ChemDraw wrote it.
         assert!((n.x - 44.4).abs() < 0.5 && (n.y - 4.).abs() < 4., "{align}: {n:?}");

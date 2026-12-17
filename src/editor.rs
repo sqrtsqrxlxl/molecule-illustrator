@@ -242,6 +242,8 @@ pub struct Editor {
     pub assign: crate::spectrum::AssignState,
     /// View ▸ Add Splitter: the second view of the document (R6-6).
     pub split: crate::splitter::Split,
+    /// View ▸ 3D Preview (R9-6).
+    pub preview3d: crate::preview3d::Preview,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -313,6 +315,7 @@ impl Default for Editor {
             r55: Default::default(),
             assign: Default::default(),
             split: Default::default(),
+            preview3d: Default::default(),
         }
     }
 }
@@ -325,6 +328,7 @@ impl Editor {
         crate::colors::prune(&mut d);
         crate::annotate::sync(&mut d);
         crate::spectrum::prune(&mut d);
+        crate::residue_labels::sync(&mut d);
         // An edit that moves anything past the coordinate limit would make
         // a file that cannot be opened again: refuse it (R5 review).
         if !d.in_range() && self.doc.in_range() {

@@ -68,6 +68,17 @@ pub struct Format {
     /// wrap handle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<f32>,
+    /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
+    #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
+    /// Individual Definition: printed apart by its own page definition
+    /// (R9-5, `crate::pagedef_user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_def: Option<crate::pagedef::PageDef>,
+    /// ChemDraw's `CaptionLineHeight` and `LabelLineHeight` as read,
+    /// written back (R9-X, `crate::node_display::line_heights_attr`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chem_heights: Vec<(String, String)>,
 }
 pub fn is_auto(s: &LineSpacing) -> bool {
     *s == LineSpacing::Auto
@@ -83,6 +94,11 @@ fn typefaces() -> &'static [Option<Vec<u8>>; 4] {
             std::fs::read(std::path::Path::new(&dir).join("Fonts").join(name)).ok()
         })
     })
+}
+/// True when the document face (Arial) could be read for measuring.
+#[cfg(test)]
+pub fn face_installed() -> bool {
+    metrics(0).is_some()
 }
 fn family(i: usize) -> FontFamily {
     FontFamily::Name(format!("caption{i}").into())
@@ -208,6 +224,7 @@ impl Span {
         let custom = self
             .custom_font()
             .and_then(|name| Some((crate::fonts::family(p.ctx(), name, bold, italic)?, name)));
+        let own_face = custom.is_some();
         let (face, available, fallback) = match custom {
             Some((face, name)) => {
                 let (b, i) = crate::fonts::has_style(name, bold, italic);
@@ -244,6 +261,15 @@ impl Span {
             },
         );
         let galley = p.layout_job(job);
+        // Glyphs at the font's own advances, not egui's pixel-rounded ones
+        // (R9-V): the canvas shows the widths the layout and exports use.
+        let galley = if available && (own_face || !fallback) {
+            crate::screen_text::fit_cached(galley, || {
+                advances(&self.text, self.flags, self.size, self.font.as_deref()).iter().map(|a| a * z).collect()
+            })
+        } else {
+            galley
+        };
         let pos = o + self.p * z - vec2(0., galley.size().y * 0.5);
         if self.angle != 0. {
             // Rotated atom label (WP-E): turn about the span's centre.
@@ -259,10 +285,11 @@ impl Span {
     }
     pub fn svg(&self) -> String {
         let [r, g, b] = self.rgb;
-        let weight = if self.flags & BOLD != 0 {
-            "bold"
-        } else {
-            "normal"
+        let face = self.custom_font().map(crate::fonts::svg_face);
+        let weight = match face.as_ref().and_then(|f| f.1) {
+            Some(w) => w.to_string(),
+            None if self.flags & BOLD != 0 => "bold".into(),
+            None => "normal".into(),
         };
         let italic = if self.flags & ITALIC != 0 {
             "italic"
@@ -274,9 +301,11 @@ impl Span {
         } else {
             "none"
         };
-        let family = self
-            .custom_font()
-            .map(|f| format!(r#" font-family="{}""#, escape(f)))
+        let family = face
+            .map(|(f, _, stretch)| {
+                let stretch = stretch.map(|s| format!(r#" font-stretch="{s}""#)).unwrap_or_default();
+                format!(r#" font-family="{}"{stretch}"#, escape(&f))
+            })
             .unwrap_or_default();
         let family = if self.angle != 0. {
             format!(
@@ -610,7 +639,11 @@ impl Caption {
             Some("Full" | "Justified") => Justify::Justified,
             _ => Justify::Left,
         };
-        label.2.spacing = match n.attribute("LineHeight") {
+        // R9-X: without `LineHeight`, ChemDraw's caption (then label) line
+        // height of the text object applies.
+        let height = n.attribute("LineHeight").or(n.attribute("CaptionLineHeight")).or(n.attribute("LabelLineHeight"));
+        label.2.chem_heights = crate::node_display::read_line_heights(n);
+        label.2.spacing = match height {
             Some("variable") => LineSpacing::Variable,
             Some(v) => v
                 .parse::<f32>()

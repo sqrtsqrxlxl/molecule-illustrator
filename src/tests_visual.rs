@@ -15,6 +15,14 @@ fn render_samples() {
         let name = p.file_stem().unwrap().to_string_lossy().to_string();
         match Doc::parse(&s, "cdxml") {
             Ok(d) => {
+                // With $RESAVE set, also write Bondpaper's own CDXML of each
+                // sample there, to open in ChemDraw for the reverse check.
+                if let Ok(dir) = std::env::var("RESAVE") {
+                    match crate::savefmt::encode(&d, "cdxml", true, "") {
+                        Ok(b) => std::fs::write(format!("{dir}/{name}.cdxml"), b).unwrap(),
+                        Err(e) => println!("{name}: resave {e}"),
+                    }
+                }
                 let mut last = String::new();
                 let mut done = false;
                 for dpi in [150, 100, 72, 48, 32, 24] {

@@ -157,6 +157,10 @@ pub fn losses(d: &Doc, ext: &str) -> Result<Option<String>> {
             .chain(crate::fills::counts(d))
             // Orbital types, arcs, single brackets and daggers (R8-O).
             .chain(crate::orbitals::counts(d))
+            // Page exchange, label display, perspective flags (R9-X) and
+            // page definitions (R9-5).
+            .chain(crate::page_exchange::counts(d))
+            .chain(crate::node_display::counts(d))
             .collect::<Vec<_>>()
     };
     let lost: Vec<String> = counts(d)

@@ -118,13 +118,20 @@ impl Editor {
         }
         let mut open = true;
         let mut act = None;
+        // R9-4: centred on the canvas (between the palette, the header and
+        // the status bar), scrolling when the canvas is short (1366 × 768
+        // at 150 %).
+        let canvas = ctx.available_rect();
+        let offset = canvas.center() - ctx.screen_rect().center();
+        let room = (canvas.height() - 56.).max(120.);
         Window::new("Welcome to Bondpaper")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0., 0.])
+            .anchor(Align2::CENTER_CENTER, offset)
             .default_width(430.)
             .show(ctx, |ui| {
+                ScrollArea::vertical().max_height(room).show(ui, |ui| {
                 ui.label("A few things to try in your first minutes:");
                 ui.add_space(4.);
                 Grid::new("welcome_steps").num_columns(2).spacing([14., 5.]).show(ui, |ui| {
@@ -178,6 +185,7 @@ impl Editor {
                     "Reopen this panel from Help ▸ {}.",
                     crate::commands::label(Cmd::Welcome)
                 ));
+                });
             });
         if let Some(a) = act {
             self.welcome_act(a, ctx)

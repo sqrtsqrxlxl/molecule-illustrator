@@ -481,6 +481,18 @@ fn place_marker(f: &mut Figure, i: usize, angle: f32) {
     if let Some(l) = &mut mk.label {
         l.at = lc
     }
+    // R9-X: ChemDraw's leader length; 0 is a radial leader.
+    set(&mut mk.extra, "MarkerOffset", Some(marker_offset(LEADER, r).to_string()));
+    set(&mut mk.extra, "MarkerAngle", Some("0".into()));
+}
+/// ChemDraw `MarkerOffset` of a leader `len` long on a ring of radius `r`
+/// (16.16 fixed point, in twentieths of the radius; checked against the
+/// installed plasmid templates to within 2.5 %).
+pub fn marker_offset(len: f32, r: f32) -> i64 {
+    if r <= 0. || !len.is_finite() {
+        return 0;
+    }
+    (len / r / 20. * 65536.).round().clamp(0., 1e9) as i64
 }
 /// Adds a marker at position `bp` labelled `text`; its index.
 pub fn add_marker(f: &mut Figure, bp: f64, text: &str, k: f32) -> Option<usize> {
@@ -523,6 +535,8 @@ pub fn move_marker_label(f: &mut Figure, i: usize, delta: V) {
             l.at = lc
         }
         mk.leader = Some((la, lb));
+        // R9-X: ChemDraw's leader length follows the moved label.
+        set(&mut mk.extra, "MarkerOffset", Some(marker_offset((end - ring).length(), r).to_string()));
     }
 }
 pub fn set_marker_text(f: &mut Figure, i: usize, text: &str) {

@@ -53,6 +53,8 @@ const PRIVATE_ATTR: u16 = 0x7bd0;
 const PRIVATE_NAME: u16 = 0x7bd1;
 /// Private object for an element without a CDX object type.
 const PRIVATE_OBJECT: u16 = 0xc0bd;
+/// CDX tag of `<page>`.
+const PAGE_OBJECT: u16 = 0x8001;
 const TEXT: u16 = 0x0700;
 const REPRESENTS: u16 = 0x000e;
 const FONT_TABLE: u16 = 0x0100;
@@ -137,8 +139,28 @@ enum Ty {
     Bits16(Names),
     /// One FLOAT64 (spectrum axes, R6-6).
     F64,
+    /// A flag that is on when present: "yes" is a property without data,
+    /// "no" leaves the property out (R9-R: `IgnoreWarnings`, trim marks).
+    Implied,
+    /// Raw bytes written as hexadecimal text (R9-R: `MacPrintInfo`).
+    Hex,
 }
 use Ty::*;
+
+/// CIP descriptors ChemDraw stores on atoms (`AS`) and bonds (`BS`).
+const ATOM_CIP: Names = &[("U", 0), ("N", 1), ("R", 2), ("S", 3), ("r", 4), ("s", 5), ("u", 6)];
+const BOND_CIP: Names = &[("U", 0), ("N", 1), ("E", 2), ("Z", 3)];
+const DRAWING_SPACE: Names = &[("pages", 0), ("poster", 1)];
+/// Node `LabelDisplay` (R9-X); the installed templates carry 1–3 on nodes.
+const LABEL_DISPLAY: Names = &[("Auto", 0), ("Left", 1), ("Center", 2), ("Right", 3), ("Above", 4), ("Below", 5), ("BestInitial", 6)];
+/// Page properties whose CDXML names other objects use for something
+/// else (a TLC spot's `Width`), so they are only read and written on pages.
+const PAGE_PROPS: &[(&str, u16, Ty)] = &[
+    ("Width", 0x0812, Coord),
+    ("Height", 0x0813, Coord),
+    ("DrawingSpace", 0x0811, Enum8(DRAWING_SPACE)),
+    ("PageOverlap", 0x0814, Coord),
+];
 
 const NODE_TYPES: Names = &[
     ("Unspecified", 0),
@@ -376,6 +398,27 @@ const BIO_SHAPES: Names = &[
 
 const PROPS: &[(&str, u16, Ty)] = &[
     ("Z", 0x000a, I16),
+    // Warnings and their switch, CIP descriptors, document and page set-up
+    // (R9-R). Numbers and value layouts as in ChemDraw's own template
+    // files: 0x000f has no data on nodes and bonds, 0x0010 is a string with
+    // an empty style-run count, 0x0437/0x060a are one byte (1 = N on
+    // nearly every atom and bond), the page carries 0x0816/0x0818 as a
+    // coordinate (36 pt) and 0x0819 without data, and the document 0x0800
+    // as 120 bytes.
+    ("IgnoreWarnings", 0x000f, Implied),
+    ("Warning", 0x0010, Str),
+    ("AS", 0x0437, Enum8(ATOM_CIP)),
+    ("BS", 0x060a, Enum8(BOND_CIP)),
+    ("MacPrintInfo", 0x0800, Hex),
+    ("FractionalWidths", 0x080d, Bool),
+    ("ShowAtomQuery", 0x043a, Bool),
+    ("ShowAtomEnhancedStereo", 0x0445, Bool),
+    ("ShowBondQuery", 0x060c, Bool),
+    ("ShowBondRxn", 0x060f, Bool),
+    ("HeaderPosition", 0x0816, Coord),
+    ("FooterPosition", 0x0818, Coord),
+    ("PrintTrimMarks", 0x0819, Implied),
+    ("LabelDisplay", 0x0401, Enum8(LABEL_DISPLAY)),
     ("p", 0x0200, Point),
     ("xyz", 0x0201, Point3),
     ("BoundingBox", 0x0204, Rect),
@@ -672,6 +715,17 @@ fn encode(ty: Ty, s: &str, utf8: bool) -> Option<Vec<u8>> {
             (bits as u16).to_le_bytes().to_vec()
         }
         F64 => s.trim().parse::<f64>().ok().filter(|v| v.is_finite())?.to_le_bytes().to_vec(),
+        Implied => match s {
+            "yes" => vec![],
+            _ => return None,
+        },
+        Hex => {
+            let t = s.trim();
+            if !t.len().is_multiple_of(2) || !t.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?
+        }
     })
 }
 
@@ -719,6 +773,11 @@ fn decode(ty: Ty, b: &[u8], utf8: bool) -> Option<String> {
             None | Some(1..) => "yes".into(),
             Some(0) => "no".into(),
         },
+        Implied => match b.first() {
+            Some(0) => "no".into(),
+            _ => "yes".into(),
+        },
+        Hex => b.iter().map(|x| format!("{x:02X}")).collect(),
         Str => {
             let runs = ushort()? as usize;
             decode_text(b.get(2 + runs * 10..)?, utf8)
@@ -950,7 +1009,12 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         if key == "id" && a.value().parse::<u32>().is_ok() || folded.iter().any(|f| f == key) {
             continue;
         }
-        match PROPS.iter().find(|p| p.0 == key) {
+        let page_prop = if name == "page" { PAGE_PROPS.iter().find(|p| p.0 == key) } else { None };
+        // An implied flag that is off is written by leaving it out.
+        if page_prop.or_else(|| PROPS.iter().find(|p| p.0 == key)).is_some_and(|p| matches!(p.2, Implied)) && a.value() == "no" {
+            continue;
+        }
+        match page_prop.or_else(|| PROPS.iter().find(|p| p.0 == key)) {
             Some(&(_, t, ty)) => match encode(ty, a.value(), utf8) {
                 Some(v) => prop(out, t, &v),
                 None => match wrap_width(key, a.value()) {
@@ -1310,7 +1374,8 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
             }
             _ => {
                 let legacy = LEGACY.with(|c| c.get());
-                let table = if legacy { LEGACY_PROPS.iter().chain(PROPS) } else { [].iter().chain(PROPS) };
+                let page = if o.tag == PAGE_OBJECT { PAGE_PROPS } else { &[] };
+                let table = if legacy { LEGACY_PROPS.iter().chain(PROPS) } else { page.iter().chain(PROPS) };
                 if let Some(&(k, _, ty)) = table.into_iter().find(|p| p.1 == *t) {
                     if let Some(val) = decode(ty, v, utf8) {
                         add(&mut attrs, k.into(), val)

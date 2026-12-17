@@ -152,6 +152,7 @@ impl Editor {
 }
 impl eframe::App for Workspace {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        crate::first_window::fit_to_monitor(ctx);
         self.ole_frame(ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && (self.tabs[self.current].caption.is_some() || self.next_dirty(0))

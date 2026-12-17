@@ -124,7 +124,12 @@ impl Doc {
             "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
         };
-        d.validate()
+        let mut d = d.validate()?;
+        // The state a ChemDraw document was opened in (R9-R).
+        if ext == "cdxml" {
+            crate::resave::seal(&mut d)
+        }
+        Ok(d)
     }
     /// True when every position is one `validate` accepts, so the drawing
     /// can be saved and opened again (checked on every edit, R5 review).
@@ -222,6 +227,7 @@ impl Doc {
         crate::cdxml_attrs::sanitize(&mut d);
         crate::labeltext::sanitize(&mut d);
         crate::residue_labels::sanitize(&mut d);
+        crate::resave::sanitize(&mut d);
         Ok(d)
     }
     fn xml(s: &str) -> Result<Self> {
@@ -527,6 +533,8 @@ impl Doc {
         }
         let mut z = vec![];
         let mut one_line = vec![];
+        // The element of each bond, for the kept attributes (R9-R).
+        let mut bond_nodes = vec![];
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
             if inside_label(n, &labeled) {
                 continue;
@@ -558,6 +566,7 @@ impl Doc {
                 std::mem::swap(&mut a, &mut b)
             }
             d.bonds.push(Bond(a, b, k));
+            bond_nodes.push((n.id(), reverse));
             let pos = crate::exchange::double_pos(n.attribute("DoublePosition").unwrap_or(""));
             if pos != DoublePos::Auto {
                 d.set_double_pos(d.bonds.len() - 1, pos)
@@ -586,6 +595,8 @@ impl Doc {
             crate::cdxml_doc::finish(root, &mut d, deferred, &map, &mut objects, scale, &colors),
             "graphic",
         );
+        // What a ChemDraw document keeps for writing it back (R9-R).
+        crate::resave::read(root, &mut d, &map, &objects, &bond_nodes, scale, s);
         crate::stoich::read_cdxml(&mut d, &grids, scale);
         step(crate::annotate::read_cdxml(root, &mut d, &map, &objects, scale, &colors), "annotation");
         crate::docprops::read_cdxml(root, &mut d);
@@ -601,6 +612,8 @@ impl Doc {
         // Display attributes: shown stereo, label alignment and rotation,
         // atom maps, page set-up, linked captions (R7-1).
         crate::cdxml_attrs::read(root, &mut d, &map, &objects, scale);
+        // Individual Definitions of captions, arrows and shapes (R9-5).
+        crate::pagedef_user::read_cdxml(root, &mut d, &objects);
         // Document background colour (R8-F).
         crate::fills::read_root(root, &mut d, &colors);
         crate::visual_fix::read_root(root, &mut d);
@@ -614,6 +627,7 @@ impl Doc {
         ports.dedup();
         d.remove(ports);
         crate::cdxml_compat::repair(&mut d, &mut skipped);
+        crate::resave::seal(&mut d);
         // A document with nothing Bondpaper can read opens empty; the
         // open status lists what was left out.
         Ok((d, skipped))

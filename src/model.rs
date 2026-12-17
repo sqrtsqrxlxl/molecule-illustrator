@@ -82,6 +82,14 @@ pub struct Atom {
     /// it (R8-T, `crate::labeltext`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<Box<crate::labeltext::Written>>,
+    /// Attributes kept from the ChemDraw file this atom was read from
+    /// (R9-R, `crate::resave`): a handle into `Doc::source`.
+    #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
+    /// ChemDraw node display flags and the Individual Definition (R9-X,
+    /// `crate::node_display`).
+    #[serde(default, skip_serializing_if = "crate::node_display::AtomExtra::is_default")]
+    pub extra: crate::node_display::AtomExtra,
 }
 pub fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -152,6 +160,12 @@ pub struct BondMeta {
     /// the bond's hash spacing (R8-V, `crate::visual_fix`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridged: bool,
+    /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
+    #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
+    /// ChemDraw `ShowPerspective` on the bond (R9-X, `crate::node_display`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub perspective: bool,
 }
 pub const MAX_BOND_KIND: u8 = 18;
 /// Valence contribution of a bond kind (tautomeric and aromatic count 1.5;
@@ -241,6 +255,10 @@ pub struct Doc {
     /// ChemDraw document display attributes (R7-1, `crate::cdxml_attrs`).
     #[serde(default, skip_serializing_if = "crate::cdxml_attrs::DocDisplay::is_default")]
     pub display: crate::cdxml_attrs::DocDisplay,
+    /// Page, document attributes and kept object attributes of the
+    /// ChemDraw file this drawing was read from (R9-R, `crate::resave`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Box<crate::resave::Source>>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;
@@ -278,6 +296,8 @@ impl Doc {
             query_shown: None,
             z: 0.,
             written: None,
+            keep: 0,
+            extra: Default::default(),
         });
         self.atoms.len() - 1
     }

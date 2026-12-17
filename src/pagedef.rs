@@ -29,10 +29,14 @@ pub enum PageDef {
     MultiTl4,
     /// Objects flow into centred rows at most 4 in wide.
     MultiNonTl4,
+    /// The document's own placement (`PrintSetup::user`, R9-5,
+    /// `crate::pagedef_user`).
+    UserDefined,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HAlign {
+    #[default]
     Left,
     Center,
     Right,
@@ -48,7 +52,7 @@ pub struct Params {
 }
 
 impl PageDef {
-    pub const ALL: [PageDef; 9] = [
+    pub const ALL: [PageDef; 10] = [
         PageDef::Center,
         PageDef::Tl4,
         PageDef::IdTerm,
@@ -58,6 +62,7 @@ impl PageDef {
         PageDef::Reaction2,
         PageDef::MultiTl4,
         PageDef::MultiNonTl4,
+        PageDef::UserDefined,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -70,6 +75,7 @@ impl PageDef {
             PageDef::Reaction2 => "Reaction-2-column",
             PageDef::MultiTl4 => "Multi-Column TL,4",
             PageDef::MultiNonTl4 => "Multi-Column Non-TL,4",
+            PageDef::UserDefined => "User Defined",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -83,6 +89,7 @@ impl PageDef {
             PageDef::Reaction2 => "Top left, two columns (7 in)",
             PageDef::MultiTl4 => "Objects in left-aligned rows up to 4 in wide",
             PageDef::MultiNonTl4 => "Objects in centred rows up to 4 in wide",
+            PageDef::UserDefined => "Your own placement, width and indent (Page Setup)",
         }
     }
     pub fn params(self) -> Params {
@@ -103,6 +110,8 @@ impl PageDef {
             PageDef::Reaction2 => p(Left, true, Some(7.), 0.),
             PageDef::MultiTl4 => p(Left, true, Some(4.), 0.),
             PageDef::MultiNonTl4 => p(Center, true, Some(4.), 0.),
+            // The document's own rules: `crate::pagedef_user::rules`.
+            PageDef::UserDefined => p(Center, false, None, 0.),
         }
     }
     /// Row width in points and centring for the multi-column definitions.
@@ -226,6 +235,10 @@ pub fn flow(d: &mut Doc, width: f32, centered: bool) {
 /// multi-column definitions, flows the objects into rows.
 pub fn apply(d: &mut Doc, def: PageDef) {
     d.print.page_def = def;
+    d.print.def_stored = true;
+    if def == PageDef::UserDefined {
+        crate::pagedef_user::adopt_preference(d)
+    }
     if let Some((width_pt, centered)) = def.flow() {
         let scale = d.style.scale.max(1e-4);
         flow(d, width_pt / scale, centered)
@@ -251,6 +264,12 @@ impl crate::editor::Editor {
                 self.status = format!("Page definition: {}", def.name());
                 ui.close_menu()
             }
+        }
+        // R9-5: edit the User Defined placement in Page Setup.
+        ui.separator();
+        if ui.button("User Defined…").on_hover_text("Set your own placement, maximum width and indent").clicked() {
+            self.user_defined_page();
+            ui.close_menu()
         }
     }
 }

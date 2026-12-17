@@ -91,7 +91,9 @@ fn named_samples_open_with_their_attributes() {
         assert_eq!(heads(&d).len(), 31);
         assert_eq!(heads(&via_cdxml(&d)), heads(&d));
         assert_eq!(heads(&via_cdx(&d)), heads(&d));
-        assert_eq!(d.cdxml().matches(r#"HeadSize="1500""#).count(), 31);
+        // Resaved, the unchanged arc is ChemDraw's headless arrow again,
+        // with its own HeadSize (R9-R).
+        assert_eq!(d.cdxml().matches(r#"HeadSize="1500""#).count(), 32);
     }
 }
 

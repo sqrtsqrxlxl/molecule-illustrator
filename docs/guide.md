@@ -13,6 +13,8 @@ Install Rust through rustup and the MSVC C++ build tools. The project pins its R
 
 The standalone executable accepts one or more file paths. For an example, open [aspirin.smi](../examples/aspirin.smi).
 
+The window opens at 1220 × 745 points. On a screen where that would not fit with the title bar and taskbar (a 1366 × 768 laptop, or most screens at 150 % scaling), it opens maximized instead. The window can be made as small as 720 × 420 points; the palette then scrolls, the atom bar wraps onto a second row, the welcome panel scrolls inside the free canvas, and the status-bar message is shortened so it never runs under the formula and mass (point at it to read all of it).
+
 ## Getting started
 
 Help ▸ Getting Started opens this page on its own. On the first launch a welcome panel lists the same first steps; reopen it from Help ▸ Welcome Panel, or tick **Show at startup** to see it every time.
@@ -149,6 +151,8 @@ Atoms can carry a depth as well as a drawn position, so a structure can be tilte
 - Clean Up Structure always gives a flat 2D layout.
 - Structure ▸ 3D Clean Up (Ctrl+Shift+D) builds 3D coordinates for the selected structures (or all): it starts from the drawing, keeps the drawn wedges and cis/trans double bonds, and settles bond lengths, bond angles and flat sp2 centres. Running it again refines the result. It turns on depth shading and picks the Structure Perspective tool. Structures of more than 500 atoms are refused.
 - File ▸ Open reads crystal structures in CIF format (.cif), including the atom records of mmCIF files. The atoms of the first data block are placed from their fractional coordinates and cell (or from Cartesian coordinates), bonds are made between atoms closer than the sum of their covalent radii plus 0.4 Å, and the structure is turned so that its widest extent faces you, with depth shading on. Only the listed atoms are read: symmetry copies are not generated, all bonds are single, minor disorder positions and water are skipped, and files of more than 5000 atoms are refused.
+- View ▸ 3D Preview opens a window that shows the selected structures, or the whole drawing when nothing is selected, as a 3D model. Nickname and formula labels are expanded and every implicit hydrogen is shown. The model is built from a copy, with the same method as 3D Clean Up, and keeps the configuration your wedges and hashed wedges draw; the drawing itself never changes. Choose Wireframe, Sticks, Ball and stick or Space filling (van der Waals radii). Drag in the window to turn the model, scroll to zoom, and Reset to return to the front view. Rock swings the model to and fro, Spin turns it continuously, Still stops it. The preview follows every edit and every change of selection; a large drawing shows a spinner while it is rebuilt. Up to 500 atoms, hydrogens included, can be shown at once.
+- ChemDraw can turn on perspective shading for single atoms and bonds. Such a file opens with those atoms and bonds shaded; a drawing whose every atom and bond carries the setting opens with Structure Perspective on, and saving writes it back. Switching Structure Perspective off clears it everywhere.
 - Depth is saved in .bond files and written to and read from MOL V2000 and V3000 (the z column; the header says 3D), SDF, CDXML (the xyz attribute) and CDX. A 3D molfile opens with its depth; the drawing shows its projection.
 
 ## Stereochemistry
@@ -220,11 +224,13 @@ The Plasmid map tool is the last button of the Bio shapes group. Positions are i
 - Drag along the ring to add a region from where you press to where you release. Its arrow points the way you dragged.
 - Click the ring to add a marker there. Its label is the position, and you can change it on the Plasmid bar.
 - Drag either end of a region to make it longer or shorter, or drag its middle to move it around the ring. Positions snap to whole base pairs.
-- Drag a marker's leader line to move the marker, or drag its label to move only the label; the leader follows.
+- Drag a marker's leader line to move the marker, or drag its label to move only the label; the leader follows. The leader length is saved in ChemDraw's own form, so ChemDraw draws the moved label at the same distance.
 
 Select a map to show the Plasmid bar. It sets the number of base pairs (regions and markers keep their positions; when the plasmid gets shorter, those starting past the end go and regions running past it are cut) and shows or hides it in the middle of the ring. The Regions list gives each region a name (drawn outside the ring), start and end, colour, fill (none, filled, shaded or faded), line (plain, dashed or bold) and arrows at its start and end, and deletes it; below the list you can add a region between two typed positions. The Markers list sets each label, position and colour, deletes markers and adds one at a typed position.
 
 Right-click a map for Set Base Pairs…, Show Base Pairs, Regions… and Markers…, which open the matching part of the Plasmid bar. Right-clicking a region adds its line style, Arrow at Start, Arrow at End, fill and Delete Region; right-clicking a marker adds Delete Marker. Every change is one undo step. The base-pair ranges, marker positions, arrowheads, line styles and arrow sizes ChemDraw stores with each region and marker are kept up to date, so an edited map opens the same way in ChemDraw. Region names are Bondpaper's own and ChemDraw does not show them.
+
+A micelle membrane is drawn with small heads close together (about one head per 0.9 element sizes), the outer edge of the heads where the shape's box ends, as in ChemDraw.
 
 ## Atom numbering
 
@@ -269,6 +275,7 @@ Bondpaper drawings can live inside Word and PowerPoint documents as embedded obj
 - File ▸ Save As in an embedded drawing writes a separate copy to a file; the document keeps its own drawing.
 - While Bondpaper is registered, Copy puts an embedded object on the clipboard ahead of the other formats, so Paste in Office inserts a drawing you can double-click later. Paste Special still offers the picture (Enhanced Metafile, bitmap) and the other formats. The status bar says "embedded object" after such a copy.
 - The document keeps the drawing as CDX and shows the picture Bondpaper last sent, so it displays and prints on computers without Bondpaper; only editing needs it.
+- The first time you copy a drawing in a session while Bondpaper is not registered, a small notice asks whether to register it so Word and PowerPoint can edit what you paste. Register for me does what the Preferences button does (your own part of the registry only); nothing is written unless you click it. Not now closes the notice until the next session. Don't ask again closes it for good; you can still register from Preferences ▸ Open/Save. The notice appears at most once per session and never while Bondpaper is registered.
 
 Editing always happens in Bondpaper's own window: Office does not show Bondpaper's tools inside the document. If the other program closes the document while you are editing, it keeps the drawing and the Bondpaper tab closes. If it lets go of the drawing without closing it, for example after a crash, the tab stays open as an ordinary unsaved document so nothing is lost.
 
@@ -299,10 +306,23 @@ File ▸ Open reads ChemDraw .cdxml and .cdx files, including the samples and ni
 
 - Drawing as ChemDraw draws it: curved arrows bend to the same side as in ChemDraw. An arc stored without arrowheads (a nucleus outline, a connector) is drawn as a plain curve, a bold one at the bold width. Arrows and chemical symbols that ChemDraw draws behind a filled shape stay behind it, and keep that order when saved as CDXML. A filled curve without a fill colour of its own is filled with its line colour. A bond shown as aromatic outside any ring is drawn as ChemDraw shows it, as one line (single, wedged or hashed), and saved back the same way. Bonds next to a coloured atom stay black in ChemDraw drawings, while drawings made in Bondpaper keep their half-coloured bonds. A group label that holds a generic R (OR, CO2R, NHR) stays a label. Stacked atom labels put the hydrogen under the element (Stacked Below) or over it (Stacked Above). A disulfide bridge between two residues of one sequence row is drawn as a bracket over the row, or under it when other bridges leave that span upwards. Plasmid regions set off from the ring are drawn at their own distance, and a hidden map title stays hidden.
 - Display settings: rotated captions and atom labels, label alignment (including Stacked Above and Stacked Below), Show Stereochemistry on atoms and bonds, the exact size of each arrowhead and an arrow's own line width, rounded-rectangle corners, bold curves, reaction atom maps, the terminal and non-terminal carbon label and hide-hydrogen settings, print margins, pages across and down, and the reaction numbering style are read and written back when you save as CDXML or CDX.
+- Also kept (round 9): which part of an atom label sits on the atom (ChemDraw's label display: a label left on automatic alignment uses it, so NH2 keeps the N on the atom and HO the O), perspective shading on single atoms and bonds, the caption and label line heights ChemDraw stores beside the line spacing (a caption without its own line spacing takes them), whether a linked analysis caption stays put or follows its structure, plasmid marker leader lengths and gel band sizes.
 - Linked captions: a caption that ChemDraw links to a structure (a name, or a residue or fragment label) stays linked; it moves with the molecule and is deleted with it. Linked names update after edits; other linked labels keep their text. Residue numbers that ChemDraw keeps with an atom are drawn next to it and written back.
 - Saving a drawing with any of these to a format that cannot keep them (MOL, SMILES and similar) asks first and lists them, for example "1 rotated atom labels, 2 aligned atom labels". Filled, shaded and shadowed shapes, block arrows and a background colour are listed the same way.
 
 Pasting from ChemDraw works the same way: ChemDraw's clipboard data (CDX) gives the same drawing as opening the file, and the status line reports anything that was not read.
+
+### Saving ChemDraw documents
+
+A ChemDraw document that you open and save again as CDXML or CDX opens in ChemDraw as it was.
+
+- Position and page: everything stays at its coordinates on the page. The page size, header and footer positions, trim marks, pages across and down, the poster settings and the print settings are written back unchanged. If the drawing has grown beyond the page, the page is enlarged by whole pages, so ChemDraw does not report that objects will not fit.
+- Drawing order: every object keeps its place in ChemDraw's drawing order (its Z value). Objects you add or change are placed in Bondpaper's order: shapes under bonds, bonds under atoms, then arrows, chemical symbols and captions on top.
+- Chemistry: atoms and bonds you have not changed keep exactly what ChemDraw stored, such as the node type of a label ChemDraw cannot interpret, a group label and its expanded structure, the hydrogen count, charge and radical, bond display and attachment points, and the stereo flags. Labels and captions do not gain warning boxes: what ChemDraw was told to ignore stays ignored, and Display Warnings off on an atom is saved as ChemDraw's ignore-warnings setting.
+- Shapes, arrows and captions you have not changed are written as ChemDraw wrote them, including arrows with their head at the tail end, the two brackets of a repeat unit and chemical symbols.
+- Document settings: the label and caption fonts, Show Stereochemistry and the other document settings are kept while you do not change them in Bondpaper.
+
+A new drawing saved as CDXML or CDX is placed on ChemDraw's page with a margin and is given as many pages across and down as it needs.
 
 ### Two views of one document
 
@@ -315,6 +335,14 @@ File ▸ Document Properties… (also on the canvas right-click menu) keeps type
 ## Drawing style and print layout
 
 Style controls line width, multiple-bond spacing, ink, atom and caption sizes, visible carbons, and the image export resolution. These options are saved in .bond. File ▸ Page Setup (Ctrl+Shift+P) chooses the paper (Letter, Legal, Tabloid, A3, A4, A5, B5, a custom width × height in inches, or the drawing bounds), orientation, margins (default 0.5 in), the scaling, the paper source, the number of pages across and down, and a header and footer. Scaling (10–400 %) sets the printed size relative to the document: at 50 % the drawing prints at half size, for printing and PDF export alike. Paper source lists the trays of the default printer (Automatic lets the printer choose). On Windows the paper size, orientation and tray go to the printer driver with every print job. Header and footer codes: &f file name, &p page number, &d date, &t time, &l, &c and &r for the left, centre and right sections, && for an ampersand. With more than one page the drawing is tiled over the pages (page breaks show in the page view) and Print (Ctrl+P) and Export PDF produce one PDF page per sheet. Larger drawings shrink to fit. Choose **Poster** in Page Setup to give neighbouring pages a shared overlap (default 0.25 in) with crop marks on the cut lines and registration targets, so the sheets can be trimmed and taped together. **Page definition** (Page Setup, or Document Style ▸ Page Definition) places the drawing on the page: Center, TL,4 (top left, at most 4 in wide), ID Term (indented 0.5 in, 3.25 in wide), Flush Left, Flush Right, Reaction-1-column (3.25 in) and Reaction-2-column (7 in); the Multi-Column definitions also arrange the separate structures, captions and arrows into rows 4 in wide (left-aligned or centred).
+
+Page Setup also sets where the header and footer print: **Header at** is the distance from the top edge of the page to the header text, **Footer at** the distance from the bottom edge to the footer text (0.5 in each by default, as in ChemDraw). These distances, the poster setting with its overlap, and the registration marks are saved in CDXML and CDX the way ChemDraw stores them, so a ChemDraw poster such as the Cyclic Peptide template opens as a poster and a Bondpaper poster opens as one in ChemDraw.
+
+### User Defined and Individual page definitions
+
+- **User Defined** (Page Setup ▸ Page definition, or Document Style ▸ Page Definition ▸ User Defined…, which opens Page Setup) places the drawing by your own rules: Left, Centre or Right, at the Top or in the Middle of the printable area, a maximum width (0 means no limit; a wider drawing prints smaller) and an indent from the left edge. The rules are saved with the document, and Bondpaper remembers the last ones you set for the next document you switch to User Defined.
+- **Individual Definition** gives selected objects a page definition of their own. Select a structure, caption, arrow or shape, right-click, and choose Center, TL,4, ID Term, Flush Left, Flush Right or User Defined under Individual Definition. Printing, PDF export and the page outline then place each such object by its own definition, at the same scale as the rest of the drawing; the rest of the drawing is placed by the document's definition without it. A dashed frame in the page view shows where each object will print. **Document Definition** in the same submenu clears the choice. Each change is one undo step.
+- Both are saved in .bond files. In CDXML and CDX the document's definition is written as ChemDraw's page definition; the user-defined rules and the Individual Definitions are stored in Bondpaper's own attributes, which ChemDraw ignores. Saving in a format that cannot hold them asks first.
 
 Print (Ctrl+P) opens a dialog: printer (the default first), all pages, a page range or the selection only, copies, scaling 25–400 % (100 % fits the drawing to the pages), Print background color and Print to file (PDF). On Windows the pages are sent directly to the chosen printer.
 
@@ -356,6 +384,8 @@ Choose **Text** or press **T**, then click the canvas. Click an existing caption
 Select characters to format them. With no selection the controls affect the whole caption. Use bold, italic, underline, size, color, subscript or superscript. Alignment applies to the entire caption. **Formula** lowers digits and raises plus and minus signs. It is a formatting shortcut for simple formulas. Select isotope numbers or charge magnitudes separately and choose Superscript where needed.
 
 See [the caption example](../examples/captions.bond). Editable captions are stored in .bond and exported to SVG, PNG and PDF. CDXML exchange implements a subset of [text runs](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/DataType/CDXString.htm) and [justification](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/properties/Justification.htm). Caption typefaces chosen in Text ▸ Font are written to the CDXML font table and read back. Font availability can affect spacing and symbol coverage. The Windows editor uses installed Arial and Segoe UI Symbol when available.
+
+Text is measured with the font's own advance widths (Arial unless a caption names another font), on screen and in every export, so a caption is as wide as ChemDraw draws it. On screen each line is placed glyph by glyph at those widths, not at the whole-pixel sizes of the interface font. A font named with its style, such as "Arial Black" or "Arial Narrow", is measured and exported in that weight or width.
 
 ## Text menu, linked analysis and character map
 
@@ -441,6 +471,8 @@ Right-click the gel for **Show Borders**, **Show Scale**, **Show Lane Labels**, 
 
 Gels are saved in .bond, CDXML and CDX files and included in SVG, PNG, PDF and the other image exports.
 
+ChemDraw stores each band by its size and the gel by its size range. A ChemDraw gel opens with that range and each band at the height ChemDraw draws it; a band whose size ChemDraw shows keeps that setting, and its size caption opens as a caption. Bondpaper writes the size of every band and whether it is shown, so its gels open with the right bands in ChemDraw too.
+
 ## Tables and annotations
 
 The Table tool has its own palette button, after the chromatography button. Drag a rectangle to get a 2 × 2 table that fills it, or click on empty canvas to open **Insert Table** and choose the number of rows and columns (up to 64 each). Click inside a table with the Table tool, or double-click a cell with **Select**, to edit that cell: type the text, set bold, italic and left, center or right alignment, and use **Next** (or Tab) and **Previous** to move between cells. Each cell is a caption, so its character styles are kept when you change the text.
@@ -456,7 +488,7 @@ Tables are saved in .bond, CDXML and CDX files and appear in SVG, PDF, PNG and E
 
 **Object ▸ Attach Data…** (also on the right-click menu of atoms, bonds and selections) attaches a data field to the selected atoms: a field name such as MP, a search operator, the data, an optional one-character tag and the side of the structure where the tag is drawn. The field is shown as a caption under the structure, for example "MP = 120 °C", and moves with it. Drag the caption to place it elsewhere. Right-click it for **Edit Attached Data…**, **Select Linked Objects** (the atoms it describes), **Position…** and **Delete Attached Data**. Attached data is written to molfiles as MDL data S-groups and to CDXML and CDX as object tags, and read back from both.
 
-**Position…** places attached data, a linked analysis caption or a shown atom number exactly: at an angle (counted counter-clockwise from the right) and distance from the centre of what it describes, at an x/y offset from that centre, or at an absolute position, which no longer follows the structure. Attached data also offers the automatic place under the structure. **Select Linked Objects** on a linked caption selects the caption and its molecule.
+**Position…** places attached data, a linked analysis caption or a shown atom number exactly: at an angle (counted counter-clockwise from the right) and distance from the centre of what it describes, at an x/y offset from that centre, or at an absolute position, which no longer follows the structure. That choice is saved in CDXML and CDX as ChemDraw's positioning type, and ChemDraw files open with it: a caption ChemDraw placed absolutely stays where it is when you move the structure. Attached data also offers the automatic place under the structure. **Select Linked Objects** on a linked caption selects the caption and its molecule.
 
 **Annotate…** (Object menu, or the right-click menu of an atom, bond, caption, shape, arrow or table) stores keyword and content pairs on one object. Name, Description, Type and Other Info are always listed; **Add Keyword** adds your own and custom keywords can be deleted. Keywords left empty are not stored. **File ▸ Document Annotations…** (also on the canvas right-click menu) does the same for the whole drawing. Annotations are saved in .bond, CDXML and CDX files. When a drawing is added to your template library, its document Description (or Name) becomes the template's tooltip unless the template has its own note.
 
@@ -491,6 +523,8 @@ In a ChemDraw peptide drawn as residue labels (H—Cys—Tyr—…), a bond with
 Choose Nickname (`=`) lists the names in sections: Alkyl and cycloalkyl, Aryl and heteroaryl, Functional groups, Protecting groups, Amino acids, Nucleosides and nucleotides, Linkers and cofactors, and My nicknames. The buttons along the top show one section or All. Each row shows the formula of the group.
 
 File ▸ ChemDraw Items ▸ Import ChemDraw Nicknames… reads the nickname documents of an installed ChemDraw (one .cdxml file per nickname, named after the nickname, in the `Nicknames` folder of ChemDraw Items). It opens a folder chooser at that folder when it finds it (under the ChemDraw Items folder set in Preferences ▸ Directories, or in the usual install location); choosing the ChemDraw Items folder itself also works. Each file becomes one of your nicknames, with its attachment points in the file's order. Files whose group is the same as the built-in of that name are not stored again; files that cannot be used are skipped. Generic atoms (R and N-or-O lists, as in Xaa and Asx) and documents without an attachment point (S8, a whole molecule) are read too. The status bar reports how many were imported, how many were already built in and which were skipped. Your nicknames, defined or imported, take precedence over the built-ins of the same name.
+
+A label stacked above or below its atom ("N" over "H") puts its lines 0.83 em apart, ChemDraw's label line pitch, closer than caption lines.
 
 ## Multicenter and variable attachments
 
@@ -565,6 +599,8 @@ Equilibrium and block arrows from ChemDraw keep their exact shaft spacing (Arrow
 
 See [the original nine styles](../examples/arrows.bond). Project files preserve every style, arc and link. CDXML arrow exchange is experimental and follows the [property reference](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm); links to atoms and bonds are kept in Bondpaper attributes that other programs ignore. External applications may interpret curvature and head settings differently.
 
+A ChemDraw arc arrow drawn on an ellipse (its major and minor axes differ) keeps the ellipse: it is drawn along it and written back with the same axes. Solid heads with ChemDraw's exact geometry are outlined with the arrow's line width, as ChemDraw draws them.
+
 ## Reaction plus signs
 
 Clean Up Reaction (Ctrl+Shift+X) writes the "+" between neighbouring reactants or products as a symbol object rather than a caption, so it is not text that can be edited by accident. A plus sign is selected by clicking it, moves with a marquee or lasso selection, copies, pastes and deletes like any other object, and travels through CDXML. Plain "+" captions in an older drawing are accepted and replaced the next time the scheme is cleaned up.
@@ -572,6 +608,8 @@ Clean Up Reaction (Ctrl+Shift+X) writes the "+" between neighbouring reactants o
 ## Chemical symbols
 
 Press Shift+E or choose a symbol under **SYMBOLS** in the palette. Click an atom, or near one (within a bond length), to attach the symbol to the nearest atom; drag from the atom to choose the side. Circled and plain plus/minus change the atom's charge, radical cation and anion change the charge and add a radical, and the radical dot adds a radical, so the formula, mass and hydrogen count follow (a circled plus on the N of NH3 gives four hydrogens and charge +1). Charge and radical symbols replace the usual charge text. Lone pairs (Alt+click for a bar), H-dot and H-dash, numbered attachment diamonds, star and wavy attachment marks and polymer beads are drawn only. Symbols move with their atom; drag a symbol to move it around its atom. Erasing a symbol undoes its charge or radical.
+
+Symbols read from ChemDraw sit where ChemDraw puts them: at the first point of the symbol's box (a lone pair between its two dots). They keep the colour ChemDraw gives them; a symbol ChemDraw draws in the foreground colour stays black even on a coloured atom, while symbols drawn in Bondpaper follow the atom colour. Charge circles are stroked at the document line width.
 
 ## Multiple reaction steps
 

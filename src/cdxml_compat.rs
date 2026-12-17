@@ -112,7 +112,7 @@ fn fmt(v: f64) -> String {
         s.to_string()
     }
 }
-fn shifted(name: &str, value: &str, off: (f64, f64)) -> Option<String> {
+pub(crate) fn shifted(name: &str, value: &str, off: (f64, f64)) -> Option<String> {
     let stride = point_stride(name)?;
     let mut v = floats(value)?;
     for c in v.chunks_mut(stride) {
@@ -573,7 +573,7 @@ pub fn picture(n: roxmltree::Node, scale: f32) -> Option<crate::figures::Figure>
     let mut f = crate::figures::Figure::new(crate::figures::FigureKind::Rectangle, a, b, pen);
     let attrs = n
         .attributes()
-        .filter(|a| !matches!(a.name(), "id" | "BoundingBox" | "Z"))
+        .filter(|a| !matches!(a.name(), "id" | "BoundingBox" | "Z" | "BondpaperPageDefinition"))
         .take(64)
         .map(|a| (a.name().to_string(), a.value().to_string()))
         .collect();

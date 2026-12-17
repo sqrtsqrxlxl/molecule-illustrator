@@ -97,10 +97,17 @@ pub fn to_xml(
         )
     }
     style += &crate::fills::attrs(f, k, &mut |c| color_index(palette, c));
+    // Both ends share one `ArrowheadType` (written once: a repeated
+    // attribute makes the file unreadable).
+    let mut tips = false;
     for (name, tip) in [("ArrowheadHead", pen.end), ("ArrowheadTail", pen.start)] {
         if let Some(t) = tip_name(tip) {
-            style += &format!(r#" {name}="{t}" ArrowheadType="Solid""#)
+            style += &format!(r#" {name}="{t}""#);
+            tips = true
         }
+    }
+    if tips {
+        style += r#" ArrowheadType="Solid""#
     }
     if pen.closed && !f.kind.closed() && f.kind != Curve {
         style += r#" BondpaperClosed="yes""#

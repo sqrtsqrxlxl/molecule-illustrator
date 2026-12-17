@@ -451,7 +451,28 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
     random_selection(r, e);
     let sel = format!("{:?}", e.selection);
     let n = e.doc.atoms.len();
-    let what = match r.below(38) {
+    let what = match r.below(39) {
+        // R9-5: Individual Definition of the selection, User Defined
+        // document definition; printing stays possible and the drawing
+        // reads back from CDXML with the same definitions.
+        38 => {
+            use crate::pagedef::PageDef;
+            let defs = crate::pagedef_user::INDIVIDUAL;
+            let def = if r.below(4) == 0 { None } else { Some(defs[r.below(defs.len())]) };
+            e.page_def_act(crate::pagedef_user::PdAct::Individual(def));
+            if r.below(3) == 0 {
+                let mut d = e.doc.clone();
+                crate::pagedef::apply(&mut d, if r.below(2) == 0 { PageDef::UserDefined } else { PageDef::Center });
+                d.print.user.max_width = [0., 144., 400.][r.below(3)];
+                d.print.user.indent = [0., 36.][r.below(2)];
+                e.change(d);
+            }
+            let pages = crate::print::page_svgs(&e.doc, false, "x");
+            assert!(!pages.is_empty());
+            let back = Doc::parse(&e.doc.cdxml(), "cdxml").expect("own CDXML reads back");
+            assert_eq!(back.print.page_def, e.doc.print.page_def);
+            "individual definition"
+        }
         // Round-7 review, R7-2/R7-4: dictionary names, CAS numbers and
         // whole-molecule nicknames insert structures that stay consistent.
         37 => {
@@ -555,11 +576,20 @@ fn feature_step(r: &mut Rng, e: &mut Editor) -> String {
             // the attribute check covers the ones that read back whole.
             let whole = |b: &Doc| b.atoms.len() == e.doc.atoms.len() && b.notes.len() == e.doc.notes.len() && b.arrows.len() == e.doc.arrows.len();
             if Doc::parse(&e.doc.cdxml(), "cdxml").is_ok_and(|b| whole(&b)) {
-                let want = crate::cdxml_attrs::counts(&e.doc);
+                // A ChemDraw document showing stereochemistry by default
+                // writes new atoms and bonds with their flag off, so they
+                // read back with a flag of their own (R9 review).
+                let source = e.doc.source.is_some();
+                let counts = |d: &Doc| {
+                    let mut v = crate::cdxml_attrs::counts(d);
+                    v.retain(|c| !source || c.1 != "Show Stereochemistry settings");
+                    v
+                };
+                let want = counts(&e.doc);
                 let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
-                assert_eq!(crate::cdxml_attrs::counts(&back), want, "R7-1 attributes through CDXML");
+                assert_eq!(counts(&back), want, "R7-1 attributes through CDXML");
                 if let Some(back) = e.doc.to_cdx().ok().and_then(|b| Doc::from_cdx(&b).ok()).filter(|b| whole(b)) {
-                    assert_eq!(crate::cdxml_attrs::counts(&back), want, "R7-1 attributes through CDX");
+                    assert_eq!(counts(&back), want, "R7-1 attributes through CDX");
                 }
             }
             "R7-1 display attributes"
@@ -1307,6 +1337,24 @@ fn ole_update_check(e: &mut Editor) {
     e.saved = keep;
 }
 
+/// R9-6: the 3D preview of the session's drawing (or of the structures
+/// holding the selection) builds or says why not, its model is sound, and
+/// the document is left exactly as it was.
+fn preview3d_check(e: &Editor, step_no: usize) {
+    if e.doc.atoms.len() > 30 {
+        return;
+    }
+    let before = e.doc.clone();
+    if let Ok(m) = crate::preview3d::model_of(&e.doc, &e.selection.atoms) {
+        assert!(!m.atoms.is_empty(), "step {step_no}: empty model");
+        assert_eq!(m.source.len(), m.atoms.len());
+        assert!(m.atoms.iter().all(|a| a.0.iter().all(|c| c.is_finite())), "step {step_no}: model not finite");
+        assert!(m.bonds.iter().all(|b| b.0 < m.atoms.len() && b.1 < m.atoms.len()));
+        assert!(m.source.iter().flatten().all(|&i| i < e.doc.atoms.len()));
+    }
+    assert!(e.doc == before, "step {step_no}: the 3D preview changed the document");
+}
+
 #[test]
 fn random_sessions_stay_consistent() {
     let ctx = Context::default();
@@ -1338,6 +1386,10 @@ fn random_sessions_stay_consistent() {
             // wrap handle of the first caption.
             if step_no % 16 == 7 {
                 wrap_handle_check(&mut e)
+            }
+            // R9-6, also without random draws: View ▸ 3D Preview.
+            if step_no % 16 == 11 {
+                preview3d_check(&e, step_no)
             }
             // R8 review, without random draws and in every fourth session
             // only: the round-8 page (shapes, orbitals, pictures, wrapped
@@ -2544,4 +2596,251 @@ fn pasted_arrows_stay_under_their_pasted_shape() {
     let low: Vec<usize> = (0..4).filter(|&i| crate::visual_fix::arrow_figure(&back, i).is_some()).collect();
     assert!(low.len() >= 2, "{low:?}");
     assert_consistent(&e, "pasted layers");
+}
+
+// ------------------------------------------------------------------ R9 review
+
+/// A hand-written ChemDraw-style document for the resave sessions: a page
+/// set-up, structures with Z, warnings and a stereo flag, a labelled atom
+/// with ChemDraw's own expanded structure, a multi-centre attachment, a
+/// charge symbol, a grouped caption and shape, captions with Z, an arrow
+/// and a gel plate.
+fn r9_source() -> String {
+    r#"<?xml version="1.0" encoding="UTF-8" ?>
+<CDXML CreationProgram="Hand" BoundingBox="40 40 330 300" PrintMargins="36 36 36 36" BondLength="14.4" LabelFont="3" LabelSize="10" CaptionFont="3" CaptionSize="12" ShowAtomStereo="yes"
+><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="0.8" g="0.1" b="0.1"/></colortable
+><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable
+><page id="1" BoundingBox="0 0 540 720" HeaderPosition="36" FooterPosition="36" PrintTrimMarks="yes" HeightPages="1" WidthPages="1"
+><graphic id="2" Z="1" color="4" GraphicType="Rectangle" RectangleType="Filled" BoundingBox="40 40 200 140"
+/><fragment id="10" Z="2"
+><n id="11" p="60 100" Z="10" IgnoreWarnings="yes" Warning="An atom has an unusual valence."/><n id="12" p="72.47 92.8" Z="11" Geometry="Tetrahedral" BondOrdering="21 22 23"/><n id="13" p="84.94 100" Z="12" Element="7" NumHydrogens="2"><t p="81.5 103.6" LabelJustification="Left"><s font="3" size="10" face="96">NH2</s></t></n
+><n id="14" p="72.47 78.4" Z="13" NodeType="Nickname" NeedsClean="yes"><fragment id="15"><n id="16" p="72.47 78.4" Element="8"/><n id="17" p="78.3 66.1"/><n id="18" p="72.47 92.8" NodeType="ExternalConnectionPoint"/><b id="19" B="16" E="17"/><b id="20" B="18" E="16"/></fragment><t p="69 82"><s font="3" size="10" face="96">OMe</s></t></n
+><b id="21" Z="3" B="11" E="12"/><b id="22" Z="4" B="12" E="13" Display="WedgeBegin"/><b id="23" Z="5" B="12" E="14"/></fragment
+><fragment id="40" Z="20"
+><n id="41" p="200 200" Z="21"/><n id="42" p="212.47 207.2" Z="22"/><n id="43" p="212.47 221.6" Z="23"/><n id="44" p="200 228.8" Z="24"/><n id="45" p="187.53 221.6" Z="25"/><n id="46" p="187.53 207.2" Z="26"
+/><n id="47" p="200 214.4" Z="27" NodeType="MultiAttachment" AttachmentPointArray="41 42 43 44 45 46"/><n id="48" p="200 240" Z="28" Element="17" Charge="-1"><t p="197 244"><s font="3" size="10" face="96">Cl</s></t></n
+><b id="51" B="41" E="42" Z="30" Order="2"/><b id="52" B="42" E="43" Z="31"/><b id="53" B="43" E="44" Z="32" Order="2"/><b id="54" B="44" E="45" Z="33"/><b id="55" B="45" E="46" Z="34" Order="2"/><b id="56" B="46" E="41" Z="35"/><b id="57" B="47" E="48" Z="36"/></fragment
+><graphic id="58" Z="37" color="4" GraphicType="Symbol" SymbolType="CircleMinus" BoundingBox="206 236 210 240"
+/><group id="60" Z="40"><t id="61" p="250 60" Z="41" IgnoreWarnings="yes"><s font="3" size="12" face="0">grouped</s></t><graphic id="62" Z="42" GraphicType="Oval" OvalType="Circle" Center3D="270 90 0" MajorAxisEnd3D="285 90 0" MinorAxisEnd3D="270 105 0" BoundingBox="285 90 270 90"/></group
+><t id="70" p="60 160" Z="50"><s font="3" size="12" face="0">first</s></t
+><t id="71" p="62 164" Z="51"><s font="3" size="12" face="0">second</s></t
+><arrow id="80" Z="60" FillType="None" ArrowheadHead="Full" ArrowheadType="Solid" HeadSize="1000" Head3D="160 260 0" Tail3D="100 260 0"
+/><gepplate id="90" Z="70" TopLeft="240 120" TopRight="320 120" BottomRight="320 200" BottomLeft="240 200" ShowBorders="yes" Transparent="no"
+/></page></CDXML>"#
+        .to_string()
+}
+
+/// Elements ChemDraw orders by `Z` (page and group children, and the nodes
+/// and bonds of page fragments).
+fn r9_drawn<'a>(n: roxmltree::Node<'a, 'a>, out: &mut Vec<roxmltree::Node<'a, 'a>>) {
+    for c in n.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "group" => {
+                out.push(c);
+                r9_drawn(c, out)
+            }
+            "fragment" => {
+                out.push(c);
+                out.extend(c.children().filter(|x| matches!(x.tag_name().name(), "n" | "b")))
+            }
+            "t" | "graphic" | "arrow" | "curve" | "bioshape" | "embeddedobject" | "plasmidmap" | "spectrum" | "tlcplate" | "gepplate" | "table" => out.push(c),
+            _ => {}
+        }
+    }
+}
+
+/// What a resave of a ChemDraw document must always be: readable, free of
+/// private markers, every drawn object with a distinct `Z`, every id
+/// reference naming an object of the file, and the same chemistry and
+/// drawing when read back.
+fn resave_check(d: &Doc, what: &str) {
+    let xml = d.cdxml();
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 };
+    let doc = roxmltree::Document::parse_with_options(&xml, opts).unwrap_or_else(|err| panic!("{what}: written CDXML does not parse: {err}"));
+    for m in ["BondpaperKeep", "BondpaperLayer", "BondpaperZ", "BondpaperGeo", "BondpaperSig", crate::resave_table::MARK] {
+        assert!(!xml.contains(m), "{what}: private marker {m} written");
+    }
+    let page = doc.root_element().children().find(|n| n.has_tag_name("page")).unwrap();
+    let mut drawn = vec![];
+    r9_drawn(page, &mut drawn);
+    let mut zs = std::collections::HashSet::new();
+    for n in &drawn {
+        let z = n.attribute("Z").unwrap_or_else(|| panic!("{what}: <{}> without Z\n{:.600}", n.tag_name().name(), &xml[n.range()]));
+        assert!(zs.insert(z), "{what}: Z {z} twice");
+    }
+    let ids: std::collections::HashSet<&str> = doc.descendants().filter(|n| !n.has_tag_name("font") && !n.has_tag_name("color")).filter_map(|n| n.attribute("id")).collect();
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        for a in n.attributes() {
+            let refs = matches!(a.name(), "B" | "E") && n.has_tag_name("b") || crate::resave::is_id_ref(a.name()) || a.name() == "AttachmentPointArray";
+            if refs {
+                for id in a.value().split_whitespace().filter(|x| *x != "0") {
+                    assert!(ids.contains(id), "{what}: <{} {}=\"{}\"> names no object", n.tag_name().name(), a.name(), a.value());
+                }
+            }
+        }
+    }
+    let back = Doc::parse(&xml, "cdxml").unwrap_or_else(|err| panic!("{what}: resave does not reopen: {err}"));
+    // Read back like the same drawing written as Bondpaper's own file
+    // (the kept ChemDraw data changes nothing the reader sees).
+    let mut own = d.clone();
+    own.source = None;
+    let plain = Doc::parse(&own.cdxml(), "cdxml").unwrap_or_else(|err| panic!("{what}: own CDXML does not reopen: {err}"));
+    // (A stereo flag is a caption the reader adopts by distance, so the
+    // two are counted together.)
+    let shape = |x: &Doc| (x.atoms.len(), x.bonds.len(), x.summary().0, x.attachments.len(), x.notes.len() + x.stereo_flags.len(), x.figures.len(), x.arrows.len(), x.symbols.len(), x.groups.len());
+    assert_eq!(shape(&back), shape(&plain), "{what}: resave read back differs from the drawing's own file");
+    // Stereo descriptors shown where Bondpaper shows them, and nowhere else
+    // (atoms matched by position: the file orders them by fragment).
+    if back.atoms.len() == d.atoms.len() {
+        let shown = |x: &Doc| {
+            let mut v: Vec<(i64, i64, bool)> = x.atoms.iter().map(|a| ((a.p.x * 10.).round() as i64, (a.p.y * 10.).round() as i64, a.stereo_shown == Some(true))).collect();
+            v.sort_unstable();
+            v
+        };
+        let (a, b) = (shown(d), shown(&back));
+        let pos = |v: &[(i64, i64, bool)]| v.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
+        if pos(&a) == pos(&b) {
+            assert_eq!(a, b, "{what}: stereo descriptors shown");
+        }
+    }
+}
+
+/// R9 review: random editing sessions on a document read from ChemDraw
+/// (moves, label and bond edits, paste, undo, group and ungroup, Bring to
+/// Front, Send to Back …) always resave to a clean file, and undoing every
+/// step resaves exactly as before.
+#[test]
+fn random_edits_of_a_chemdraw_document_resave_cleanly() {
+    let ctx = Context::default();
+    let src = Doc::parse(&r9_source(), "cdxml").unwrap();
+    assert!(src.source.is_some());
+    resave_check(&src, "as read");
+    let first = src.cdxml();
+    let seeds = std::env::var("FUZZ_R9").ok().and_then(|v| v.parse().ok()).unwrap_or(24u64);
+    let from = std::env::var("FUZZ_R9_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64);
+    for seed in from..=seeds {
+        let mut r = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        let mut e = editor(src.clone());
+        let mut log = vec![];
+        for step_no in 0..40 {
+            let what = match r.below(6) {
+                0 => {
+                    e.selection = crate::selection::Selection::all(&e.doc);
+                    for _ in 0..r.below(3) {
+                        random_selection(&mut r, &mut e);
+                    }
+                    let cmd = [Cmd::BringToFront, Cmd::SendToBack, Cmd::Group, Cmd::Ungroup, Cmd::FlipH, Cmd::Clear, Cmd::CleanUpStructure][r.below(7)];
+                    e.exec(cmd, &ctx);
+                    format!("{cmd:?}")
+                }
+                1 => {
+                    random_selection(&mut r, &mut e);
+                    e.copy();
+                    e.paste();
+                    "copy/paste".to_string()
+                }
+                2 if !e.undo.is_empty() => {
+                    e.history(true);
+                    "undo".to_string()
+                }
+                _ => step(&mut r, &mut e, &ctx),
+            };
+            log.push(what);
+            // (Copying everything and pasting doubles the drawing.)
+            if e.doc.atoms.len() > 200 || e.doc.gels.len() + e.doc.plates.len() > 64 || e.doc.figures.len() + e.doc.notes.len() + e.doc.arrows.len() > 400 {
+                break;
+            }
+            let tail = log[log.len().saturating_sub(6)..].join("\n  ");
+            let what = format!("seed {seed} step {step_no}, after\n  {tail}");
+            assert_consistent(&e, &what);
+            if e.doc.source.is_some() {
+                resave_check(&e.doc, &what);
+            }
+        }
+        while !e.undo.is_empty() {
+            e.history(true);
+        }
+        if e.doc == src {
+            assert_eq!(e.doc.cdxml(), first, "seed {seed}: undo all resaves as read");
+        }
+    }
+}
+
+/// R9 review: a project file whose kept ChemDraw attributes were tampered
+/// with (ChemDraw's expanded label structures, recorded positions, Z,
+/// fingerprints, the recorded paper) opens and saves without a panic, and
+/// the CDXML it writes is well-formed and opens again.
+#[test]
+fn hostile_kept_chemdraw_attributes_in_a_bond_file_are_harmless() {
+    const HOSTILE: &[&str] = &[
+        "", "nan", "inf", "-1e39", "1e39", "x", "0", "-1", "18446744073709551615", "1 2", "nan nan", "1e30 -1e30", "<", "\"", "&amp;",
+        "<fragment><n id=\"1\" p=\"nan inf\"/></fragment>", "<fragment><n id=\"1\" p=\"1e38 1e38\" B=\"1 1 1\"/><b B=\"9\" E=\"1\"/></fragment>",
+        "<fragment><fragment><fragment/></fragment></fragment>", "<n id=\"1\" id2=\"&lt;\"/>", "<w>", "</w><x>", "5,5;6,7", "0,0", "restacked",
+    ];
+    let src = Doc::parse(&r9_source(), "cdxml").unwrap();
+    let mut moved = src.clone();
+    for a in &mut moved.atoms {
+        a.p += vec2(7., 3.)
+    }
+    let seeds = std::env::var("FUZZ_R9").ok().and_then(|v| v.parse().ok()).unwrap_or(40u64);
+    for (which, base) in [src, moved].into_iter().enumerate() {
+        let json: serde_json::Value = serde_json::to_value(&base).unwrap();
+        // Every string and number under `source`.
+        fn spots(v: &serde_json::Value, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, x) in m {
+                        path.push(k.clone());
+                        spots(x, path, out);
+                        path.pop();
+                    }
+                }
+                serde_json::Value::Array(a) => {
+                    for (i, x) in a.iter().enumerate() {
+                        path.push(i.to_string());
+                        spots(x, path, out);
+                        path.pop();
+                    }
+                }
+                _ => out.push(path.clone()),
+            }
+        }
+        let mut all = vec![];
+        spots(&json["source"], &mut vec![], &mut all);
+        assert!(all.len() > 100, "{}", all.len());
+        for seed in 1..=seeds {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut v = json.clone();
+            let mut changed = vec![];
+            for _ in 0..1 + r.below(6) {
+                let path = &all[r.below(all.len())];
+                let mut at = &mut v["source"];
+                for k in path {
+                    at = match at {
+                        serde_json::Value::Array(a) => &mut a[k.parse::<usize>().unwrap()],
+                        x => &mut x[k.as_str()],
+                    };
+                }
+                *at = match (at.is_number(), r.below(3)) {
+                    (true, 0) => serde_json::json!(f64::MAX),
+                    (true, 1) => serde_json::json!(-1),
+                    (true, _) => serde_json::json!(0),
+                    _ => serde_json::Value::String(HOSTILE[r.below(HOSTILE.len())].into()),
+                };
+                changed.push(format!("{} = {}", path.join("/"), at));
+            }
+            let text = v.to_string();
+            let what = format!("{which} seed {seed}: {changed:?}");
+            let Ok(d) = Doc::parse(&text, "bond") else { continue };
+            let xml = d.cdxml();
+            let back = Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}\n{xml}"));
+            // (Kept attributes are written as kept, so a tampered one can
+            // change what the file holds: only its soundness is checked.)
+            back.validate().unwrap_or_else(|e| panic!("{what}: {e}"));
+            for m in ["BondpaperKeep", "BondpaperLayer", "BondpaperZ", "BondpaperGeo", "BondpaperSig"] {
+                assert!(!xml.contains(m), "{what}: {m}");
+            }
+            let _ = d.to_cdx();
+        }
+    }
 }

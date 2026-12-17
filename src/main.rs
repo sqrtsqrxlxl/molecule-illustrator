@@ -33,6 +33,13 @@ mod newman;
 mod orbitals;
 mod pictures;
 mod visual_fix;
+mod screen_text;
+mod arc_ellipse;
+mod symbol_ink;
+mod page_exchange;
+mod pagedef_user;
+mod node_display;
+mod gel_values;
 mod fills;
 mod print;
 mod pagedef;
@@ -143,6 +150,8 @@ mod nickname_import;
 mod nickname_whole;
 mod bioshapes;
 mod plasmid;
+mod resave;
+mod resave_table;
 mod residue_keys;
 mod residue_labels;
 #[cfg(test)]
@@ -172,6 +181,10 @@ mod ole;
 mod ole_com;
 mod ole_reg;
 mod ole_ui;
+// First-run polish (R9-4) and the 3D Preview window (R9-6).
+mod first_window;
+mod office_notice;
+mod preview3d;
 #[cfg(all(test, windows))]
 mod tests_r7_5;
 use editor::{Editor, Tool::*};
@@ -195,24 +208,17 @@ fn main() -> eframe::Result<()> {
     let embedding = cli == Some(ole_reg::Cli::Embedding);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1220., 745.])
-            .with_min_inner_size([980., 680.]),
+            // R9-4: maximized on screens where this does not fit
+            // (`first_window::fit_to_monitor`).
+            .with_inner_size(first_window::START)
+            .with_min_inner_size(first_window::MIN),
         ..Default::default()
     };
     eframe::run_native(
         "Bondpaper",
         options,
         Box::new(|cc| {
-            let mut style = Style {
-                visuals: Visuals::light(),
-                ..Default::default()
-            };
-            style.visuals.panel_fill = Color32::from_rgb(245, 248, 252);
-            style.visuals.selection.bg_fill = BLUE;
-            style.visuals.selection.stroke.color = Color32::WHITE;
-            style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 245);
-            style.spacing.button_padding = vec2(9., 6.);
-            cc.egui_ctx.set_style(style);
+            first_window::style(&cc.egui_ctx);
             captions::install(&cc.egui_ctx);
             docstyle::init();
             prefs::init();
@@ -464,7 +470,8 @@ impl Editor {
             ui.add_space(4.);
             ui.separator();
             // Compact atom bar that fits a 1366 px window (R5-1, atombar.rs).
-            self.atom_bar(ui);
+            let bar = ui.scope(|ui| self.atom_bar(ui)).response.rect;
+            first_window::probe(ctx, "atom bar", bar);
             ui.add_space(4.);
         });
         self.toolbars_ui(ctx);
@@ -485,48 +492,63 @@ impl Editor {
         }
         TopBottomPanel::bottom("info").show(ctx, |ui| {
             ui.add_space(3.);
-            ui.horizontal(|ui| {
-                if let Labeled(i, n) = self.tool {
-                    ui.colored_label(BLUE, format!("{n}{}", ELEMENTS[i].0));
-                } else {
-                    ui.colored_label(BLUE, self.tool.name());
-                }
-                ui.separator();
-                ui.label(format!(
-                    "{} atoms   {} bonds   {} selected",
-                    self.doc.atoms.len(),
-                    self.doc.bonds.len(),
-                    self.selection.len()
-                ));
-                ui.separator();
-                // Hover hint, key miss, last message or the tool's gesture
-                // help (R5-1, toolhelp.rs).
-                match self.status_line() {
-                    toolhelp::Line::Hint(h) => ui.colored_label(BLUE, h),
-                    toolhelp::Line::Miss(m) => {
-                        // Repaint when the message is due to go, even
-                        // without input (R5 review).
-                        ctx.request_repaint_after(std::time::Duration::from_secs_f32(toolhelp::MISS_SECONDS));
-                        ui.colored_label(Color32::from_rgb(170, 90, 0), m)
+            // R9-4: the formula and mass are laid out first, at the right,
+            // and the rest of the row shortens its message to the space
+            // left, so on a narrow window (1366 × 768 at 150 %) the two
+            // never overlap (the full message shows on hover).
+            let row = ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !self.doc.atoms.is_empty() {
+                        let (f, m) = self.doc.summary();
+                        let at = ui
+                            .scope(|ui| {
+                                ui.label(m);
+                                ui.strong(f);
+                            })
+                            .response
+                            .rect;
+                        first_window::probe(ctx, "formula", at);
                     }
-                    toolhelp::Line::Status(m) => ui.label(m),
-                    toolhelp::Line::Help(h) => ui.label(RichText::new(h).color(Color32::from_gray(90))),
-                };
-                if !self.doc.atoms.is_empty() {
-                    let (f, m) = self.doc.summary();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(m);
-                        ui.strong(f);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Labeled(i, n) = self.tool {
+                            ui.colored_label(BLUE, format!("{n}{}", ELEMENTS[i].0));
+                        } else {
+                            ui.colored_label(BLUE, self.tool.name());
+                        }
+                        ui.separator();
+                        ui.label(format!(
+                            "{} atoms   {} bonds   {} selected",
+                            self.doc.atoms.len(),
+                            self.doc.bonds.len(),
+                            self.selection.len()
+                        ));
+                        ui.separator();
+                        // Hover hint, key miss, last message or the tool's
+                        // gesture help (R5-1, toolhelp.rs).
+                        let text = match self.status_line() {
+                            toolhelp::Line::Hint(h) => RichText::new(h).color(BLUE),
+                            toolhelp::Line::Miss(m) => {
+                                // Repaint when the message is due to go, even
+                                // without input (R5 review).
+                                ctx.request_repaint_after(std::time::Duration::from_secs_f32(toolhelp::MISS_SECONDS));
+                                RichText::new(m).color(Color32::from_rgb(170, 90, 0))
+                            }
+                            toolhelp::Line::Status(m) => RichText::new(m),
+                            toolhelp::Line::Help(h) => RichText::new(h).color(Color32::from_gray(90)),
+                        };
+                        let shown = ui.add(Label::new(text).truncate()).rect;
+                        first_window::probe(ctx, "message", shown);
                     });
-                }
+                });
             });
+            first_window::probe(ctx, "status", row.response.rect);
             ui.add_space(3.);
         });
         // The status bar above showed last frame's hover hint; the palette
         // sets the next one.
         self.cmds.hint = None;
         if prefs::get().show_palette {
-            SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Hover + type O   Label an atom\nAlt   Free angle & length\nSpace   Marquee (hold: pan)\nRight click   Context menu\nEsc   Deselect\nF6   Whole drawing\nF1   Help contents");});});
+            SidePanel::left("tools").exact_width(165.).resizable(false).show(ctx,|ui|{ScrollArea::vertical().show(ui,|ui|{self.palette(ui);ui.separator();ui.small("Hover + type O   Label an atom\nAlt   Free angle & length\nSpace   Marquee (hold: pan)\nRight click   Context menu\nEsc   Deselect\nF6   Whole drawing\nF1   Help contents");first_window::probe(ctx, "palette", ui.min_rect());});});
         }
         if self.analysis_open {
             SidePanel::right("analysis")
@@ -568,6 +590,8 @@ impl Editor {
         self.name_dialogs_ui(ctx);
         self.doc_properties_ui(ctx);
         self.welcome_ui(ctx);
+        self.preview3d_ui(ctx);
+        crate::office_notice::ui(self, ctx);
         if let Some(e) = self.error.clone() {
             Modal::new(Id::new("error")).show(ctx, |ui| {
                 ui.heading("File error");
@@ -659,3 +683,11 @@ mod tests_r8_m;
 mod tests_r8_o;
 #[cfg(test)]
 mod tests_r8_v;
+#[cfg(test)]
+mod tests_r9_r;
+#[cfg(test)]
+mod tests_r9_review;
+#[cfg(test)]
+mod tests_r9_v;
+#[cfg(test)]
+mod tests_r9_x;

@@ -452,7 +452,7 @@ pub fn layout(d: &Doc) -> (Vec2, f32, Vec2) {
 /// The exported page in drawing units.
 pub fn page_rect(d: &Doc) -> Rect {
     let (page, k, offset) = layout(d);
-    let (lo, _) = d.drawing_bounds();
+    let (lo, _) = crate::pagedef_user::main_bounds(d);
     let origin = if lo.x.is_finite() {
         lo - Vec2::splat(60.)
     } else {
@@ -716,6 +716,8 @@ pub fn page_overlay(d: &Doc, ui: &Ui, painter: &Painter, r: Rect, o: Pos2, z: f3
     if !prefs().show_page {
         return;
     }
+    // Where objects with an Individual Definition print (R9-5).
+    crate::pagedef_user::paint_parts(d, painter, o, z);
     if d.print.pages() > 1 && d.style.paper != Paper::Drawing {
         // Multi-page documents show every page (crate::print).
         return crate::print::paint_breaks(d, painter, o, z);

@@ -75,6 +75,11 @@ pub struct Link {
     /// the user moved the caption.
     #[serde(default)]
     pub at: Vec2,
+    /// ChemDraw `PositioningType` (R9-X): `Some(true)` keeps the caption
+    /// where it is when its structure moves (absolute), `Some(false)` and
+    /// `None` move it with the structure (offset; `None` was not stated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute: Option<bool>,
 }
 
 fn fixed(v: f64, decimals: u8) -> String {
@@ -253,7 +258,7 @@ pub fn after_edit(old: &Doc, new: &mut Doc) {
             continue;
         };
         let note = &mut new.notes[k];
-        if note.0 == link.at {
+        if note.0 == link.at && link.absolute != Some(true) {
             note.0 = new.atoms[now].p + (link.at - old.atoms[was].p);
         }
         let mut l = link;
@@ -344,6 +349,7 @@ impl Editor {
                     auto: true,
                     decimals,
                     at,
+                    absolute: None,
                 });
                 d.notes.push(c);
                 added += 1
@@ -412,6 +418,7 @@ impl Editor {
                     auto: true,
                     decimals: self.text_tools.decimals,
                     at,
+                    absolute: None,
                 })
             }
         }

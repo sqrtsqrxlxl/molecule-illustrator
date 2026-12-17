@@ -26,6 +26,19 @@ pub struct PrintSetup {
     pub marks: bool,
     /// File ▸ Page Definition (crate::pagedef).
     pub page_def: crate::pagedef::PageDef,
+    /// Distance of the header from the top edge of the page and of the
+    /// footer from the bottom edge, in points (ChemDraw `HeaderPosition`,
+    /// `FooterPosition`; R9-X, `crate::page_exchange`).
+    pub header_pos: f32,
+    pub footer_pos: f32,
+    /// Placement rules of the User Defined page definition (R9-5,
+    /// `crate::pagedef_user`).
+    #[serde(skip_serializing_if = "crate::pagedef_user::UserDef::is_default")]
+    pub user: crate::pagedef_user::UserDef,
+    /// The page definition was chosen or read from a file, so it is
+    /// written even when it is Center (ChemDraw `PageDefinition`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub def_stored: bool,
 }
 impl Default for PrintSetup {
     fn default() -> Self {
@@ -38,6 +51,10 @@ impl Default for PrintSetup {
             overlap: 18.,
             marks: true,
             page_def: Default::default(),
+            header_pos: crate::page_exchange::EDGE,
+            footer_pos: crate::page_exchange::EDGE,
+            user: Default::default(),
+            def_stored: false,
         }
     }
 }
@@ -51,6 +68,9 @@ impl PrintSetup {
             && self.header.chars().count() <= 256
             && self.footer.chars().count() <= 256
             && (0.0..=144.).contains(&self.overlap)
+            && (0.0..=crate::page_exchange::MAX_EDGE).contains(&self.header_pos)
+            && (0.0..=crate::page_exchange::MAX_EDGE).contains(&self.footer_pos)
+            && self.user.valid()
             && !self
                 .header
                 .chars()
@@ -189,13 +209,14 @@ pub fn layout_at(d: &Doc, zoom: Option<f32>) -> Layout {
     let step = area - Vec2::splat(overlap);
     let n = vec2(d.print.across.max(1) as f32, d.print.down.max(1) as f32);
     let total = step * (n - Vec2::splat(1.)) + area;
-    let (lo, hi) = d.drawing_bounds();
+    // Objects with their own page definition are placed apart (R9-5).
+    let (lo, hi) = crate::pagedef_user::main_bounds(d);
     let size = if lo.x.is_finite() && hi.x >= lo.x {
         hi - lo + Vec2::splat(120.)
     } else {
         Vec2::splat(120.)
     };
-    let rules = d.print.page_def.params();
+    let rules = crate::pagedef_user::rules(d);
     // Page Setup ▸ Scaling multiplies the document scale (R4-4).
     let nominal = s.scale * s.page_scale;
     let mut k = match zoom {
@@ -294,21 +315,39 @@ pub fn page_svgs_at(d: &Doc, colored: bool, file: &str, zoom: Option<f32>) -> Ve
     let s = d.style;
     let l = layout_at(d, zoom);
     let m = (l.page.x - l.area.x) * 0.5;
-    let svg = d.svg(colored);
+    // Objects with an Individual Definition are drawn apart, each at its
+    // own place on the page (R9-5).
+    let split = crate::pagedef_user::split(d);
+    let svg = match &split {
+        Some(sp) => sp.main.svg(colored),
+        None => d.svg(colored),
+    };
+    let parts: Vec<(Vec2, f32, String)> = split
+        .as_ref()
+        .map(|sp| {
+            sp.parts
+                .iter()
+                .map(|(part, rules)| {
+                    let (at, k) = crate::pagedef_user::place_part(d, &l, part, *rules);
+                    (at, k, part.svg(colored))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let when = now();
     let (w, h) = (l.page.x, l.page.y);
     let band = m.max(18.);
     let text = |code: &str, y: f32, page: usize| {
-        let parts = expand(code, file, page, when);
+        let sections = expand(code, file, page, when);
         let mut out = String::new();
         for (part, (x, anchor)) in
-            parts
+            sections
                 .iter()
                 .zip([(band, "start"), (w * 0.5, "middle"), (w - band, "end")])
         {
             if !part.is_empty() {
                 out += &format!(
-                    r##"<text x="{x:.2}" y="{y:.2}" font-size="9" font-family="Arial,sans-serif" fill="#333333" text-anchor="{anchor}" dominant-baseline="central" xml:space="preserve">{}</text>"##,
+                    r##"<text x="{x:.2}" y="{y:.2}" font-size="9" font-family="Arial,sans-serif" fill="#333333" text-anchor="{anchor}" xml:space="preserve">{}</text>"##,
                     escape(part)
                 )
             }
@@ -321,14 +360,20 @@ pub fn page_svgs_at(d: &Doc, colored: bool, file: &str, zoom: Option<f32>) -> Ve
             let n = pages.len() + 1;
             let x = m - col as f32 * l.step.x + l.offset.x;
             let y = m - row as f32 * l.step.y + l.offset.y;
+            let origin = vec2(m - col as f32 * l.step.x, m - row as f32 * l.step.y);
+            let own: String = parts
+                .iter()
+                .map(|(at, k, svg)| format!(r#"<g transform="translate({} {}) scale({k})">{svg}</g>"#, origin.x + at.x, origin.y + at.y))
+                .collect();
+            let (header_y, footer_y) = crate::page_exchange::header_footer_y(&d.print, h);
             pages.push(format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs><clipPath id="area"><rect x="{m}" y="{m}" width="{}" height="{}"/></clipPath></defs><g clip-path="url(#area)"><g transform="translate({x} {y}) scale({})">{svg}</g></g>{}{}{}</svg>"#,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs><clipPath id="area"><rect x="{m}" y="{m}" width="{}" height="{}"/></clipPath></defs><g clip-path="url(#area)"><g transform="translate({x} {y}) scale({})">{svg}</g>{own}</g>{}{}{}</svg>"#,
                 l.area.x,
                 l.area.y,
                 l.scale,
                 marks_svg(d, &l, col, row),
-                text(&d.print.header, (m * 0.5).max(10.), n),
-                text(&d.print.footer, h - (m * 0.5).max(10.), n),
+                text(&d.print.header, header_y, n),
+                text(&d.print.footer, footer_y, n),
             ))
         }
     }
@@ -344,7 +389,8 @@ pub fn pdf(d: &Doc, colored: bool, file: &str) -> Result<Vec<u8>> {
         || (p.pages() == 1
             && !(p.poster && p.marks)
             && p.header.trim().is_empty()
-            && p.footer.trim().is_empty())
+            && p.footer.trim().is_empty()
+            && !crate::pagedef_user::has_individual(d))
     {
         return d.pdf(colored);
     }
@@ -393,7 +439,7 @@ pub fn pdf_pages(pages: &[String], size: Vec2) -> Result<Vec<u8>> {
 /// Page tiles in drawing units, for the canvas page outline.
 pub fn tiles(d: &Doc) -> Vec<egui::Rect> {
     let l = layout(d);
-    let (lo, _) = d.drawing_bounds();
+    let (lo, _) = crate::pagedef_user::main_bounds(d);
     let origin = if lo.x.is_finite() {
         lo - Vec2::splat(60.)
     } else {
@@ -501,6 +547,8 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
                 ui.checkbox(&mut setup.marks, "Registration marks");
             });
         }
+        // R9-X: header and footer distance from the page edges.
+        crate::page_exchange::position_rows(ui, setup);
         ui.horizontal(|ui| {
             ui.label("Page definition");
             egui::ComboBox::from_id_salt("page_def")
@@ -512,6 +560,10 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
                     }
                 });
         });
+        // R9-5: the User Defined placement.
+        if setup.page_def == crate::pagedef::PageDef::UserDefined {
+            crate::pagedef_user::setup_rows(ui, &mut setup.user);
+        }
         ui.horizontal(|ui| {
             ui.label("Header");
             ui.add(egui::TextEdit::singleline(&mut setup.header).desired_width(220.));
@@ -539,6 +591,9 @@ pub fn page_setup_apply(ctx: &egui::Context, d: &Doc) -> Option<Doc> {
     let mut out = d.clone();
     out.style = draft.0;
     let def = setup.page_def;
+    if def == crate::pagedef::PageDef::UserDefined {
+        crate::pagedef_user::remember(setup.user)
+    }
     out.print = setup;
     if def != d.print.page_def {
         // Multi-column definitions also flow the objects into rows.

@@ -198,7 +198,7 @@ fn read_label(t: roxmltree::Node, f: &Figure, scale: f32, palette: &[[u8; 3]]) -
     let anchor = p.map_or(V::ZERO, |p| p - centre);
     let extra = t
         .attributes()
-        .filter(|a| !matches!(a.name(), "id" | "p" | "BoundingBox" | "Z") && xml_name(a.name()))
+        .filter(|a| !matches!(a.name(), "id" | "p" | "BoundingBox" | "Z" | "BondpaperPageDefinition") && xml_name(a.name()))
         .take(64)
         .map(|a| (a.name().to_string(), a.value().to_string()))
         .collect();
@@ -213,8 +213,10 @@ fn read_label(t: roxmltree::Node, f: &Figure, scale: f32, palette: &[[u8; 3]]) -
     })
 }
 fn keep(n: roxmltree::Node, skip: &[&str]) -> Vec<(String, String)> {
+    // The Individual Definition (R9-5) is read into the figure and written
+    // from it.
     n.attributes()
-        .filter(|a| !skip.contains(&a.name()) && xml_name(a.name()))
+        .filter(|a| !skip.contains(&a.name()) && a.name() != "BondpaperPageDefinition" && xml_name(a.name()))
         .take(64)
         .map(|a| (a.name().to_string(), a.value().to_string()))
         .collect()

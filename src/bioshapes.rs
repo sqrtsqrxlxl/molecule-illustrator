@@ -338,7 +338,9 @@ pub fn from_cdxml(n: roxmltree::Node, scale: f32, palette: &[[u8; 3]]) -> Option
     }
     for a in n.attributes() {
         let k = a.name();
-        if OWN.contains(&k) || LENGTHS.contains(&k) || RATIOS.contains(&k) {
+        // Bondpaper's private attributes are read into the model (e.g. the
+        // R9-5 `BondpaperPageDefinition`) and written from it.
+        if OWN.contains(&k) || LENGTHS.contains(&k) || RATIOS.contains(&k) || k.starts_with("Bondpaper") {
             continue;
         }
         // A CDX fill read under the arrowhead property's name.
@@ -799,7 +801,10 @@ fn membrane(f: &Figure, s: &BioShape) -> Vec<Outline> {
         .unwrap_or(if micelle { 3. * PT } else { 10. * PT })
         .max(0.2);
     let length: f32 = line.windows(2).map(|w| (w[1].0 - w[0].0).length()).sum();
-    let step0 = if micelle { 2. * e } else { 0.9 * e };
+    // A micelle's heads are as small and as close as a bilayer's: about
+    // 125 heads round the HIV Sample's capsid membrane, as ChemDraw draws
+    // it (R9-V, backlog9 V6), with the outer edge where its box ends.
+    let step0 = 0.9 * e;
     let step = step0.max(length / 700.).max(0.3);
     let mut out = vec![];
     let mut next = 0.;
@@ -812,10 +817,10 @@ fn membrane(f: &Figure, s: &BioShape) -> Vec<Outline> {
             let nrm = (w[0].1 + (w[1].1 - w[0].1) * t).normalized();
             let tan = vec2(-nrm.y, nrm.x);
             if micelle {
-                let head = p + nrm * 4.3 * e;
-                out.push(closed_pts(circle(head, 0.9 * e)));
-                for side in [-0.25, 0.25] {
-                    out.push(thin(vec![head - nrm * 0.9 * e + tan * side * e, p + nrm * 0.5 * e + tan * side * e * 1.4]));
+                let head = p + nrm * 4.8 * e;
+                out.push(closed_pts(circle(head, 0.4 * e)));
+                for side in [-0.12, 0.12] {
+                    out.push(thin(vec![head - nrm * 0.4 * e + tan * side * e, p + nrm * 0.5 * e + tan * side * e * 1.5]));
                 }
             } else {
                 for sgn in [-1., 1.] {

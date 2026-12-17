@@ -189,8 +189,10 @@ fn stacked(d: &Doc, i: usize, c: &Caption) -> Option<Caption> {
     out.1 = text;
     out.set_faces(&f);
     out.2.align = Justify::Center;
-    out.2.spacing = crate::captions::LineSpacing::Auto;
-    let y = if below { base.y } else { base.y - crate::chemtext::AUTO_PITCH * tallest };
+    // ChemDraw stacks label lines closer than caption lines (R9-V, V7).
+    let pitch = crate::chemtext::LABEL_PITCH * tallest;
+    out.2.spacing = crate::captions::LineSpacing::Fixed(pitch);
+    let y = if below { base.y } else { base.y - pitch };
     out.set_baseline_anchor(vec2((lo + hi) * 0.5, y), st.caption);
     Some(out)
 }

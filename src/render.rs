@@ -86,13 +86,8 @@ impl Mark {
                 ));
             }
             Self::Text(v, t, size, c) => {
-                p.text(
-                    at(*v),
-                    Align2::CENTER_CENTER,
-                    t,
-                    FontId::proportional(size * z),
-                    if preview { BLUE } else { *c },
-                );
+                // Arial at true widths, as the exports draw it (R9-V).
+                crate::screen_text::centered(p, at(*v), t, size * z, if preview { BLUE } else { *c });
             }
         }
     }
@@ -169,7 +164,7 @@ impl Doc {
             } else {
                 style.color()
             };
-            let c = crate::perspective::fade_label(depth, a.z, c);
+            let c = crate::perspective::fade_label(depth.filter(|_| self.depth_cue || a.extra.perspective), a.z, c);
             let first = items.len();
             // Deuterium and tritium show as D and T (R8-T).
             let dt = crate::labeltext::isotope_symbol(a).filter(|_| !crate::query::relabeled(a));
@@ -215,9 +210,11 @@ impl Doc {
             let spacing = if a.e.len() > 1 { 17. } else { 13. };
             if let (Err(dy), true) = (place, h > 0) {
                 let w = if h > 1 { 5. } else { 0. };
-                items.push(Text(a.p + vec2(-w, dy * 20.), "H".into(), 18., c));
+                // At ChemDraw's stacked-label pitch (R9-V).
+                let pitch = crate::chemtext::LABEL_PITCH * 18.;
+                items.push(Text(a.p + vec2(-w, dy * pitch), "H".into(), 18., c));
                 if h > 1 {
-                    items.push(Text(a.p + vec2(10. - w, dy * 20. + 5.), h.to_string(), 12., c))
+                    items.push(Text(a.p + vec2(10. - w, dy * pitch + 5.), h.to_string(), 12., c))
                 }
             } else if h > 0 {
                 let extra = if h > 1 && sign < 0. { 7. } else { 0. };

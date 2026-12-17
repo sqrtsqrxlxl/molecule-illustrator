@@ -168,6 +168,17 @@ pub struct Style {
     /// `crate::visual_fix`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z: Option<i64>,
+    /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
+    #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
+    pub keep: u64,
+    /// Elliptical arc: axis ratio and direction of a ChemDraw arc whose
+    /// `MajorAxisEnd3D` and `MinorAxisEnd3D` differ (R9-V,
+    /// `crate::arc_ellipse`); `None` is a circular arc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ellipse: Option<crate::arc_ellipse::Ellipse>,
+    /// Individual Definition (R9-5, `crate::pagedef_user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_def: Option<crate::pagedef::PageDef>,
 }
 impl Style {
     pub fn k(&self) -> f32 {
@@ -175,6 +186,7 @@ impl Style {
     }
     fn valid(&self) -> bool {
         self.exact.is_none_or(|g| g.valid())
+            && self.ellipse.is_none_or(|e| e.valid())
             && self.block.is_none_or(|b| b.valid())
             && self.line_width.is_none_or(|w| w.is_finite() && (0.05..=40.).contains(&w))
             && self.spacing.is_none_or(|s| s.valid())
@@ -435,6 +447,10 @@ impl Shaft {
             self.3 = 0.
         }
     }
+    /// Centre of a circular arc through the two ends.
+    pub fn arc_center(&self) -> V {
+        self.center()
+    }
     fn center(&self) -> V {
         (self.0 + self.1) * 0.5
             - self.normal() * ((self.1 - self.0).length() * 0.5 / (self.3.to_radians() * 0.5).tan())
@@ -444,6 +460,9 @@ impl Shaft {
         // (R8-F reads block arrows first): never size by a wild angle.
         if !self.2.arcs() || self.3.abs() < 0.1 || !self.3.is_finite() {
             return vec![self.0, self.1];
+        }
+        if let Some(e) = self.5.ellipse {
+            return crate::arc_ellipse::path(self, e);
         }
         let c = self.center();
         let steps = 2 * ((self.3.abs().min(360.) / 6.).ceil() as usize).max(6);
@@ -743,6 +762,9 @@ impl Shaft {
             style,
             Default::default(),
         );
+        if arrow.2.arcs() && arrow.3.abs() >= 0.1 {
+            arrow.5.ellipse = crate::arc_ellipse::read(node);
+        }
         crate::fills::read_arrow(node, &mut arrow);
         if !arrow.valid() {
             return Err("Unsupported arrow curvature".into());
@@ -793,12 +815,17 @@ impl Shaft {
         if self.2.arcs() && self.3.abs() >= 0.1 {
             let c = self.center();
             let radius = (self.0 - c).length();
+            // An elliptical arc keeps its axes (R9-V).
+            let (c, major, minor) = match st.ellipse {
+                Some(e) => crate::arc_ellipse::axes(self, e),
+                None => (c, c + vec2(radius, 0.), c + vec2(0., radius)),
+            };
             attrs += &format!(
                 r#" AngularSize="{}" Center3D="{} 0" MajorAxisEnd3D="{} 0" MinorAxisEnd3D="{} 0""#,
                 -self.3,
                 pos(c),
-                pos(c + vec2(radius, 0.)),
-                pos(c + vec2(0., radius))
+                pos(major),
+                pos(minor)
             )
         }
         attrs

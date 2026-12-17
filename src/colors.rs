@@ -556,7 +556,7 @@ pub fn bond_marks(d: &Doc, per: Vec<Vec<Mark>>, visible: &dyn Fn(usize) -> bool)
 
 /// Chemical symbols; a symbol on a coloured atom takes the atom's colour.
 pub fn symbol_marks(d: &Doc) -> Vec<Mark> {
-    let tinted = |s: &crate::symbols::Symbol| d.atoms.get(s.atom).and_then(|a| a.color);
+    let tinted = |s: &crate::symbols::Symbol| crate::symbol_ink::color(d, s);
     if !d.symbols.iter().any(|s| tinted(s).is_some()) {
         return crate::symbols::marks(d);
     }
@@ -914,6 +914,7 @@ mod tests {
             offset: vec2(10., -10.),
             n: 0,
             z: None,
+            ink: Default::default(),
         });
         let plain = symbol_marks(&d).len();
         assert!(plain > 0);

@@ -75,6 +75,10 @@ pub struct Band {
     /// of the label with the gel tool, R5-6).
     #[serde(default)]
     pub label_offset: V,
+    /// ChemDraw shows the band's value with a marker caption of its own
+    /// (`ShowValue` with a `<marker>` child; R9-X, `crate::gel_values`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub marked: bool,
 }
 impl Default for Band {
     fn default() -> Self {
@@ -87,6 +91,7 @@ impl Default for Band {
             show_size: false,
             image: None,
             label_offset: V::ZERO,
+            marked: false,
         }
     }
 }
@@ -656,7 +661,8 @@ impl Gel {
             *id += 1;
             for band in &lane.bands {
                 s += &format!(
-                    r#"<gepband id="{id}" Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}{}/>"#,
+                    r#"<gepband id="{id}"{} Value="{}" Mass="{}" Width="{}" Height="{}" ShowSize="{}" BondpaperStyle="{}"{}{}{}/>"#,
+                    crate::gel_values::band_attrs(self, band),
                     band.t,
                     self.mass(band.t),
                     num(band.width),
@@ -723,6 +729,8 @@ impl Gel {
         if let Some(v) = nums("BondpaperDistanceRange").filter(|v| v.len() == 2) {
             g.dist_range = [v[0], v[1]]
         }
+        // ChemDraw's own range and run (R9-X).
+        crate::gel_values::read_plate(n, scale, &mut g);
         if let Some(c) = read_color(n, colors) {
             g.band_color = c
         }
@@ -744,16 +752,18 @@ impl Gel {
                     .map(|b| Band {
                         t: f(b, "Value")
                             .or_else(|| f(b, "Mass").and_then(|m| g.t_of_mass(m)))
+                            .or_else(|| crate::gel_values::band_t(b, &g))
                             .unwrap_or(0.5)
                             .clamp(0., 1.),
                         width: f(b, "Width").unwrap_or(0.7).clamp(0.1, 1.),
-                        height: f(b, "Height").map_or(4., |h| h * scale).clamp(1., 30.),
+                        height: crate::gel_values::band_height(b).map_or(4., |h| h * scale).clamp(1., 30.),
                         style: b
                             .attribute("BondpaperStyle")
                             .and_then(SpotStyle::from_key)
                             .unwrap_or_default(),
                         color: read_color(b, colors),
-                        show_size: b.attribute("ShowSize") == Some("yes"),
+                        show_size: crate::gel_values::shows_size(b),
+                        marked: crate::gel_values::marked(b),
                         image: b.attribute("BondpaperImage").and_then(SpotImage::from_attr),
                         label_offset: b
                             .attribute("BondpaperLabelOffset")

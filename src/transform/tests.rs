@@ -626,6 +626,7 @@ fn ctrl_drag_copy_keeps_ring_circles_and_symbols() {
         offset: vec2(10., 0.),
         n: 0,
         z: None,
+        ink: Default::default(),
     });
     let mut e = editor(d);
     e.select_all();

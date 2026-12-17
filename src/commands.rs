@@ -270,6 +270,8 @@ pub enum Cmd {
     Splitter,
     // R7-1: Text ▸ Stacked Below.
     StackedBelow,
+    // R9-6: View ▸ 3D Preview (`crate::preview3d`).
+    Preview3d,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -553,6 +555,7 @@ pub const TABLE: &[Row] = {
         (Welcome, M::Help, "Welcome Panel", None),
         (Splitter, M::View, "Add Splitter", k(C, C, C, K::S)),
         (StackedBelow, M::Text, "Stacked Below", None),
+        (Preview3d, M::View, "3D Preview", None),
     ]
 };
 fn row(cmd: Cmd) -> &'static Row {
@@ -1195,6 +1198,7 @@ impl Editor {
                 crate::toolbars::Toolbar::of(cmd).is_some_and(|t| t.shown(&p))
             }
             Welcome => self.r55.welcome,
+            Preview3d => self.preview3d.open,
             CharacterMap => self.text_tools.charmap.open,
             InterpretChemically => {
                 self.selection.notes.iter().all(|&i| self.doc.notes[i].2.interpret)
@@ -1520,6 +1524,7 @@ impl Editor {
             GettingStarted => self.getting_started(ctx),
             Welcome => self.r55.welcome = !self.r55.welcome,
             Splitter => crate::splitter::toggle(self),
+            Preview3d => self.preview3d.open = !self.preview3d.open,
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {
                     percent: (self.zoom * 100.).round(),

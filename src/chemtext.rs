@@ -13,6 +13,11 @@ pub const BASE: f32 = 0.33;
 /// Automatic line pitch as a multiple of the font size (Arial's ascent,
 /// descent and line gap; ChemDraw's `LineHeight="auto"`).
 pub const AUTO_PITCH: f32 = 1.15;
+/// Baseline-to-baseline distance of a stacked atom label ("N" over "H"),
+/// in ems: 0.83 in 340 of 380 two-line stacked labels of the installed
+/// ChemDraw documents (`BoundingBox` against `p`), against 1.15 for captions
+/// (R9-V).
+pub const LABEL_PITCH: f32 = 0.83;
 
 /// The character a Symbol-font code stands for (Adobe Symbol encoding).
 /// Characters outside the encoding, and text already in Unicode Greek, are

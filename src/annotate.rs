@@ -817,7 +817,10 @@ impl Editor {
                 };
                 d.notes[i].0 = at;
                 if let Some(l) = d.notes[i].2.link.as_mut() {
-                    l.at = at
+                    l.at = at;
+                    // R9-X: an absolute position stays when the structure
+                    // moves (ChemDraw `PositioningType`).
+                    l.absolute = Some(matches!(place, Place::Absolute(_)))
                 }
             }
             PosTarget::AtomNumber(i) => {

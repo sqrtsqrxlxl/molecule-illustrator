@@ -330,6 +330,9 @@ pub fn pair_group_brackets(
         if !f.valid() {
             continue;
         }
+        // A ChemDraw pair is written back as its two brackets while
+        // unchanged (R9-R).
+        f.look.keep = crate::resave::pair(d, d.figures[a].look.keep, d.figures[b].look.keep);
         d.figures[a] = f;
         removed.push(b);
     }
