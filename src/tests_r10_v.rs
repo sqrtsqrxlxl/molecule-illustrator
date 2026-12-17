@@ -122,3 +122,42 @@ fn hostile_kept_symbol_links_and_labels_are_harmless() {
         }
     }
 }
+
+/// Each caption's line height as ChemDraw applies it: its own `LineHeight`,
+/// else the document's `CaptionLineHeight`, listed by caption text.
+fn caption_heights(x: &str) -> Vec<(String, String)> {
+    let doc = parse(x);
+    let root = doc.root_element().attribute("CaptionLineHeight").unwrap_or("auto");
+    let mut v: Vec<_> = doc
+        .descendants()
+        .filter(|t| t.has_tag_name("t") && t.parent().is_some_and(|p| p.has_tag_name("page")))
+        .map(|t| {
+            let text: String = t.descendants().filter(|s| s.is_text()).filter_map(|s| s.text()).collect();
+            let h = t.attribute("LineHeight").unwrap_or(root);
+            let h = h.parse::<f64>().map_or(h.to_string(), |v| format!("{v:.1}"));
+            (text, h)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// A document whose default caption line height is fixed, with one caption
+/// set to automatic spacing and one that takes the default.
+const LINE_HEIGHT_DOC: &str = r#"<CDXML BondLength="14.4" CaptionLineHeight="11.5"><page id="1" BoundingBox="0 0 540 720"
+><t id="2" p="100 100" Z="1" LineHeight="auto" LineStarts="2 4 5"><s font="3" size="14">a
+b
+c</s></t
+><t id="3" p="200 100" Z="2" LineStarts="2 3"><s font="3" size="12">d
+e</s></t
+></page></CDXML>"#;
+
+#[test]
+fn captions_keep_automatic_and_document_line_heights() {
+    let want = caption_heights(LINE_HEIGHT_DOC);
+    assert_eq!(want, vec![("a\nb\nc".to_string(), "auto".to_string()), ("d\ne".to_string(), "11.5".to_string())]);
+    let (out, back) = resaves(LINE_HEIGHT_DOC).unwrap();
+    for x in [&out, &back] {
+        assert_eq!(caption_heights(x), want, "{x}");
+    }
+}

@@ -596,7 +596,9 @@ impl Caption {
             a => format!("{a:?}"),
         };
         let spacing = match self.2.spacing {
-            LineSpacing::Auto => String::new(),
+            // Written out: without it ChemDraw applies the document's
+            // CaptionLineHeight, which may be a fixed size.
+            LineSpacing::Auto => r#" LineHeight="auto""#.into(),
             LineSpacing::Variable => r#" LineHeight="variable""#.into(),
             LineSpacing::Fixed(v) => format!(r#" LineHeight="{}""#, v * style.scale),
         };
@@ -641,7 +643,12 @@ impl Caption {
         };
         // R9-X: without `LineHeight`, ChemDraw's caption (then label) line
         // height of the text object applies.
-        let height = n.attribute("LineHeight").or(n.attribute("CaptionLineHeight")).or(n.attribute("LabelLineHeight"));
+        // Failing those, the document's CaptionLineHeight applies.
+        let height = n
+            .attribute("LineHeight")
+            .or(n.attribute("CaptionLineHeight"))
+            .or(n.attribute("LabelLineHeight"))
+            .or(n.document().root_element().attribute("CaptionLineHeight"));
         label.2.chem_heights = crate::node_display::read_line_heights(n);
         label.2.spacing = match height {
             Some("variable") => LineSpacing::Variable,
