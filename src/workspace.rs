@@ -5,6 +5,8 @@ pub struct Workspace {
     pub(crate) tabs: Vec<Editor>,
     pub(crate) current: usize,
     clip: Doc,
+    /// Drag and drop of selections between tabs and programs (R15-4).
+    pub(crate) dnd: crate::dragdrop::WsDrag,
 }
 impl Workspace {
     pub fn new() -> Self {
@@ -12,6 +14,7 @@ impl Workspace {
             tabs: vec![Editor::default()],
             current: 0,
             clip: Doc::default(),
+            dnd: Default::default(),
         }
     }
     pub(crate) fn blank(&self) -> bool {
@@ -151,10 +154,16 @@ impl Editor {
     }
 }
 impl eframe::App for Workspace {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let library = crate::monomers::global();
         self.frame(ctx);
+        self.drag_frame(ctx, Some(frame));
         self.keep_monomers(library);
+        crate::paste_key::install(frame);
+    }
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        // Ctrl+V with no text on the clipboard (crate::paste_key).
+        crate::paste_key::amend(raw, crate::paste_key::take());
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.exit()
@@ -200,12 +209,15 @@ impl Workspace {
             }) {
                 self.open(path)
             }
+            // R15-4: structures and files dropped from other programs.
+            self.take_system_drops();
             if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Tab)) {
                 self.activate((self.current + 1) % self.tabs.len())
             }
         }
         let mut switch = None;
         let mut close = false;
+        self.dnd.tab_rects.clear();
         if self.tabs.len() > 1 {
             TopBottomPanel::top("tabs").show(ctx, |ui| {
                 ui.add_enabled_ui(!blocked, |ui| {
@@ -218,7 +230,9 @@ impl Workspace {
                                     t.filename(),
                                     if t.doc != t.saved { " *" } else { "" }
                                 );
-                                if ui.selectable_label(i == self.current, name).clicked() {
+                                let tab = ui.selectable_label(i == self.current, name);
+                                self.dnd.tab_rects.push(tab.rect);
+                                if tab.clicked() {
                                     switch = Some(i)
                                 }
                                 if i == self.current

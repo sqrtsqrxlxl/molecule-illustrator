@@ -100,7 +100,10 @@ pub fn kind_of(label: &str) -> Option<Polymer> {
     if crate::sequence::AMINO_ACIDS.iter().any(|a| a.1 == label) || matches!(label, "Sec" | "Pyl") {
         return Some(Polymer::Aa1);
     }
-    [Polymer::Dna, Polymer::Rna].into_iter().find(|&p| split(p, label).is_some())
+    [Polymer::Dna, Polymer::Rna].into_iter().find(|&p| split(p, label).is_some()).or_else(|| {
+        // R15-3: a nucleotide made from library parts; DNA on deoxyribose.
+        crate::nucleotide_parts::is_generated(label).then(|| if crate::nucleotide_parts::is_dna(label) { Polymer::Dna } else { Polymer::Rna })
+    })
 }
 fn split(p: Polymer, label: &str) -> Option<&'static str> {
     let mut best = None;
@@ -131,10 +134,12 @@ pub fn relabel(label: &str, p: Polymer, letter: char) -> Option<String> {
                 l => crate::sequence::three_letter(l)?.to_string(),
             }
         }
-        Polymer::Dna | Polymer::Rna => {
-            let prefix = split(p, label)?;
-            format!("{prefix}{letter}")
-        }
+        Polymer::Dna | Polymer::Rna => match split(p, label) {
+            Some(prefix) => format!("{prefix}{letter}"),
+            // R15-3: the same sugar and phosphate with the new base.
+            None if kind_of(label) == Some(p) => return crate::nucleotide_parts::with_base(label, &letter.to_string()),
+            None => return None,
+        },
     };
     crate::nicknames::builtin(&out).is_some().then_some(out)
 }

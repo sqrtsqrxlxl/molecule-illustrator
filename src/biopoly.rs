@@ -1291,6 +1291,57 @@ pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
 /// monomer, the chains one below the other from `at`, with their ring
 /// closures and cross-links (Contract Residues, and Paste Special ▸ HELM
 /// since R13-3).
+/// One polymer of a HELM as a contracted chain: the residue labels, the
+/// residue of each HELM position (1-based, `usize::MAX` where the monomer
+/// is no residue of its own: a cap drawn as a terminus, a base or phosphate
+/// of the nucleotide before it), and whether the chain ends in a C-terminal
+/// amide or starts with an N-acetyl cap.
+pub fn polymer_labels(p: &crate::helm::Polymer) -> Result<(Vec<String>, Vec<usize>, bool, bool)> {
+    // Repeats (`(A.G)'3'`) are written out, as HELM positions count
+    // them (R14-3); a range (`'2-4'`) has no single structure.
+    let mut flat: Vec<(String, bool)> = p
+        .expanded(crate::helm_build::MAX_MONOMERS)
+        .map_err(|e| format!("Contract Residues cannot read this polymer: {e}"))?
+        .into_iter()
+        .map(|e| (e.id, e.branch))
+        .collect();
+    if p.kind == PolymerType::Rna {
+        let (labels, spot) = nucleotide_labels(&flat)?;
+        return Ok((labels, spot, false, false));
+    }
+    if flat.iter().any(|(_, branch)| *branch) {
+        return Err("Contract Residues cannot read a branch".into());
+    }
+    // A C-terminal amide cap (`[am]`) is the chain's "NH2" terminus
+    // (review R13; it was refused, so an amide chain pasted and
+    // Biomolecule-Editor-applied as atoms).
+    let am = flat.len() > 1 && flat.last().is_some_and(|(id, _)| id == "am");
+    if am {
+        flat.pop();
+    }
+    // An N-terminal acetyl cap (`[ac]`) is the chain's "Ac"
+    // terminus (R14-0; such a chain pasted as atoms). Its HELM
+    // position 1 has no residue, so a connection to it is refused.
+    let ac = flat.len() > 1 && flat.first().is_some_and(|(id, _)| id == "ac");
+    if ac {
+        flat.remove(0);
+    }
+    // The monomer library's residue first, so a peptide `dA` is
+    // D-Ala and not the nucleotide label (R13-3).
+    // `?` is an unknown monomer: a residue with no structure (R14-3).
+    let labels = flat
+        .iter()
+        .map(|(id, _)| {
+            if crate::helm_extra::is_unknown_label(id) {
+                return Ok(id.clone());
+            }
+            crate::residue_lib::peptide_label(id).map_or_else(|| residue_label(id), Ok)
+        })
+        .collect::<Result<Vec<String>>>()?;
+    let spot: Vec<usize> = if ac { std::iter::once(usize::MAX).chain(0..flat.len()).collect() } else { (0..flat.len()).collect() };
+    Ok((labels, spot, am, ac))
+}
+
 pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32) -> Result<Doc> {
     if h.polymers.is_empty() || h.polymers.iter().any(|p| !matches!(p.kind, PolymerType::Peptide | PolymerType::Rna)) {
         return Err("Contract Residues works on peptide, DNA and RNA chains".into());
@@ -1304,51 +1355,13 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     let mut amides: Vec<usize> = vec![];
     let mut acetyls: Vec<usize> = vec![];
     for p in &h.polymers {
-        // Repeats (`(A.G)'3'`) are written out, as HELM positions count
-        // them (R14-3); a range (`'2-4'`) has no single structure.
-        let flat: Vec<(String, bool)> = p
-            .expanded(crate::helm_build::MAX_MONOMERS)
-            .map_err(|e| format!("Contract Residues cannot read this polymer: {e}"))?
-            .into_iter()
-            .map(|e| (e.id, e.branch))
-            .collect();
-        let mut flat = flat;
-        let (labels, spot) = if p.kind == PolymerType::Rna {
-            nucleotide_labels(&flat)?
-        } else {
-            if flat.iter().any(|(_, branch)| *branch) {
-                return Err("Contract Residues cannot read a branch".into());
-            }
-            // A C-terminal amide cap (`[am]`) is the chain's "NH2" terminus
-            // (review R13; it was refused, so an amide chain pasted and
-            // Biomolecule-Editor-applied as atoms).
-            if flat.len() > 1 && flat.last().is_some_and(|(id, _)| id == "am") {
-                flat.pop();
-                amides.push(chains.len());
-            }
-            // An N-terminal acetyl cap (`[ac]`) is the chain's "Ac"
-            // terminus (R14-0; such a chain pasted as atoms). Its HELM
-            // position 1 has no residue, so a connection to it is refused.
-            let ac = flat.len() > 1 && flat.first().is_some_and(|(id, _)| id == "ac");
-            if ac {
-                flat.remove(0);
-                acetyls.push(chains.len());
-            }
-            // The monomer library's residue first, so a peptide `dA` is
-            // D-Ala and not the nucleotide label (R13-3).
-            // `?` is an unknown monomer: a residue with no structure (R14-3).
-            let labels = flat
-                .iter()
-                .map(|(id, _)| {
-                    if crate::helm_extra::is_unknown_label(id) {
-                        return Ok(id.clone());
-                    }
-                    crate::residue_lib::peptide_label(id).map_or_else(|| residue_label(id), Ok)
-                })
-                .collect::<Result<Vec<String>>>()?;
-            let spot = if ac { std::iter::once(usize::MAX).chain(0..flat.len()).collect() } else { (0..flat.len()).collect() };
-            (labels, spot)
-        };
+        let (labels, spot, amide, acetyl) = polymer_labels(p)?;
+        if amide {
+            amides.push(chains.len())
+        }
+        if acetyl {
+            acetyls.push(chains.len())
+        }
         chains.push(labels);
         spots.push(spot);
     }
@@ -1456,20 +1469,23 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     Ok(built)
 }
 
-/// The sugars Bondpaper draws as part of a nucleotide residue: HELM symbol
-/// → (label prefix without a 5'-phosphate, prefix with one). A strand's
-/// phosphate belongs to the nucleotide on its 3' side, which is how the
-/// reference program's own nicknames are cut (`dA` is a nucleoside, `DNAA`
-/// the same nucleoside with its 5'-phosphate).
-const SUGARS: &[(&str, &str, &str)] = &[("dR", "d", "DNA"), ("R", "r", "RNA"), ("mR", "m", "OMeRNA"), ("fR", "f", "FRNA")];
-
 /// Residue labels of an RNA or DNA polymer written as HELM monomers, with
-/// the residue each HELM position belongs to (R13-5).
+/// the residue each HELM position belongs to (R13-5). A strand's phosphate
+/// belongs to the nucleotide on its 3' side, which is how the reference
+/// program's own nicknames are cut (`dA` is a nucleoside, `DNAA` the same
+/// nucleoside with its 5'-phosphate). Since R15-3 any sugar, base and
+/// phosphate of the monomer library makes a residue
+/// (`crate::nucleotide_parts::residue_label`: the nickname table's label
+/// where it has one, else `sP-LR(A)`), so modified strands (LNA, MOE,
+/// 5-methylcytosine gapmers) paste contracted too.
 fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>)> {
-    let mut labels: Vec<String> = vec![];
+    use crate::monomer_window::Part;
+    let lib = crate::monomers::global();
+    let part = |id: &str| lib.find(PolymerType::Rna, id).and_then(crate::monomer_window::part_of);
+    // Per residue: its sugar and the phosphate on its 5' side.
+    let mut sugars: Vec<(String, Option<String>)> = vec![];
     let mut spot: Vec<usize> = vec![usize::MAX; flat.len()];
     let mut bases: Vec<Option<String>> = vec![];
-    let mut five_p: Vec<bool> = vec![];
     let mut pending: Option<usize> = None;
     for (k, (id, branch)) in flat.iter().enumerate() {
         if *branch {
@@ -1477,48 +1493,39 @@ fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>
             if bases[cur].is_some() {
                 return Err("Contract Residues cannot read a nucleotide with two bases".into());
             }
-            if id.len() != 1 || !"ACGTU".contains(id.as_str()) {
+            if part(id) != Some(Part::Base) {
                 return Err(format!("Contract Residues has no residue for the base {id}"));
             }
             bases[cur] = Some(id.clone());
             spot[k] = cur;
             continue;
         }
-        if let Some(&(_, plain, with_p)) = SUGARS.iter().find(|s| s.0 == id.as_str()) {
-            // A phosphorothioate (`sP`) before the sugar is the residue's
-            // `s` form (`sRNAC`, `sDNAT`, `sOMeRNAG`), as the Monomer tool
-            // draws it (verify-14: Paste Special ▸ HELM drew such strands as
-            // atoms, so a typed strand did not paste back as residues).
-            labels.push(match pending {
-                Some(p) if flat[p].0 == "sP" => format!("s{with_p}"),
-                Some(_) => with_p.into(),
-                None => plain.into(),
-            });
-            bases.push(None);
-            five_p.push(pending.is_some());
-            let cur = labels.len() - 1;
-            if let Some(p) = pending.take() {
-                spot[p] = cur
+        match part(id) {
+            Some(Part::Sugar) => {
+                sugars.push((id.clone(), pending.map(|p| flat[p].0.clone())));
+                bases.push(None);
+                let cur = sugars.len() - 1;
+                if let Some(p) = pending.take() {
+                    spot[p] = cur
+                }
+                spot[k] = cur;
             }
-            spot[k] = cur;
-            continue;
-        }
-        if id == "P" || id == "sP" {
-            if pending.is_some() {
-                return Err("Contract Residues cannot read two phosphates in a row".into());
+            Some(Part::Phosphate) => {
+                if pending.is_some() {
+                    return Err("Contract Residues cannot read two phosphates in a row".into());
+                }
+                pending = Some(k);
             }
-            pending = Some(k);
-            continue;
+            _ => return Err(format!("Contract Residues has no residue for the monomer {id}")),
         }
-        return Err(format!("Contract Residues has no residue for the monomer {id}"));
     }
     if pending.is_some() {
         return Err("Contract Residues cannot draw a strand that ends in a phosphate; keep it expanded".into());
     }
     let mut out = vec![];
-    for (k, prefix) in labels.iter().enumerate() {
+    for (k, (sugar, phosphate)) in sugars.iter().enumerate() {
         let base = bases[k].clone().ok_or("Contract Residues cannot read a sugar without a base")?;
-        let label = format!("{prefix}{base}");
+        let label = crate::nucleotide_parts::residue_label(sugar, &base, phosphate.as_deref()).map_err(|e| format!("Contract Residues has no residue for {sugar}({base}): {e}"))?;
         residue_label(&label).map_err(|_| format!("Contract Residues has no residue for {label}"))?;
         out.push(label)
     }
@@ -1558,7 +1565,8 @@ pub fn type_color(label: &str) -> Option<[u8; 3]> {
             _ => [70, 78, 92],
         });
     }
-    let base = label.chars().last()?;
+    // A residue made from library parts ends in `(base)` (R15-3).
+    let base = crate::nucleotide_parts::base_letter(label).or_else(|| label.chars().last())?;
     use crate::residue_keys::Polymer;
     match crate::residue_keys::kind_of(label) {
         Some(Polymer::Dna) | Some(Polymer::Rna) => Some(match base {

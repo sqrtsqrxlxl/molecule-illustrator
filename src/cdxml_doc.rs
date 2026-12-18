@@ -216,6 +216,18 @@ pub fn write(d: &Doc) -> String {
         let group = crate::resave::fragment_atoms(d, i, &seen);
         // Kept fragment attributes (R9-R).
         let fh = group.iter().map(|&j| crate::resave::fragment_handle(d, j)).find(|&h| h != 0).unwrap_or(0);
+        // A sequence read from ChemDraw's monomer form and not changed
+        // since is written back as it was (R15-2).
+        let mut kept_next = next + 1;
+        if let Some(xml) = crate::monomer_form::kept_xml(d, &group, frag, &mut kept_next, &pos) {
+            next = kept_next;
+            for &j in &group {
+                seen[j] = true;
+                fragment_of[j] = frag;
+            }
+            items.push((xml, group.iter().map(|&j| (Kind::Atom, j)).collect()));
+            continue;
+        }
         let mut x = format!(
             r#"<fragment id="{next}"{}{}>"#,
             crate::resave::keep_marker(d, fh),

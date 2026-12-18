@@ -64,6 +64,10 @@ pub struct Source {
     /// atom's group otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbol_homes: Vec<(i64, i64, u64)>,
+    /// Sequences read from ChemDraw 23's monomer form, written back as
+    /// they were while unchanged (R15-2, `crate::monomer_form`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monomer_forms: Vec<crate::monomer_form::Kept>,
     /// Fingerprint of the document settings as read ([`settings`]).
     #[serde(default)]
     pub settings: u64,

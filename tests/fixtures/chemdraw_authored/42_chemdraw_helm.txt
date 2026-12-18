@@ -1,0 +1,11 @@
+# ChemDraw 23.0.1 Edit > Copy As > HELM, recorded 2026-12-18.
+# Each line: fixture<TAB>HELM pasted in (Edit > Paste Special > HELM)<TAB>HELM ChemDraw copied back from the pasted drawing
+41a_helm_dna	RNA1{[dR](A)P.[dR](C)P.[dR](G)P.[dR](T)P.[dR](A)P.[dR](C)}$$$$V2.0	RNA1{[dR](A)P.[dR](C)P.[dR](G)P.[dR](T)P.[dR](A)P.[dR](C)}$$$$V2.0
+41b_helm_rna	RNA1{R(A)P.R(C)P.R(G)P.R(U)P.R(A)P.R(C)}$$$$V2.0	RNA1{R(A)P.R(C)P.R(G)P.R(U)P.R(A)P.R(C)}$$$$V2.0
+41c_helm_peptide_bridges	PEPTIDE1{C.[dA].[Aib].K.D.C}$PEPTIDE1,PEPTIDE1,1:R3-6:R3|PEPTIDE1,PEPTIDE1,4:R3-5:R3$$$V2.0	PEPTIDE1{C.[dA].[Aib].K.D.C}$PEPTIDE1,PEPTIDE1,1:R3-6:R3|PEPTIDE1,PEPTIDE1,5:R3-4:R3$$$V2.0
+41d_helm_cyclic	PEPTIDE1{G.A.F.L.P}$PEPTIDE1,PEPTIDE1,5:R2-1:R1$$$V2.0	PEPTIDE1{L.P.G.A.F}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0
+41e_helm_caps_repeat	PEPTIDE1{[ac].A.(G.L)'3'.F.[am]}$$$$V2.0	PEPTIDE1{[ac].A.G.L.G.L.G.L.F.[am]}$$$$V2.0
+43_helm_blob	PEPTIDE1{A.G.C}|BLOB1{Bead}$PEPTIDE1,BLOB1,3:R2-?:?$$$V2.0	BLOB1{Bead}|PEPTIDE1{A.G.C}$$$$V2.0
+44_helm_modified_strand	RNA1{[LR](A)[sP].[MOE](T)[sP].[dR](C)[sP].[mR](G)P.[fR](U)}$$$$V2.0	RNA1{[LR](A)[sP].[MOE](T)[sP].[dR](C)[sP].[mR](G)P.[fR](U)}$$$$V2.0
+41h_helm_inline_smiles	PEPTIDE1{A.[CCC(CC)(N[*:1])C([*:2])=O].G}$$$$V2.0	PEPTIDE1{G}|PEPTIDE2{A}|PEPTIDE3{[CCC(CC)(N[*:1])C([*:2])=O]}$$$$V2.0
+41b_user_monomer	PEPTIDE1{A.[MeAib].G.[BpZq]}$$$$V2.0	PEPTIDE1{A.[MeAib].G}|PEPTIDE2{[BpZq]}$$$$V2.0

@@ -823,7 +823,11 @@ pub fn nickname(name: &str) -> Option<&'static str> {
     }
     // Residues of the monomer library (R13-3: D-Ala, library symbols).
     // Then labels a read document defined (R14-0).
-    builtin(name).or_else(|| crate::residue_lib::nickname(name)).or_else(|| crate::nickname_read::lookup(name))
+    // R15-3: generated nucleotide labels (`sP-LR(A)`) before those.
+    builtin(name)
+        .or_else(|| crate::residue_lib::nickname(name))
+        .or_else(|| crate::nucleotide_parts::nickname(name))
+        .or_else(|| crate::nickname_read::lookup(name))
 }
 
 /// True for a user definition (Define Nickname or an import).

@@ -376,7 +376,9 @@ impl Entry {
     /// The same chemistry: polymer type, symbol, SMILES (as the library
     /// reads it) and caps.
     pub fn same_chemistry(&self, m: &Monomer) -> bool {
-        matches!(self.monomer("?"), Ok(Some(x)) if x.polymer == m.polymer && x.symbol == m.symbol && x.smiles == m.smiles && x.caps == m.caps)
+        // By structure, not SMILES text (R15-5: the same monomer written by
+        // ChemDraw and by Bondpaper differs only in how its SMILES reads).
+        matches!(self.monomer("?"), Ok(Some(x)) if crate::monomer_stereo::same_structure(&x, m))
     }
 }
 
@@ -584,8 +586,10 @@ pub fn clear_documents() {
 /// Registers the monomers a document carries. Entries the editor's library
 /// already has with the same chemistry change nothing; the others join the
 /// document library and the library is rebuilt. Returns one note per
-/// monomer whose symbol the library already uses for another structure
-/// (the library's own definition is used, as it comes first).
+/// monomer whose symbol the library already uses for another structure and
+/// that [`rename_conflicts`] could not give a symbol of its own (the
+/// library's definition is then used, as it comes first, and the note says
+/// so).
 pub fn register(entries: &[Entry]) -> Vec<String> {
     if entries.is_empty() {
         return vec![];
@@ -712,9 +716,13 @@ pub fn entry_label(e: &Entry) -> Option<String> {
 /// Root attribute name of the carried definitions in CDXML and CDX.
 pub const ROOT_ATTR: &str = "BondpaperMonomers";
 
-/// ` BondpaperMonomers="…"` for the CDXML root, or nothing.
+/// ` BondpaperMonomers="…"` for the CDXML root, or nothing: since R15-2
+/// only the carried monomers no residue node carries in ChemDraw's own
+/// form (`crate::monomer_form::residue_node`, peptide monomers): nucleotide
+/// and CHEM monomers, whose ChemDraw form is not known yet, and monomers
+/// the drawing does not use as residues.
 pub fn root_attr(d: &Doc) -> String {
-    let e = carried(d);
+    let e: Vec<Entry> = carried(d).into_iter().filter(|e| !crate::monomer_form::written_on_node(d, e)).collect();
     if e.is_empty() {
         return String::new();
     }
@@ -763,8 +771,11 @@ pub fn relabel(d: &mut Doc, renames: &[(String, String)]) {
 /// Side Chains names its monomers `Lys1`, `Lys2` … in every session, so two
 /// documents made on different days both had a `Lys1`; the second one
 /// opened read as the first one's structure, and saving it replaced its
-/// definition for good). A clash with a monomer of a library the user chose
-/// keeps that library's, with a note (`register`). Returns (old label, new
+/// definition for good). Since R15-5 a clash with a monomer of an installed
+/// or user library is renamed the same way (`K` → `K2`), with a note naming
+/// that library: the document keeps the molecule it was saved with instead
+/// of silently taking the library's structure (ChemDraw's own rule is not
+/// known yet; this one never changes a molecule). Returns (old label, new
 /// label) pairs for the residues.
 pub fn rename_conflicts(entries: &mut [Entry]) -> Vec<(String, String)> {
     let lib = crate::monomers::global();
@@ -774,14 +785,22 @@ pub fn rename_conflicts(entries: &mut [Entry]) -> Vec<(String, String)> {
         let Some(kind) = entries[k].kind() else { continue };
         let symbol = entries[k].symbol.trim().to_string();
         let Some(m) = lib.find(kind, &symbol) else { continue };
-        if !doc_rows.contains(&m.origin) || entries[k].same_chemistry(m) {
+        if entries[k].same_chemistry(m) {
             continue;
         }
+        let other = if doc_rows.contains(&m.origin) { format!("another document's {symbol}") } else { format!("the {symbol} of the {} library", m.origin) };
         let Some(old_label) = entry_label(&entries[k]) else { continue };
         let base = symbol.trim_end_matches(|c: char| c.is_ascii_digit());
         let base = if base.is_empty() { symbol.as_str() } else { base };
-        for n in 2..1000 {
-            let cand = format!("{base}{n}");
+        // A one-letter symbol plus a number reads as a formula (`K2`): the
+        // residue label then gives the name (`Lys2`).
+        let from_label: String = old_label.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let from_label = from_label.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+        let names = (2..1000).map(|n| format!("{base}{n}")).chain((2..1000).map(|n| format!("{from_label}{n}")).filter(|_| !from_label.is_empty() && from_label != base));
+        // Peptide residues are drawn with their symbol, so only a symbol a
+        // label can be is tried (cheap; `entry_label` below builds).
+        let peptide = kind == crate::monomers::PolymerType::Peptide;
+        for cand in names.filter(|c| !peptide || crate::residue_lib::usable_symbol(c)) {
             if cand.len() > 12 || entries.iter().any(|e| e.symbol == cand) {
                 continue;
             }
@@ -799,8 +818,9 @@ pub fn rename_conflicts(entries: &mut [Entry]) -> Vec<(String, String)> {
             }
             NOTES.with(|n| {
                 let mut n = n.borrow_mut();
-                if n.len() < 20 {
-                    n.push(format!("The document's monomer {symbol} differs from another document's {symbol}; it is {cand} here"))
+                let note = format!("The document's monomer {symbol} differs from {other}; it is {cand} here");
+                if n.len() < 20 && !n.contains(&note) {
+                    n.push(note)
                 }
             });
             entries[k] = e;

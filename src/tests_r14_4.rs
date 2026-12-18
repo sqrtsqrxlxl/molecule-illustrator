@@ -133,7 +133,10 @@ fn a_drawn_aib_like_monomer_is_a_residue_everywhere() {
     assert_eq!(carried.len(), 1);
     assert_eq!(carried[0].symbol, "BpIva");
     let files: Vec<(&str, Vec<u8>)> = ["cdxml", "cdx", "bond"].iter().map(|&x| (x, crate::savefmt::encode(&e.doc, x, true, "").unwrap())).collect();
-    assert!(String::from_utf8_lossy(&files[0].1).contains("BondpaperMonomers=\""));
+    // (R15-2: on the residue node in ChemDraw 23's monomer form, fixture
+    // 41b_user_monomer, in place of the private root attribute.)
+    let xml = String::from_utf8_lossy(&files[0].1).to_string();
+    assert!(!xml.contains("BondpaperMonomers") && xml.contains(r#"NodeType="Monomer""#) && xml.contains(r#"Name="monomerSymbol" Value="BpIva""#), "{xml}");
 
     // The saved library re-reads and writes out the same.
     let text = std::fs::read_to_string(&path).unwrap();

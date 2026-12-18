@@ -10,9 +10,10 @@
 //!   placed nucleotide (R, A and P on the RNA tab; dR, A and P on the DNA
 //!   tab). Shift+click on a sugar, base or phosphate in the list makes it
 //!   the default; a plain click places that part with the defaults for the
-//!   other two. A nucleotide is drawn as one residue label of the nickname
-//!   table, so only the combinations that have one can be chosen: sugars
-//!   R, dR and mR, phosphates P and sP.
+//!   other two. A nucleotide is drawn as one residue label: the nickname
+//!   table's where it has one, else (R15-3) a label made from the three
+//!   library monomers (`crate::nucleotide_parts`), so any sugar, base and
+//!   phosphate of the library can be the default.
 use crate::files::Result;
 use crate::monomers::{Monomer, PolymerType, Role};
 use crate::sequence::Kind;
@@ -159,12 +160,6 @@ pub fn part_of(m: &Monomer) -> Option<Part> {
     })
 }
 
-/// Sugars Bondpaper draws as residues: HELM symbol → (nucleoside label
-/// prefix, 5'-phosphate label prefix).
-const SUGARS: &[(&str, &str, &str)] = &[("R", "r", "RNA"), ("dR", "d", "DNA"), ("mR", "m", "OMeRNA")];
-/// Phosphates: HELM symbol → prefix before the 5'-phosphate form.
-const LINKS: &[(&str, &str)] = &[("P", ""), ("sP", "s")];
-
 /// A nucleotide by its parts (HELM symbols).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parts {
@@ -177,24 +172,11 @@ impl Parts {
         Parts { sugar: sugar.into(), base: base.into(), phosphate: phosphate.into() }
     }
     /// The residue label of this nucleotide: the nucleoside (5'-OH) form for
-    /// the first of a strand, else the form that carries its 5'-phosphate.
+    /// the first of a strand, else the form that carries its 5'-phosphate
+    /// (the nickname table's label, else one made from the library parts,
+    /// R15-3).
     pub fn label(&self, first: bool) -> Result<String> {
-        let (_, nuc, pho) = SUGARS
-            .iter()
-            .find(|s| s.0 == self.sugar)
-            .ok_or_else(|| format!("Bondpaper has no nucleotide residues with the sugar {}", self.sugar))?;
-        let (_, s) = LINKS
-            .iter()
-            .find(|l| l.0 == self.phosphate)
-            .ok_or_else(|| format!("Bondpaper has no nucleotide residues with the phosphate {}", self.phosphate))?;
-        if self.base.chars().count() != 1 || !"ACGTU".contains(self.base.as_str()) {
-            return Err(format!("Bondpaper has no nucleotide residues with the base {}", self.base));
-        }
-        let label = if first { format!("{nuc}{}", self.base) } else { format!("{s}{pho}{}", self.base) };
-        if crate::nicknames::nickname(&label).is_none() {
-            return Err(format!("Bondpaper has no residue for {} with {} and {}", self.sugar, self.base, self.phosphate));
-        }
-        Ok(label)
+        crate::nucleotide_parts::residue_label(&self.sugar, &self.base, (!first).then_some(self.phosphate.as_str()))
     }
     /// Both forms exist.
     pub fn valid(&self) -> bool {

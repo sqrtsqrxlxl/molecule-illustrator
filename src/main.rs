@@ -179,7 +179,12 @@ mod blob;
 // Merge Side Chains into a new document monomer.
 mod blob_ends;
 mod merge_monomer;
+mod monomer_stereo;
 mod monomer_window;
+// R15-3: any library sugar × base × phosphate as one nucleotide residue.
+mod nucleotide_parts;
+// R15-2: ChemDraw 23's own monomer form of biopolymers.
+mod monomer_form;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -223,6 +228,16 @@ mod office_notice;
 mod preview3d;
 #[cfg(all(test, windows))]
 mod tests_r7_5;
+// Drag and drop of selections (R15-4).
+mod dragdrop;
+#[cfg(windows)]
+mod dragdrop_ole;
+#[cfg(test)]
+mod tests_r15_4;
+// Ctrl+V with no text on the clipboard (round 15, window check H1).
+mod paste_key;
+#[cfg(test)]
+mod tests_r15_0;
 use editor::{Editor, Tool::*};
 use eframe::egui::*;
 use model::ELEMENTS;
@@ -807,4 +822,12 @@ mod tests_r14_2;
 #[cfg(test)]
 mod tests_r14_9;
 #[cfg(test)]
+mod tests_r15_5;
+#[cfg(test)]
 mod tests_verify14;
+#[cfg(test)]
+mod tests_verify15;
+#[cfg(test)]
+mod tests_r15_3;
+#[cfg(test)]
+mod tests_r15_2;

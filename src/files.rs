@@ -269,6 +269,11 @@ impl Doc {
         let mut d = Self::default();
         // Monomers the document carries, before any residue node (R14-4).
         let renames = crate::monomer_libs::read_root(root, &mut d);
+        // Sequences in ChemDraw 23's monomer form are read last, as residue
+        // chains (R15-2, `crate::monomer_form`).
+        let monomer_frags = crate::monomer_form::fragments(root);
+        let mut renames = renames;
+        renames.extend(crate::monomer_form::read_definitions(root, &mut d, &monomer_frags));
         let mut map = HashMap::new();
         let colors = crate::captions::palette(root);
         let mut nested = Vec::new();
@@ -286,7 +291,7 @@ impl Doc {
         };
         for n in root.descendants().filter(|n| n.is_element()) {
             // Plasmid map contents are read with the map (R6-5).
-            if inside_label(n, &labeled) || crate::plasmid::inside(n) || crate::gel_marker::inside(n) {
+            if inside_label(n, &labeled) || crate::plasmid::inside(n) || crate::gel_marker::inside(n) || crate::monomer_form::inside(n, &monomer_frags) {
                 continue;
             }
             match n.tag_name().name() {
@@ -555,7 +560,7 @@ impl Doc {
         // The element of each bond, for the kept attributes (R9-R).
         let mut bond_nodes = vec![];
         for n in root.descendants().filter(|n| n.has_tag_name("b")) {
-            if inside_label(n, &labeled) {
+            if inside_label(n, &labeled) || crate::monomer_form::inside(n, &monomer_frags) {
                 continue;
             }
             let id = |k: &str| map.get(n.attribute(k).unwrap_or("")).copied();
@@ -658,6 +663,9 @@ impl Doc {
         // Linked captions stay on their own atoms (R11-L).
         crate::link_basis::remove_atoms(&mut d, ports);
         crate::cdxml_compat::repair(&mut d, &mut skipped);
+        // (A sequence that is no HELM, such as a monomer without a
+        // structure, reads as labels: nothing is lost.)
+        crate::monomer_form::read(root, &mut d, &monomer_frags, scale);
         crate::resave::seal(&mut d);
         // A document with nothing Bondpaper can read opens empty; the
         // open status lists what was left out.

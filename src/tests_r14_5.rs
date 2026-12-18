@@ -167,10 +167,14 @@ fn shift_click_sets_the_default_parts() {
     assert_eq!(crate::labels::expanded(&e.doc).analyze().formula(), formula_of_helm(&h));
     // A base default: the Monomer tool places it.
     assert_eq!(d.set(Kind::Rna, mono("G", PolymerType::Rna)).unwrap(), "Default base: G");
-    // The DNA tab keeps its own defaults; uracil has no DNA residue with a
-    // 5'-phosphate, so it cannot be the DNA default.
-    assert!(d.set(Kind::Dna, mono("U", PolymerType::Rna)).is_err());
+    // The DNA tab keeps its own defaults. R15-3: uracil can be the DNA
+    // default too (ChemDraw offers every library part; the residue is made
+    // from dR, U and P since the nickname table has no DNAU), so this no
+    // longer fails; the tab's own default is untouched by the RNA one.
     assert_eq!(d.dna.base, "A");
+    let mut dna = d.clone();
+    assert!(dna.set(Kind::Dna, mono("U", PolymerType::Rna)).is_ok());
+    assert_eq!(dna.dna.base, "U");
     assert!(d.set(Kind::Rna, mono("A", PolymerType::Peptide)).is_err());
     // Placing with the tool: a click on the empty drawing starts a strand
     // with the default nucleotide; the next click extends it.
@@ -266,10 +270,14 @@ fn blobs_survive_cdxml_cdx_bond_and_paste() {
         assert_eq!(crate::biopolymer::helm_text(&back).unwrap(), want, "{what}");
         assert_eq!(back.analyze().formula(), d.analyze().formula(), "{what}");
     }
-    assert!(d.cdxml().contains(r#"BondpaperBlob="yes""#));
+    // (R15-2: ChemDraw's own form, fixture 43, in place of the private
+    // `BondpaperBlob="yes"`, which is still read.)
+    assert!(d.cdxml().contains(r#"NodeType="Monomer" ExternalConnectionType="Residue""#) && !d.cdxml().contains("BondpaperBlob"));
+    let old = d.cdxml().replace(r#"NodeType="Monomer" ExternalConnectionType="Residue""#, r#"NodeType="GenericNickname" GenericNickname="Bead" BondpaperBlob="yes""#);
+    assert_eq!(crate::blob::blobs(&Doc::parse(&old, "cdxml").unwrap()).len(), 1);
     // A plain-text label with a library BLOB's name, written without the
-    // attribute (as another program may resave it), still reads as a BLOB.
-    let xml = d.cdxml().replace(r#" BondpaperBlob="yes""#, "");
+    // marker (as another program may resave it), still reads as a BLOB.
+    let xml = d.cdxml().replace(r#"NodeType="Monomer" ExternalConnectionType="Residue""#, r#"NodeType="GenericNickname" GenericNickname="Bead""#);
     let back = Doc::parse(&xml, "cdxml").unwrap();
     assert_eq!(crate::blob::blobs(&back).len(), 1);
     // Paste Special ▸ HELM draws it again: the same HELM and formula.

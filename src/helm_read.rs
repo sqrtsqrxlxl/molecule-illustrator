@@ -208,6 +208,13 @@ struct Variant {
     open: Vec<Vec<u8>>,
     /// CIP label per graph atom (None when not a defined stereocentre).
     cip: Vec<Option<char>>,
+    /// The monomer's built structure, shared by its variants, with each
+    /// graph atom's place in it ([`Matcher::same_configuration`]).
+    built: std::sync::Arc<Doc>,
+    doc_atom: Vec<usize>,
+    /// Per graph atom and linked R number, the cap atom of that point in
+    /// `built` (the atom the link replaces).
+    caps: Vec<Vec<(u8, usize)>>,
 }
 
 /// Library monomers by graph hash.
@@ -260,10 +267,12 @@ impl Index {
                     cip_full[pos[*i]] = *c
                 }
             }
+            let shared = std::sync::Arc::new(built.doc.clone());
             for mask in subsets(built.attach.len()) {
                 let mut g = full.clone();
                 let mut open = vec![vec![]; g.elem.len()];
                 let mut drop = vec![false; g.elem.len()];
+                let mut caps: Vec<Vec<(u8, usize)>> = vec![vec![]; g.elem.len()];
                 let mut ok = true;
                 for (bit, &(r, cap, at)) in built.attach.iter().enumerate() {
                     if mask & (1 << bit) == 0 {
@@ -281,16 +290,19 @@ impl Index {
                     }
                     g.open[a] += 1;
                     open[a].push(r);
+                    caps[a].push((r, cap));
                 }
                 if !ok {
                     continue;
                 }
                 let keep: Vec<usize> = (0..g.elem.len()).filter(|&i| !drop[i]).collect();
+                let doc_atom: Vec<usize> = keep.iter().map(|&i| heavy[i]).collect();
+                let caps: Vec<Vec<(u8, usize)>> = keep.iter().map(|&i| caps[i].clone()).collect();
                 let (sub, open, cip) = induced(&g, &keep, open, &cip_full);
                 let colors = sub.colors();
                 let key = graph_hash(&colors);
                 ix.by_hash.entry(key).or_default().push(ix.variants.len());
-                ix.variants.push(Variant { monomer: mi, graph: sub, colors, open, cip });
+                ix.variants.push(Variant { monomer: mi, graph: sub, colors, open, cip, built: shared.clone(), doc_atom, caps });
             }
         }
         ix
@@ -599,6 +611,83 @@ impl Matcher<'_> {
         }
         s
     }
+    /// The cut bonds at piece atom `a` (graph index): the atom at the other
+    /// end and the bond's index.
+    fn cut_at(&self, a: usize, cut: &[bool], piece: &[usize]) -> Vec<(usize, usize)> {
+        let mut out = vec![];
+        for (k, &(x, y, _)) in self.bonds.iter().enumerate() {
+            if !cut[k] {
+                continue;
+            }
+            let other = if x == a { y } else if y == a { x } else { continue };
+            // A cut inside the piece (a ring closure) is not a link.
+            if piece.binary_search(&other).is_err() {
+                out.push((other, k))
+            }
+        }
+        out
+    }
+    /// True when every stereocentre the piece and the variant share has the
+    /// same configuration, read from the two drawings themselves rather than
+    /// from their CIP labels (verify-15). A CIP label depends on what the
+    /// points carry — an LNA sugar's C3' is (R) inside a strand and (S) as
+    /// the free monomer — so a strand of two LNA residues matched no
+    /// monomer at all. `None` when the pieces cannot be compared this way
+    /// (an atom with two links, no geometry): the caller then keeps to the
+    /// CIP labels.
+    fn same_configuration(&self, atoms: &[usize], m: &Match, v: &Variant, cut: &[bool]) -> Option<bool> {
+        // Piece atom of each variant atom.
+        let mut back = vec![usize::MAX; v.graph.elem.len()];
+        for (k, &a) in m.map.iter().enumerate() {
+            back[a] = k
+        }
+        let mut compared = 0;
+        for (k, &a) in atoms.iter().enumerate() {
+            let va = m.map[k];
+            if v.cip[va].is_none() && self.cip()[a].is_none() {
+                continue;
+            }
+            let (di, vi) = (self.heavy[a], v.doc_atom[va]);
+            // The ligands of the centre, in the variant's order: its
+            // neighbours in the piece, then the atoms its links replace.
+            let mut drawn: Vec<Option<usize>> = vec![];
+            let mut model: Vec<Option<usize>> = vec![];
+            for &vn in &v.graph.adj[va] {
+                let kn = back[vn];
+                if kn == usize::MAX {
+                    return None;
+                }
+                drawn.push(Some(self.heavy[atoms[kn]]));
+                model.push(Some(v.doc_atom[vn]));
+            }
+            let links = self.cut_at(a, cut, atoms);
+            let caps = &v.caps[va];
+            if links.len() != caps.len() || links.len() > 1 {
+                // Two links on one atom: which cap each stands for is not
+                // decided here.
+                return None;
+            }
+            for (&(other, _), &(_, cap)) in links.iter().zip(caps) {
+                drawn.push(Some(self.heavy[other]));
+                model.push(Some(cap));
+            }
+            // The implicit hydrogen, when the centre has one.
+            while drawn.len() < 4 {
+                drawn.push(None);
+                model.push(None);
+            }
+            if drawn.len() != 4 {
+                return None;
+            }
+            let (x, y) = (crate::inchi::handedness(self.doc, di, &drawn), crate::inchi::handedness(&v.built, vi, &model));
+            match (x, y) {
+                (Some(x), Some(y)) if x != y => return Some(false),
+                (Some(_), Some(_)) => compared += 1,
+                _ => return None,
+            }
+        }
+        (compared > 0).then_some(true)
+    }
     fn find(&mut self, atoms: &[usize], cut: &[bool]) -> Option<Match> {
         let s = self.piece_graph(atoms, cut);
         let key = (atoms.to_vec(), s.open.clone());
@@ -632,15 +721,61 @@ impl Matcher<'_> {
             let cip = self.cip().to_vec();
             let agrees = |m: &Match| {
                 let v = &self.ix.variants[m.variant];
-                atoms.iter().enumerate().all(|(k, &i)| match (cip[i], v.cip[m.map[k]]) {
+                let by_label = atoms.iter().enumerate().all(|(k, &i)| match (cip[i], v.cip[m.map[k]]) {
                     (Some(a), Some(b)) => a == b,
                     _ => true,
+                });
+                // CIP labels differ with the context the points sit in, so
+                // a disagreement is checked against the drawings themselves
+                // (verify-15).
+                by_label || self.same_configuration(atoms, m, v, cut).unwrap_or(false)
+            };
+            // Among agreeing stereoisomers of a stereo-free residue
+            // (generated nucleotide labels carry no stereo), the part the
+            // label names (`fR`, not its arabino form `aFR`).
+            let named = |m: &Match| {
+                let monomer = self.ix.variants[m.variant].monomer;
+                HINTS.with(|h| {
+                    let h = h.borrow();
+                    atoms.iter().any(|&a| self.heavy.get(a).and_then(|&i| h.get(i)).is_some_and(|v| v.contains(&monomer)))
                 })
             };
-            found.iter().find(|m| agrees(m)).cloned()
+            found.iter().find(|m| agrees(m) && named(m)).or_else(|| found.iter().find(|m| agrees(m))).cloned()
         };
         self.cache.insert(key, best.clone());
         best
+    }
+}
+
+thread_local! {
+    /// Per atom of the expanded drawing being read: the library monomers
+    /// (indices) that the generated nucleotide label it came from names
+    /// (round 15, fixtures 42 and 44).
+    static HINTS: std::cell::RefCell<Vec<Vec<usize>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Sets [`HINTS`] for one reading and restores the previous set after it.
+struct Hints(Vec<Vec<usize>>);
+impl Hints {
+    /// `d` the drawing with labels, `origin` the label atom of each atom of
+    /// its expansion (`crate::labels::expand_all`).
+    fn of(d: &Doc, origin: &[usize], lib: &Library) -> Self {
+        let mut by_label: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, a) in d.atoms.iter().enumerate() {
+            let Some(g) = crate::nucleotide_parts::resolve(&a.e) else { continue };
+            let mut named = vec![];
+            for sym in [Some(&g.sugar), Some(&g.base), g.phosphate.as_ref()].into_iter().flatten() {
+                named.extend(lib.monomers.iter().enumerate().filter(|(_, m)| m.polymer == PolymerType::Rna && &m.symbol == sym).map(|(k, _)| k));
+            }
+            by_label.insert(i, named);
+        }
+        let per_atom: Vec<Vec<usize>> = if by_label.is_empty() { vec![] } else { origin.iter().map(|o| by_label.get(o).cloned().unwrap_or_default()).collect() };
+        Hints(HINTS.with(|h| std::mem::replace(&mut *h.borrow_mut(), per_atom)))
+    }
+}
+impl Drop for Hints {
+    fn drop(&mut self) {
+        let before = std::mem::take(&mut self.0);
+        HINTS.with(|h| *h.borrow_mut() = before);
     }
 }
 
@@ -667,7 +802,17 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<H
     // Contracted library residues are built from their monomers, so their
     // stereo (D-Ala) is read back (R13-3).
     let d = crate::residue_lib::for_helm(d);
-    let d = if crate::labels::has_custom(&d) { crate::labels::expanded(&d) } else { d };
+    let (d, _hints) = if crate::labels::has_custom(&d) {
+        match crate::labels::expand_all(&d) {
+            Some((x, origin)) => {
+                let hints = Hints::of(&d, &origin, lib);
+                (x, Some(hints))
+            }
+            None => (d, None),
+        }
+    } else {
+        (d, None)
+    };
     if d.atoms.is_empty() || d.atoms.iter().any(|a| crate::model::element(&a.e).is_none() || a.query.is_some()) {
         return Err(not());
     }

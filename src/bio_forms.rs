@@ -148,9 +148,8 @@ pub fn bond_ordering(bonds: &[Option<usize>], d: &Doc, id_of: &dyn Fn(usize, usi
 /// each link is a bond of its own, and the residue nodes' `BondOrdering`
 /// says which points each joins. `B`/`E` are the CDXML ids of the ends.
 pub fn second_link_xml(d: &Doc, k: usize, id: usize, z: &str) -> Option<String> {
-    if d.source.is_some() {
-        return None;
-    }
+    // (Also in a resaved file since R15-2: a chain read from ChemDraw 23's
+    // monomer form and then changed keeps its second links, fixture 41c.)
     let (ra, rb) = d.meta(k).also?;
     let Bond(a, b, _) = d.bonds[k];
     let conn = if ra == 3 || rb == 3 { "Bridged" } else { "Cyclic" };

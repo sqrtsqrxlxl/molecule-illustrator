@@ -350,6 +350,7 @@ dependencies = [
  "emath",
  "image",
  "pdf-writer",
+ "raw-window-handle",
  "resvg",
  "rfd",
  "roxmltree 0.20.0",

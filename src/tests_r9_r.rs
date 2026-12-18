@@ -239,20 +239,26 @@ pub(crate) fn compare_docs<'a>(a: &'a roxmltree::Document<'a>, b: &'a roxmltree:
             None => diffs.push("node moved or lost".into()),
         }
     }
-    let by_ends: HashMap<(&str, &str), roxmltree::Node> = tagged(&db, |t| t == "b")
-        .into_iter()
-        .filter_map(|b| Some(((b.attribute("B")?, b.attribute("E")?), b)))
-        .collect();
+    // Repeated bonds between the same two nodes (a peptide bond and the
+    // bridge drawn over it) are paired in document order, as
+    // `tests_r11_a4::pair_bonds` does: by ends alone the two would share
+    // one partner (verify-15: fixture 41c's bridges).
+    let mut by_ends: HashMap<(&str, &str), std::collections::VecDeque<roxmltree::Node>> = HashMap::new();
+    for b in tagged(&db, |t| t == "b") {
+        if let (Some(s), Some(e)) = (b.attribute("B"), b.attribute("E")) {
+            by_ends.entry((s, e)).or_default().push_back(b)
+        }
+    }
     let mut bond_pairs = vec![];
     for x in tagged(&da, |t| t == "b") {
         let (Some(s), Some(e)) = (x.attribute("B").and_then(|v| id_map.get(v)), x.attribute("E").and_then(|v| id_map.get(v))) else {
             diffs.push("bond end lost".into());
             continue;
         };
-        if let Some(y) = by_ends.get(&(*s, *e)) {
-            bond_pairs.push((x, *y, false))
-        } else if let Some(y) = by_ends.get(&(*e, *s)) {
-            bond_pairs.push((x, *y, true))
+        if let Some(y) = by_ends.get_mut(&(*s, *e)).and_then(|q| q.pop_front()) {
+            bond_pairs.push((x, y, false))
+        } else if let Some(y) = by_ends.get_mut(&(*e, *s)).and_then(|q| q.pop_front()) {
+            bond_pairs.push((x, y, true))
         } else {
             diffs.push("bond lost".into())
         }

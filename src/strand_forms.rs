@@ -25,21 +25,40 @@ fn known(label: &str) -> bool {
 /// 5'-phosphate. `None` for anything else (already a phosphate form, a
 /// modified nucleotide without a phosphate twin, a peptide residue).
 pub fn phosphate_form(label: &str) -> Option<String> {
-    PAIRS.iter().find_map(|(nuc, pho)| {
-        let base = label.strip_prefix(nuc)?;
-        (base.len() == 1 && base.chars().all(|c| "ACGTU".contains(c)))
-            .then(|| format!("{pho}{base}"))
-            .filter(|p| known(label) && known(p))
-    })
+    PAIRS
+        .iter()
+        .find_map(|(nuc, pho)| {
+            let base = label.strip_prefix(nuc)?;
+            (base.len() == 1 && base.chars().all(|c| "ACGTU".contains(c)))
+                .then(|| format!("{pho}{base}"))
+                .filter(|p| known(label) && known(p))
+        })
+        // R15-3: a nucleoside made from library parts (`LR(A)` → `P-LR(A)`).
+        .or_else(|| crate::nucleotide_parts::phosphate_form(label))
 }
 
-/// The inverse of [`phosphate_form`]: `DNAC` → `dC`.
+/// The inverse of [`phosphate_form`]: `DNAC` → `dC`; for a residue made
+/// from library parts any 5'-phosphate (`sP-LR(A)` → `LR(A)`, R15-3).
 pub fn nucleoside_form(label: &str) -> Option<String> {
-    PAIRS.iter().find_map(|(nuc, pho)| {
-        let base = label.strip_prefix(pho)?;
-        let n = format!("{nuc}{base}");
-        (phosphate_form(&n).as_deref() == Some(label)).then_some(n)
-    })
+    PAIRS
+        .iter()
+        .find_map(|(nuc, pho)| {
+            let base = label.strip_prefix(pho)?;
+            let n = format!("{nuc}{base}");
+            (phosphate_form(&n).as_deref() == Some(label)).then_some(n)
+        })
+        // Review-15: a 5'-phosphorothioate of the table (`sDNAC` → `dC`), so
+        // a strand whose first residue was deleted starts with its 5'-OH.
+        .or_else(|| {
+            let rest = label.strip_prefix('s')?;
+            let n = PAIRS.iter().find_map(|(nuc, pho)| {
+                let base = rest.strip_prefix(pho)?;
+                let n = format!("{nuc}{base}");
+                (phosphate_form(&n).as_deref() == Some(rest)).then_some(n)
+            })?;
+            known(label).then_some(n)
+        })
+        .or_else(|| crate::nucleotide_parts::nucleoside_form(label))
 }
 
 fn plain(label: &str) -> bool {

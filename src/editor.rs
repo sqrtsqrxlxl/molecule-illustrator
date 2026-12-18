@@ -258,6 +258,8 @@ pub struct Editor {
     pub bio_editor: crate::bio_editor::BioEditor,
     /// Monomer Manager and Preferences ▸ Monomer Libraries (R14-4).
     pub monomer_manager: crate::monomer_manager::Manager,
+    /// Drag and drop of selections (R15-4).
+    pub dnd: crate::dragdrop::DragState,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -333,6 +335,7 @@ impl Default for Editor {
             bio: Default::default(),
             bio_editor: Default::default(),
             monomer_manager: Default::default(),
+            dnd: Default::default(),
         }
     }
 }
@@ -656,6 +659,7 @@ impl Editor {
                 .clamp(0.1, 1.5);
             self.fit = false
         }
+        crate::dragdrop::record_view(self, r);
         let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c);
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         self.arrow_tool.shift = shift;
@@ -798,6 +802,8 @@ impl Editor {
             } else {
                 self.gesture(self.tool, p, q, free)
             };
+            // R15-4: a selection dragged out of the canvas (to a tab or another program).
+            crate::dragdrop::track(self, ui.ctx(), p, r, released);
             if released {
                 if r.contains(pos) {
                     if self.tool == Number {

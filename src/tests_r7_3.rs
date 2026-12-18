@@ -465,7 +465,12 @@ pub(crate) fn check_authored(p: &Path, expected: &[(String, String)]) -> Vec<Str
     // What the file itself says (CDXML only: atoms and bonds as stored).
     if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cdxml")) {
         let text = String::from_utf8_lossy(&std::fs::read(p).unwrap()).to_string();
-        if let Some((a, b, _)) = cdxml_counts(&text) {
+        // (R15-2: ChemDraw 23 stores a HELM sequence as one node per
+        // monomer, three per nucleotide, with second links as second bonds;
+        // Bondpaper reads it as one residue per nucleotide, so node counts
+        // differ by design. Its tests compare HELM and formula instead.)
+        let monomer_form = text.contains(r#"NodeType="Monomer""#);
+        if let Some((a, b, _)) = cdxml_counts(&text).filter(|_| !monomer_form) {
             if (d.atoms.len(), d.bonds.len()) != (a, b) {
                 bad.push(format!("{name}: {a} atoms/{b} bonds in the file, {}/{} read", d.atoms.len(), d.bonds.len()))
             }

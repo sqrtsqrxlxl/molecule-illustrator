@@ -196,7 +196,7 @@ fn replace_current_monomer_keeps_the_phosphorothioate_default() {
 
 /// H-Ala-Lys-Gly-OH with a methyl drawn on the Lys side chain (Nε-methyl
 /// lysine, which the built-in set does not have).
-fn methyl_lysine() -> (Editor, usize) {
+pub(crate) fn methyl_lysine() -> (Editor, usize) {
     let mut e = typed(0, None, "AKG");
     let lys = biopoly::chains(&e.doc)[0].residues[1];
     let p = e.doc.atoms[lys].p + vec2(0., 30.);
@@ -235,7 +235,8 @@ fn merging_a_side_chain_no_library_has_makes_a_document_monomer() {
     // The document carries it: it reads back on a machine without it.
     let d = e.doc.clone();
     let cdxml = d.cdxml();
-    assert!(cdxml.contains("BondpaperMonomers") && cdxml.contains("Lys1"));
+    // (R15-2: carried on the residue node in ChemDraw's monomer form.)
+    assert!(!cdxml.contains("BondpaperMonomers") && cdxml.contains(r#"NodeType="Monomer""#) && cdxml.contains("Lys1"));
     let cdx = d.to_cdx().unwrap();
     let bond = String::from_utf8(crate::savefmt::encode(&d, "bond", true, "").unwrap()).unwrap();
     for (what, read) in [

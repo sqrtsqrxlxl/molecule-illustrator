@@ -362,6 +362,15 @@ impl Polymer {
 }
 
 fn count(r: &str) -> Result<usize> {
+    // R15-3: a range (`'2-4'`) is refused with a message that says what to
+    // write instead; it is not expanded to its minimum, which would draw
+    // another molecule than the one the HELM describes. ChemDraw's own
+    // answer to a range is not known yet (unconfirmed).
+    if let Some((a, b)) = r.split_once('-') {
+        return Err(format!(
+            "The HELM repeat '{r}' is a range ({a} to {b} copies) and has no single structure: write one count, e.g. '{a}', to draw it"
+        ));
+    }
     r.parse::<usize>()
         .ok()
         .filter(|n| (1..=10_000).contains(n))

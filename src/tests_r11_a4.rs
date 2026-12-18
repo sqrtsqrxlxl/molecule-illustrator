@@ -342,20 +342,25 @@ fn pair_geometry<'a>(pairs: &mut Pairing, a: &[N<'a>], b: &[N<'a>]) {
 }
 
 fn pair_bonds<'a>(pairs: &mut Pairing, sa: &Side<'a>, sb: &Side<'a>, a: &[N<'a>], b: &[N<'a>]) {
-    let mut ends: HashMap<(NodeId, NodeId), N<'a>> = HashMap::new();
+    // (R15-2: two bonds between the same two nodes, a second link between
+    // residues, pair in file order.)
+    let mut ends: HashMap<(NodeId, NodeId), Vec<N<'a>>> = HashMap::new();
     for m in b.iter().filter(|m| m.has_tag_name("b")) {
         if let (Some(x), Some(y)) = (m.attribute("B").and_then(|v| sb.by_id.get(v)), m.attribute("E").and_then(|v| sb.by_id.get(v))) {
-            ends.insert((x.id(), y.id()), *m);
+            ends.entry((x.id(), y.id())).or_default().push(*m);
         }
     }
     for n in a.iter().filter(|m| m.has_tag_name("b")) {
         let (Some(x), Some(y)) = (n.attribute("B").and_then(|v| sa.by_id.get(v)), n.attribute("E").and_then(|v| sa.by_id.get(v))) else { continue };
         let (Some(px), Some(py)) = (pairs.ab.get(&x.id()).copied(), pairs.ab.get(&y.id()).copied()) else { continue };
-        if let Some(m) = ends.get(&(px, py)) {
-            pairs.pair(*n, *m);
-        } else if let Some(m) = ends.get(&(py, px)) {
-            if pairs.pair(*n, *m) {
-                pairs.swapped.insert(n.id());
+        let same = ends.get(&(px, py)).into_iter().flatten().map(|m| (*m, false));
+        let swapped = ends.get(&(py, px)).into_iter().flatten().map(|m| (*m, true));
+        for (m, swap) in same.chain(swapped).collect::<Vec<_>>() {
+            if pairs.pair(*n, m) {
+                if swap {
+                    pairs.swapped.insert(n.id());
+                }
+                break;
             }
         }
     }

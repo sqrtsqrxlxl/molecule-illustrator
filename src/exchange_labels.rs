@@ -16,6 +16,9 @@ pub struct Labels<'a> {
     /// For each written residue node, the drawing's bond at each of its
     /// connection points, for its `BondOrdering` (R14-2).
     orders: std::cell::RefCell<std::collections::HashMap<usize, Vec<Option<usize>>>>,
+    /// The monomers the document carries, made once when a residue node
+    /// needs them (R15-2: written in ChemDraw's monomer form).
+    carried: std::cell::OnceCell<Vec<crate::monomer_libs::Entry>>,
 }
 
 impl<'a> Labels<'a> {
@@ -25,6 +28,7 @@ impl<'a> Labels<'a> {
             exp: expand_all(doc),
             chains: Default::default(),
             orders: Default::default(),
+            carried: Default::default(),
         }
     }
     /// ` BondOrdering="…"` for residue node `j` once its outer bonds have
@@ -74,6 +78,21 @@ impl<'a> Labels<'a> {
         } else {
             String::new()
         };
+        // A BLOB, and a residue of a carried monomer, in ChemDraw 23's
+        // monomer form (R15-2, `crate::monomer_form`).
+        if let Some(xml) = crate::monomer_form::blob_node(self.doc, j, &text, pos, next) {
+            return Some(xml);
+        }
+        if crate::biopoly::is_residue(self.doc, j) {
+            let carried = self.carried.get_or_init(|| crate::monomer_libs::carried(self.doc));
+            if let Some((e, m)) = crate::monomer_form::carried_residue(self.doc, j, carried) {
+                let chains = self.chains.get_or_init(|| crate::biopoly::chains(self.doc));
+                if let Some((xml, bonds)) = crate::monomer_form::residue_node(self.doc, j, &e, &m, &text, pos, next, chains) {
+                    self.orders.borrow_mut().insert(j, bonds);
+                    return Some(xml);
+                }
+            }
+        }
         let Some(members) = self.members(j) else {
             // A hydrogen count set on a generic label (R12-W: ChemDraw's
             // templates set it on X).
@@ -165,7 +184,7 @@ pub fn node_label(n: roxmltree::Node) -> Option<String> {
             (g != "R" && storable(g)).then(|| g.to_string())
         }
         "Unspecified" => text().map(latin_nickname),
-        "Nickname" | "Fragment" => {
+        "Nickname" | "Fragment" | "Monomer" => {
             let s = latin_nickname(text()?);
             // A peptide residue shown in the one-letter style ("A", "c"
             // for D-Cys) is that residue, not the element (R13-3).

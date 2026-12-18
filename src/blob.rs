@@ -12,10 +12,11 @@
 //! places one at the end of the chain at the insertion point (in place of
 //! the C- or 3'-terminus label), on a free side chain, or on its own.
 //!
-//! Exchange: `.bond` keeps the flag; CDXML (and CDX, which carries the
-//! CDXML attributes it has no tag for) writes `BondpaperBlob="yes"` on the
-//! node. ChemDraw's own form for a BLOB in a CDXML file is not known yet
-//! (no ChemDraw-written fixture), so a plain-text label whose text is a
+//! Exchange: `.bond` keeps the flag; CDXML and CDX write the node in
+//! ChemDraw 23's own form since R15-2 (fixture 43: a monomer node of
+//! connection type `Residue` with the BLOB's object tags,
+//! `crate::monomer_form::blob_node`). The private `BondpaperBlob="yes"`
+//! that R14-5 wrote is still read, and a plain-text label whose text is a
 //! BLOB of the monomer library is read as a BLOB too.
 use crate::biopoly::{self, Chain};
 use crate::files::Result;
@@ -206,11 +207,14 @@ fn locate(sub: &Doc, h: &Helm, chains: &[Chain], chain: &Chain, r: usize, point:
         1 => 1,
         2 => elems.iter().rposition(|e| !e.branch).map(|p| p + 1).ok_or_else(lost)?,
         _ => {
-            // A peptide: one HELM monomer per residue.
+            // A peptide: one HELM monomer per residue, except the caps
+            // drawn as termini (verify-15: a BLOB on the Lys of an
+            // acetylated peptide was written one position too early).
             if one.kind != PolymerType::Peptide || elems.len() < chain.len() {
                 return Err(lost());
             }
-            k + 1
+            let spot = biopoly::polymer_labels(one)?.1;
+            spot.iter().position(|&r| r == k).map(|p| p + 1).ok_or_else(lost)?
         }
     };
     Ok((poly.id.clone(), pos))
@@ -284,8 +288,14 @@ fn paste_helm(h: &Helm, target: &Doc) -> Result<(Doc, bool)> {
                 "R1" => c.residues[0],
                 "R2" => *c.residues.last().unwrap(),
                 "R3" => {
+                    // A HELM position is not a residue: a cap drawn as a
+                    // terminus, and a nucleotide's base and phosphate, have
+                    // positions of their own (verify-15: a BLOB on the Lys
+                    // of an acetylated peptide landed on the next residue).
                     let n: usize = pos.parse().map_err(|_| format!("Paste HELM cannot read the position {pos}"))?;
-                    *c.residues.get(n.wrapping_sub(1)).ok_or_else(|| format!("Paste HELM cannot read the position {pos}"))?
+                    let spot = biopoly::polymer_labels(&rest.polymers[k])?.1;
+                    let at = spot.get(n.wrapping_sub(1)).copied().filter(|&r| r != usize::MAX).ok_or_else(|| format!("Paste HELM cannot read the position {pos}"))?;
+                    *c.residues.get(at).ok_or_else(|| format!("Paste HELM cannot read the position {pos}"))?
                 }
                 _ => return Err(format!("Paste HELM cannot read the attachment point {r} of a BLOB connection")),
             };
@@ -415,13 +425,10 @@ pub fn formula_note(d: &Doc) -> Option<String> {
 
 // --------------------------------------------------------------- exchange
 
-/// The CDXML node attribute of a BLOB atom.
-pub fn node_attr(d: &Doc, i: usize) -> &'static str {
-    if is_blob(d, i) {
-        r#" BondpaperBlob="yes""#
-    } else {
-        ""
-    }
+/// The CDXML node attribute of a BLOB atom: none since R15-2, which writes
+/// the node in ChemDraw's own form (`crate::monomer_form::blob_node`).
+pub fn node_attr(_d: &Doc, _i: usize) -> &'static str {
+    ""
 }
 
 /// Marks the BLOB atoms of a CDXML document: nodes Bondpaper wrote as
@@ -432,7 +439,9 @@ pub fn read(root: roxmltree::Node, d: &mut Doc, map: &std::collections::HashMap<
     let lib = crate::monomers::global();
     let known = |s: &str| lib.monomers.iter().any(|m| m.polymer == PolymerType::Blob && m.symbol == s.trim());
     for n in root.descendants().filter(|n| n.has_tag_name("n")) {
-        let ours = n.attribute("BondpaperBlob") == Some("yes");
+        // Bondpaper's private marker (R14-5, still read), or ChemDraw's
+        // monomer node of connection type Residue (R15-2, fixture 43).
+        let ours = n.attribute("BondpaperBlob") == Some("yes") || (n.attribute("NodeType") == Some("Monomer") && n.attribute("ExternalConnectionType") == Some("Residue"));
         let generic = n.attribute("NodeType") == Some("GenericNickname") && n.attribute("GenericNickname").is_some_and(known);
         if !ours && !generic {
             continue;

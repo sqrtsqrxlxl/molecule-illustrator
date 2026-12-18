@@ -238,6 +238,9 @@ const NODE_TYPES: Names = &[
     ("VariableAttachment", 11),
     ("ExternalConnectionPoint", 12),
     ("LinkNode", 13),
+    // ChemDraw 23's HELM monomers (R15-2: fixtures 41a–44, the same
+    // drawing saved as CDX and CDXML).
+    ("Monomer", 14),
 ];
 const RADICALS: Names = &[("None", 0), ("Singlet", 1), ("Doublet", 2), ("Triplet", 3)];
 const ORDERS: Names = &[
@@ -744,7 +747,9 @@ type PropTable = &'static [(&'static str, u16, Ty)];
 const LOCAL_PROPS: &[(u16, PropTable)] = &[
     // On the document 0x0c09 is a flag, not the steps' manual atom map: one
     // byte, where ChemDraw's CDXML of the same Samples has RxnAutonumberConditions.
-    (0x8000, &[("CreationProgram", 0x0003, Str), ("Name", 0x0008, Str), ("RxnAutonumberConditions", 0x0c09, Bool)]),
+    // MonomerRenderingStyle: R15-2, ChemDraw 23's CDX and CDXML of the
+    // same biopolymer documents (fixtures 41a–44).
+    (0x8000, &[("CreationProgram", 0x0003, Str), ("Name", 0x0008, Str), ("RxnAutonumberConditions", 0x0c09, Bool), ("MonomerRenderingStyle", 0x0833, Str)]),
     (PAGE_OBJECT, PAGE_PROPS),
     (DOC_PROPERTY, PROPERTY_PROPS),
     (0x8011, &[("Name", 0x0008, Text)]),
@@ -809,7 +814,20 @@ const CONNECTIVITY: Names = &[("Unspecified", 0), ("Linear", 1), ("Bridged", 2),
 /// specification's name, not yet seen in ChemDraw's CDXML.
 const TERMINI: Names = &[("HOH", 1), ("NH2COOH", 2)];
 const AUTONUMBER_STYLE: Names = &[("Roman", 0)];
-const TAG_TYPE: Names = &[("Unknown", 0), ("Long", 2)];
+/// Object tag value types (R15-2: Double 1 and String 3 from the CDX
+/// specification; String confirmed by ChemDraw 23's monomer tags, fixtures
+/// 41a–44 saved as CDX and CDXML).
+const TAG_TYPE: Names = &[("Unknown", 0), ("Double", 1), ("Long", 2), ("String", 3)];
+/// The CDX layout of an object tag's `Value` for its `TagType` (R15-2: a
+/// String tag's value is a CDXString, a Double an 8-byte float; else the
+/// 4-byte integer of a Long).
+fn tag_value_type(tag_type: Option<&str>) -> Ty {
+    match tag_type {
+        Some("String") => Str,
+        Some("Double") => F64,
+        _ => I32,
+    }
+}
 /// Enhanced stereochemistry (R12-2; And = 4 confirmed).
 const ENHANCED_STEREO: Names = &[("Unspecified", 0), ("None", 1), ("Absolute", 2), ("Or", 3), ("And", 4)];
 const POSITIONING: Names = &[("angle", 1), ("offset", 2), ("absolute", 3)];
@@ -1381,6 +1399,14 @@ fn write_element(n: roxmltree::Node, out: &mut Vec<u8>, utf8: bool, depth: usize
         }
         let local = local_props(tag.unwrap_or(PRIVATE_OBJECT));
         let page_prop = local.iter().find(|p| p.0 == key);
+        // An object tag's value has its tag type's layout (R15-2).
+        if name == "objecttag" && key == "Value" {
+            match encode(tag_value_type(n.attribute("TagType")), a.value(), utf8) {
+                Some(v) => prop(out, 0x0d05, &v),
+                None => private(out, key, a.value()),
+            }
+            continue;
+        }
         // An implied flag that is off is written by leaving it out.
         if page_prop.or_else(|| PROPS.iter().find(|p| p.0 == key)).is_some_and(|p| matches!(p.2, Implied)) && a.value() == "no" {
             continue;
@@ -1766,6 +1792,13 @@ fn write_xml(o: &Obj, out: &mut String, utf8: bool) {
                     }
                 }
             }
+            // An object tag's value in its tag type's layout (R15-2).
+            0x0d05 if o.tag == 0x8011 => {
+                let ty = o.props.iter().find(|p| p.0 == 0x0d00).and_then(|p| p.1.get(..2)).map(|b| u16_of(b) as i32).and_then(|c| value_name(TAG_TYPE, c));
+                if let Some(val) = decode(tag_value_type(ty), v, utf8) {
+                    add(&mut attrs, "Value".into(), val)
+                }
+            }
             FONT_TABLE if o.tag == 0x8000 => inner = font_table(v, utf8) + &inner,
             COLOR_TABLE if o.tag == 0x8000 => inner += &color_table(v),
             LABEL_STYLE | CAPTION_STYLE if v.len() >= 6 => {
@@ -1866,7 +1899,6 @@ pub const IGNORED_PROPS: &[(u16, u16, &str)] = &[
     (0x8004, 0x0437, "CIP descriptors 7 to 12, which have no CDXML name; ChemDraw recomputes them"),
     (0x8008, 0x0a37, "FillType 3 (None and Solid at once) on 9 curves of one template"),
     (0x8000, 0x0828, "AminoAcidTermini 19 in one template, a value the CDX specification does not name"),
-    (0x8000, 0x0833, "a document string (\"graphic\") in ACS Document 1996.cds whose property the CDX specification does not name"),
 ];
 
 /// What a CDX document holds that Bondpaper does not read, as "2 unknown
@@ -1892,6 +1924,14 @@ fn decodes(o: &Obj, t: u16, v: &[u8], utf8: bool) -> bool {
         LABEL_STYLE | CAPTION_STYLE => v.len() >= 6,
         PROPERTY_VALUE if o.tag == DOC_PROPERTY => decode(Str, v, utf8).is_some(),
         SPECTRUM_DATA if o.tag == 0x8010 => true,
+        // An object tag's value has its tag type's layout, as `write_xml`
+        // reads it (R15-2); by the global `Value` alone a String tag's
+        // value counted as unread (verify-15: Bondpaper's own biopolymer
+        // CDX said "1 unknown CDX properties" when it was opened).
+        0x0d05 if o.tag == 0x8011 => {
+            let ty = o.props.iter().find(|p| p.0 == 0x0d00).and_then(|p| p.1.get(..2)).map(|b| u16_of(b) as i32).and_then(|c| value_name(TAG_TYPE, c));
+            decode(tag_value_type(ty), v, utf8).is_some()
+        }
         _ => {
             let page = local_props(o.tag);
             let legacy = LEGACY.with(|c| c.get());

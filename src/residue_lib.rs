@@ -85,7 +85,7 @@ fn three(c: char) -> Option<&'static str> {
 /// not an element, not a nucleotide label and not a nickname of another
 /// kind (a built-in two-point nickname of the same name is the same
 /// residue, as Aib or Nle).
-fn usable_symbol(s: &str) -> bool {
+pub(crate) fn usable_symbol(s: &str) -> bool {
     let n = s.chars().count();
     if !(2..=12).contains(&n)
         || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -550,7 +550,7 @@ pub fn expand_chain(d: &mut Doc, chain: &Chain) -> Option<Result<()>> {
     let mut part = d.component(start);
     part.sort_unstable();
     part.dedup();
-    let built = built_part(d, &part)?;
+    let built = built_part(d, &part).or_else(|| strand_part(d, chain, &part))?;
     if d.atoms.len() - part.len() + built.atoms.len() > 5000 {
         return Some(Err("The expanded structure would have more than 5000 atoms".into()));
     }
@@ -561,6 +561,32 @@ pub fn expand_chain(d: &mut Doc, chain: &Chain) -> Option<Result<()>> {
         d.link(b.0 + offset, b.1 + offset, b.2)
     }
     Some(Ok(()))
+}
+
+/// A DNA/RNA strand's part built from the HELM it copies as, so each
+/// sugar keeps its library configuration (verify-15: strands were expanded
+/// label by label, which carries no stereo, and Contract then read a
+/// 2'-fluoro ribose `fR` back as its arabino isomer `aFR`). `None` (the
+/// labels are expanded instead) unless the build is the same molecule as
+/// the labels.
+fn strand_part(d: &Doc, chain: &Chain, atoms: &[usize]) -> Option<Doc> {
+    if chain.kind != PolymerType::Rna {
+        return None;
+    }
+    let part = d.subset(atoms);
+    let helm = crate::helm_read::helm_of(&part).ok()?;
+    let mut built = crate::helm_build::structure(&helm, crate::monomers::global()).ok()?;
+    if built.analyze().formula() != crate::labels::expanded(&part).analyze().formula() {
+        return None;
+    }
+    let k = d.bond_length() / crate::model::L;
+    let (lo, hi) = part.bounds();
+    let (blo, bhi) = built.bounds();
+    let (c, bc) = ((lo + hi) * 0.5, (blo + bhi) * 0.5);
+    for a in &mut built.atoms {
+        a.p = c + (a.p - bc) * k
+    }
+    Some(built)
 }
 
 /// Edit ▸ Paste Special ▸ HELM: the contracted residue chain when every

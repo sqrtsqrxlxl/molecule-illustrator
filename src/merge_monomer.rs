@@ -14,8 +14,11 @@
 //!
 //! The symbol is the old residue's label followed by the first free number
 //! (`Lys1`, `Lys2` …), so it reads as neither an element, a formula nor a
-//! nickname. Like any monomer made from a drawing in the Monomer Manager,
-//! it has no stereo of its own (Bondpaper's SMILES output has none).
+//! nickname. Since R15-5 it keeps the residue's configuration: the
+//! nickname structure (drawn without stereo) gets the wedges of the library
+//! monomer the residue stands for (`monomer_stereo::configure_like`), and
+//! its SMILES carries them as `@`/`@@` (`monomer_manager::stereo_smiles`),
+//! so a merged L-lysine stays L.
 use crate::files::Result;
 use crate::model::Doc;
 use crate::monomer_manager::{capture, Draft};
@@ -34,6 +37,9 @@ pub fn document_monomer(d: &Doc, i: usize, side: &[usize]) -> Result<String> {
     let at = places.iter().position(|p| *p == Some(site.at)).ok_or("No side-chain attachment point")?;
     let leaves = site.leaves.and_then(|l| places.iter().position(|p| *p == Some(l)));
     let mut m = nd.clone();
+    if let Some(lib) = crate::residue_lib::monomer_of(&label).and_then(|x| x.build().ok()) {
+        crate::monomer_stereo::configure_like(&mut m, &lib.doc, leaves.as_slice());
+    }
     // The backbone points: the nickname's first star is R1, its second R2.
     let stars: Vec<usize> = (0..m.atoms.len()).filter(|&k| m.atoms[k].e == "*").collect();
     let [r1, r2] = stars[..] else {

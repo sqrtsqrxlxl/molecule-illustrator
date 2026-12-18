@@ -1,8 +1,8 @@
 //! HELM and editing leftovers (R14-3).
 //!
 //! - DNA and RNA HELM paste as contracted strands, like peptides
-//!   ([`STRANDS_AS_RESIDUES`], the one switch for it: ChemDraw's own
-//!   behaviour has not been seen yet).
+//!   ([`STRANDS_AS_RESIDUES`], the one switch for it; ChemDraw 23 does the
+//!   same, fixtures 41a, 41b and 44: one monomer node per monomer).
 //! - Unknown monomers (HELM `?`): a residue labelled `?` with no structure.
 //!   It is a residue when the paste marked it (`ResidueExtra::unknown`) or
 //!   when it is bonded to a known residue (a file read back). Analysis
@@ -22,9 +22,9 @@ use std::collections::HashMap;
 // ------------------------------------------------------------ the switch
 
 /// DNA and RNA HELM paste as contracted strands (one residue per
-/// nucleotide), as peptides do. Whether ChemDraw pastes strands as residues
-/// or as atoms has not been seen (backlog14 §5 A3): set this to `false` to
-/// paste them atom by atom again.
+/// nucleotide), as peptides do. ChemDraw 23 pastes strands as monomers,
+/// not atoms (R15-2: fixtures 41a, 41b and 44, which settle backlog14 §5
+/// A3); `false` pastes them atom by atom again.
 pub const STRANDS_AS_RESIDUES: bool = true;
 
 /// True when every polymer of `h` is one Paste Special ▸ HELM draws as
