@@ -147,6 +147,8 @@ pub enum Act {
     Ole(crate::ole_ui::OAct),
     /// Individual Definition of the selection (R9-5, `crate::pagedef_user`).
     PageDef(crate::pagedef_user::PdAct),
+    /// The residue menu's Biopolymer submenu (R13-4, `crate::bio_display`).
+    Bio(crate::bio_display::BioAct),
 }
 /// The object a context menu's Object Settings acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,6 +372,7 @@ fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
             v.push(sub("Style Sheets", vec![Item::Panel(Panel::StyleSheets)]));
             v.push(Item::Sep);
             v.push(Item::Cmd(ListNicknames));
+            v.push(Item::Cmd(BiomoleculeEditor));
             v.push(Item::Sep);
             v.extend(cmds(&[PageSetup, Print]));
             v.push(Item::Sep);
@@ -450,6 +453,7 @@ fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
                     MonomerPalette,
                     BioCyclize,
                     BioCrossLink,
+                    BioAttachments,
                     BioExpandResidues,
                     BioContractResidues,
                     BioCleanUp,
@@ -458,6 +462,16 @@ fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
                     BioColorByType,
                     BioZigZag,
                     BioBlocks,
+                    BioToggleStyle,
+                    BioSwitchStereo,
+                    BioReplaceMonomer,
+                    BioUnlinkedBranches,
+                    // R13-4.
+                    BioShowBonds,
+                    BioLinearPeptide,
+                    BioSelectBackbone,
+                    BioMergeSidechains,
+                    BioLineBreak,
                 ]),
             ));
             v.push(Item::Sep);
@@ -573,6 +587,8 @@ pub fn context_layout(e: &Editor, t: Target, p: V) -> Vec<Item> {
     crate::plasmid_edit::context_extras(e, t, p, &mut v);
     crate::spectrum_ext::context_extras(e, t, &mut v);
     crate::pagedef_user::context_extras(e, t, &mut v);
+    // A residue's Biopolymer submenu (R13-4).
+    crate::bio_display::context_extras(e, t, &mut v);
     v
 }
 fn context_items(e: &Editor, t: Target, p: V) -> Vec<Item> {
@@ -1003,6 +1019,7 @@ impl Editor {
             Act::EditLabel(i) => return self.open_label_editor(i),
             Act::Chrom(p, c) => return self.chrom_act(p, c),
             Act::DocumentSettings => return self.open_document_settings(),
+            Act::Bio(b) => return self.bio_act(b),
             Act::ObjectSettings(pick) => {
                 self.pick_for_settings(pick);
                 return self.open_object_settings();

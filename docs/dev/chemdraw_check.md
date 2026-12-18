@@ -115,7 +115,7 @@ ChemDraw 23, checked by the lead in ChemDraw's own window. Sessions:
 
 Much of the 2026-12-17 time was lost when ChemDraw's streaming server hung, so tools/chemdraw_check.md part 2 is not complete. Still open: checklist B5 (the edited case), B7 (the CDX resaves), and C–G.
 
-ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1, rows 01–38): 1 of 38 is present, 33_document_properties (.cdx and .cdxml). `tests_r7_3` and `tests_r11_3` check it property by property.
+ChemDraw-authored fixtures (tools/chemdraw_check.md, part 1: rows 01–38, the round-13 drawings 41 and 41b, and the HELM text 42): 1 of the 41 is present, 33_document_properties (.cdx and .cdxml). `tests_r7_3` and `tests_r11_3` check it property by property.
 
 The round-11 resaves (d498fd2) of Human Insulin, Cyclic Peptide, pBI Plasmid, Codon Triplets and Stereoisomerism are identical to the originals in the window. Nothing built in round 12 has been opened there yet. Round 12 asks for these checks (file lists in the round-12 package reports):
 
@@ -124,7 +124,23 @@ The round-11 resaves (d498fd2) of Human Insulin, Cyclic Peptide, pBI Plasmid, Co
 - R12-W: the exported style sheets (.cds) apply with ChemDraw's values for the same preset, and the exported template sets (.ctp) open as template palettes with panes of the right size.
 - R12-H1: ChemDraw accepts the HELM that Bondpaper copies (insulin, a cyclic peptide, `[ac]`/`[am]` caps), and ChemDraw's own Copy As HELM of Human Insulin and Cyclic Peptide pastes into Bondpaper with the same formula.
 - R12-0: a caption whose line height ChemDraw's CDXML spells "3.90" keeps its spacing in a Bondpaper CDX.
-- R12-H2: a Bondpaper-written disulfide peptide (H-Cys-Tyr-Phe-Gln-Asn-Cys-OH), a numbered cyclic peptide and a DNA strand (written without `SequenceType`), each as CDXML and CDX: three-letter residue labels in a zig-zag row, the disulfide bracket, the visible N-terminal H, residue IDs where Bondpaper puts them, that ChemDraw's own Expand gives the disulfide, and that ChemDraw accepts residue nodes without `BeginAttach`/`EndAttach`/`ConnectionOrder`. Regenerate the files with `cargo test --release write_biopolymer_check_files -- --ignored --nocapture` and `BONDPAPER_CHECK_DIR` set.
+- R12-H2: a Bondpaper-written disulfide peptide (H-Cys-Tyr-Phe-Gln-Asn-Cys-OH), a numbered cyclic peptide and a DNA strand (since R13-2 written with `SequenceType="DNA"` and no `AminoAcidTermini`; since R13-0 its labels are `dA`, `DNAC`, `DNAG`, `DNAT`, so the strand has its phosphates), each as CDXML and CDX: three-letter residue labels in a zig-zag row, the disulfide bracket, the visible N-terminal H, residue IDs where Bondpaper puts them, that ChemDraw's own Expand gives the disulfide, and that ChemDraw accepts residue nodes without `BeginAttach`/`EndAttach`/`ConnectionOrder`. Regenerate the files with `cargo test --release write_biopolymer_check_files -- --ignored --nocapture` and `BONDPAPER_CHECK_DIR` set.
+
+Round 13 adds the checks below; nothing built in round 13 has been opened in ChemDraw yet. Write the files into one folder with `BONDPAPER_CHECK_DIR=<dir>` and `cargo test --release -- --ignored --exact tests_r12_h2::write_biopolymer_check_files tests_r13_3::write_r13_3_check_files tests_r13_0::write_r13_check_files`. `r13_check.txt` in that folder lists the formula and the Copy As HELM text of each drawing; for each file record whether it opens without a message, ChemDraw's Analysis formula, whether it looks the same as in Bondpaper, and whether ChemDraw treats it as a biopolymer (right-click a residue: is there a biopolymer menu, do Expand Label, Toggle Standard Amino Acid Style and Clean Up Biopolymer work?).
+
+- R13-2, DNA and RNA in ChemDraw's form: `dna_strand`, `r13_dna_typed`, `r13_rna_typed`, `r13_dna_contracted` (CDXML and CDX). Each must show a nucleotide strand, not a peptide, with no amino-acid termini. Note the labels ChemDraw shows and what its own Expand gives; the formula must be the one in `r13_check.txt` (the 6-mer DNA is C58H74N23O33P5, the 4-mer RNA C38H48N15O26P3).
+- R13-3, residues: `helm_ac_residues` (D-Ala, Aib, Cys, Nle with H and OH, C16H30N4O5S), `helm_ac_one_letter` (the same in the one-letter style, `SequenceType="Peptide1"`: is `a` D-Ala?), `d_ala_gly_ala` (compare the `D-Ala` label with ChemDraw's own Switch Amino Acid Stereo on Ala-Gly-Ala).
+- R13-5, bridges: `r13_lactam` (H-Cys-Ala-Lys-Gly-Asp-OH with a Lys–Asp side-chain lactam, C18H30N6O7S) and `r13_side_chain_to_tail` (Lys side chain to the C terminus of Ala-Lys-Gly-Phe, C20H29N5O4): the bridge is drawn over the row and ChemDraw's Expand gives the same formula. `r13_unlinked_branches`: what ChemDraw draws with Show Unlinked Branches on, compared with Bondpaper's stub and dot.
+- R13-5 in ChemDraw itself: draw a bond between two residues of a peptide (the Attachments dialog: its name, the points it offers, what it does with a chain-end point), and Contract Residues on a 6-mer DNA drawn with the HELM toolbar (does the phosphate go with the 3' or the 5' nucleotide, and which terminal groups?).
+- R13-8: `r13_2d_spectrum` (a contour picture about 380 × 340 pt that selects and moves as one picture; save it in ChemDraw and note whether Bondpaper still opens it as a 2D spectrum), `r13_baseline_before_after` (the lower trace is flat at 0 away from the peaks at 200 and 520), `r13_drawing_page.cds` (open it: File ▸ Document Setup must show the fit-to-drawing page of New Document, not A4).
+- HELM both ways: paste each HELM text of `r13_check.txt` into ChemDraw with Paste Special ▸ HELM (accepted, same formula?), and paste ChemDraw's Copy As HELM of Human Insulin, Cyclic Peptide and Vasopressin Peptides into Bondpaper (same formula as ChemDraw's Analysis?).
+
+Fixtures to author in ChemDraw for round 13 (Part 1 of tools/chemdraw_check.md), in this order:
+
+- `41_biopolymers` (.cdx and .cdxml), drawn with the HELM toolbar in one document: a 6-mer DNA, a 6-mer RNA, `H-Cys-D-Ala-Aib-Lys-Asp-Cys-OH` with a Cys–Cys disulfide and a Lys–Asp lactam, and a head-to-tail cyclic pentapeptide; residue IDs and blocks shown on one chain. It settles ChemDraw's nucleotide labels and termini, the `D-Ala` label, the bridge form and the display attributes.
+- `41b_user_monomer` (.cdx and .cdxml): a document that uses one monomer created in ChemDraw's Monomer Manager, to learn how ChemDraw keeps a document's own monomers.
+- `42_chemdraw_helm.txt`: ChemDraw's Copy As HELM of Human Insulin, Cyclic Peptide, Vasopressin Peptides and each chain of fixture 41, one per line.
+- Then 36 (page definitions), 31, 32, 25, 39 and 40.
 
 "Not recorded" means that column was not noted in that session.
 

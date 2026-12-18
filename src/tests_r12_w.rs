@@ -69,8 +69,9 @@ fn chemdraw_values_agree(a: &StyleSheet, b: &StyleSheet) -> Result<(), String> {
         (arial(&a.settings.label_font) == arial(&b.settings.label_font), "label font"),
         (arial(&a.settings.caption_font) == arial(&b.settings.caption_font), "caption font"),
         (a.settings.label_bold == b.settings.label_bold && a.settings.label_italic == b.settings.label_italic, "label face"),
-        // The drawing-bounds page is written as Bondpaper's A4.
-        (s.paper == Paper::Drawing || (s.paper, s.landscape) == (t.paper, t.landscape), "paper"),
+        // The drawing-bounds page is written as ChemDraw's New Document
+        // page of no size (R13-8), which has no orientation.
+        ((s.paper == Paper::Drawing && t.paper == Paper::Drawing) || (s.paper, s.landscape) == (t.paper, t.landscape), "paper"),
     ];
     for (ok, what) in checks {
         if !ok {

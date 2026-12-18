@@ -74,6 +74,9 @@ const DISPLAY: &[(&str, &str)] = &[
     ("ShowBondRxn", "yes"),
     ("ShowBondStereo", "no"),
 ];
+/// Largest page box, in points a side, read as a page without paper (the
+/// drawing's size): ChemDraw's sheets write 0 × 0 or 4 × 4.
+pub const DRAWING_PAGE: f32 = 4.5;
 /// Header and footer position of ChemDraw's pages, in points.
 const HEADER_POS: f32 = 36.;
 /// Pane size of the template grid (ChemDraw's usual value).
@@ -133,6 +136,12 @@ pub fn page_paper(page: &BTreeMap<String, String>, margins: &[f32; 4]) -> Option
         return None;
     }
     let [x0, y0, x1, y1] = numbers(page.get("BoundingBox")?)[..] else { return None };
+    // A page of (nearly) no size is a sheet without paper: the page is the
+    // drawing's size (ChemDraw's New Document and J. Chin. Chem. Soc.
+    // sheets, R13-8).
+    if (x1 - x0).abs() <= DRAWING_PAGE && (y1 - y0).abs() <= DRAWING_PAGE {
+        return Some((Paper::Drawing, false));
+    }
     let w = x1 - x0 + margins[0] + margins[2];
     let h = y1 - y0 + margins[1] + margins[3];
     if !(w > 0. && h > 0.) {
@@ -402,6 +411,14 @@ pub fn sheet_cdxml(sheet: &StyleSheet) -> String {
         for (key, v) in &sheet.chemdraw_page {
             s += &format!(r#" {key}="{}""#, escape(v))
         }
+    } else if st.paper == Paper::Drawing {
+        // No paper: the page of ChemDraw's own New Document sheet, a box of
+        // no size, so the page is as large as the drawing (R13-8; before,
+        // Bondpaper wrote A4).
+        s += &format!(
+            r#" BoundingBox="-2 -2 2 2" HeaderPosition="{p}" FooterPosition="{p}" PrintTrimMarks="yes" HeightPages="1" WidthPages="1""#,
+            p = num(HEADER_POS)
+        );
     } else {
         let size = crate::pagesize::page_size(st);
         let (w, h) = ((size.x - margins[0] - margins[2]).max(1.), (size.y - margins[1] - margins[3]).max(1.));

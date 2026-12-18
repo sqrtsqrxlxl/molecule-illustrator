@@ -58,8 +58,25 @@ pub struct BioDisplay {
     pub block_count: u8,
     #[serde(default)]
     pub number_blocks: bool,
+    /// Show Unlinked Branches (`ShowSequenceUnlinkedBranches`): marks the
+    /// attachment points of each residue that nothing is linked to, so the
+    /// places a bridge can start are visible (R13-5).
+    #[serde(default)]
+    pub unlinked_branches: bool,
     #[serde(default)]
     pub color_by_type: bool,
+    /// Standard residues shown in the one-letter code (Toggle Standard
+    /// Amino Acid Style, R13-3; written as `SequenceType="Peptide1"`).
+    #[serde(default)]
+    pub one_letter: bool,
+    /// Amino Acid Termini (`AminoAcidTermini`): the end groups of a peptide
+    /// labelled H/OH or NH2/COOH (R13-4, `crate::bio_display`).
+    #[serde(default, skip_serializing_if = "crate::bio_display::TerminiStyle::is_default")]
+    pub termini_style: crate::bio_display::TerminiStyle,
+    /// Linear Peptide (R13-4): the chain is laid out as one straight row,
+    /// a ring opened out with its closing bond drawn under the row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
 }
 impl Default for BioDisplay {
     fn default() -> Self {
@@ -72,7 +89,11 @@ impl Default for BioDisplay {
             blocks: false,
             block_count: 10,
             number_blocks: false,
+            unlinked_branches: false,
             color_by_type: false,
+            one_letter: false,
+            termini_style: Default::default(),
+            linear: false,
         }
     }
 }
@@ -224,13 +245,34 @@ pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
     if cyclic {
         let lowest = res.iter().enumerate().min_by_key(|(_, &i)| i).map(|(k, _)| k).unwrap_or(0);
         res.rotate_left(lowest);
-        if res.len() > 2 && res[1] > res[res.len() - 1] {
+        // A ring runs the way its backbone bonds point: every bond the
+        // editor makes goes from the N-side residue to the C-side one
+        // (build, insert, delete, cyclize), and files keep that. Atom
+        // order only breaks a tie (R13-3: a ring with an inserted residue
+        // read backwards, which is the reverse peptide).
+        let n = res.len();
+        let vote: i32 = (0..n)
+            .map(|k| {
+                let (a, b) = (res[k], res[(k + 1) % n]);
+                d.bonds.iter().find(|x| (x.0 == a && x.1 == b) || (x.0 == b && x.1 == a)).map_or(0, |x| if x.0 == a { 1 } else { -1 })
+            })
+            .sum();
+        let flip = if vote != 0 { vote < 0 } else { res[1] > res[n - 1] };
+        if n > 2 && flip {
             res[1..].reverse()
         }
     } else {
         let head = end_term(res[0]).map(|t| d.atoms[t].e.as_str() == "H");
         let tail = end_term(*res.last().unwrap()).map(|t| d.atoms[t].e.as_str() == "H");
+        // A strand says its direction by its residue forms or by a
+        // 5'-phosphate's OH cap (R13-0), not by the peptide rule below.
+        let strand = (kind == PolymerType::Rna).then(|| crate::strand_forms::direction(d, &res, head, tail)).flatten();
         let flip = match (head, tail) {
+            _ if strand.is_some() => strand.unwrap_or(false),
+            // The same terminus at both ends says nothing about the
+            // direction (a strand reads 5'-OH to 3'-OH): the lower atom
+            // index leads, so the chain reads the same every time (R13-5).
+            (Some(true), Some(true)) | (Some(false), Some(false)) => res[0] > *res.last().unwrap(),
             (Some(true), _) => false,
             (_, Some(true)) => true,
             (Some(false), None) => true,
@@ -288,7 +330,7 @@ pub fn chain_of(d: &Doc, selection: &[usize]) -> Option<Chain> {
 
 /// Residue spacing: the reference program's samples draw contracted
 /// residues about half a bond length apart.
-fn step(d: &Doc) -> f32 {
+pub(crate) fn step(d: &Doc) -> f32 {
     (d.bond_length() * 0.52).max(12.)
 }
 
@@ -297,31 +339,20 @@ fn step(d: &Doc) -> f32 {
 /// residue where it is. Termini follow the ends.
 pub fn layout(d: &mut Doc, chain: &Chain) {
     let s = step(d);
-    let disp = d.display.bio.clone();
-    let wrap = disp.wrap.max(1) as usize;
-    let rise = if disp.zigzag { s * 0.22 } else { 0. };
+    // The chain's own settings (Object Settings, R13-4) or the document's.
+    let disp = crate::bio_display::of_chain(d, chain);
     let origin = d.atoms[chain.residues[0]].p;
-    if chain.cyclic {
-        // A ring of residues, so a head-to-tail link does not cross it.
-        let n = chain.len().max(2) as f32;
-        let r = (s * n / std::f32::consts::TAU).max(s);
-        for (k, &i) in chain.residues.iter().enumerate() {
-            let a = k as f32 / n * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            d.atoms[i].p = origin + vec2(a.cos(), a.sin()) * r - vec2(0., -r);
-        }
+    if !chain.cyclic || disp.linear {
+        // Rows, line breaks (Alt+Enter), blocks and Linear Peptide (R13-4).
+        crate::bio_display::layout_rows(d, chain, &disp, s, origin);
         return;
     }
+    // A ring of residues, so a head-to-tail link does not cross it.
+    let n = chain.len().max(2) as f32;
+    let r = (s * n / std::f32::consts::TAU).max(s);
     for (k, &i) in chain.residues.iter().enumerate() {
-        let row = k / wrap;
-        let col = k % wrap;
-        let up = if col.is_multiple_of(2) { -rise } else { rise };
-        d.atoms[i].p = origin + vec2(col as f32 * s, row as f32 * s * 2.4 + up);
-    }
-    if let Some(t) = chain.n_term {
-        d.atoms[t].p = d.atoms[chain.residues[0]].p - vec2(s, 0.);
-    }
-    if let Some(t) = chain.c_term {
-        d.atoms[t].p = *[d.atoms[*chain.residues.last().unwrap()].p + vec2(s, 0.)].first().unwrap();
+        let a = k as f32 / n * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        d.atoms[i].p = origin + vec2(a.cos(), a.sin()) * r - vec2(0., -r);
     }
 }
 
@@ -373,7 +404,8 @@ pub fn residue_label(symbol: &str) -> Result<String> {
             return Ok(t.to_string());
         }
     }
-    Err(format!("No residue structure for {symbol}"))
+    // Any peptide monomer of the library (R13-3).
+    crate::residue_lib::peptide_label(symbol).ok_or_else(|| format!("No residue structure for {symbol}"))
 }
 
 /// The residue label for one-letter code `c` of `kind`.
@@ -401,12 +433,13 @@ pub fn code_label(c: char, kind: crate::sequence::Kind) -> Result<String> {
     }
 }
 
-/// Terminus labels of a kind of chain.
-fn default_termini(kind: PolymerType) -> (&'static str, &'static str) {
-    match kind {
-        PolymerType::Rna => ("H", "OH"),
-        _ => ("H", "OH"),
-    }
+/// Terminus labels for a chain of these residues: the cap of each end's own
+/// attachment point, so a peptide reads H…OH and a strand 5'-OH…3'-OH
+/// (R13-5; a residue that carries its 5'-phosphate is capped with OH).
+pub(crate) fn chain_termini(labels: &[String]) -> (&'static str, &'static str) {
+    let first = labels.first().map(|l| point_cap(l, 1)).unwrap_or("H");
+    let last = labels.last().map(|l| point_cap(l, 2)).unwrap_or("OH");
+    (first, last)
 }
 
 /// Builds a sequence of residue labels as a contracted chain whose first
@@ -418,7 +451,7 @@ pub fn build(labels: &[String], at: V, display: &BioDisplay) -> Result<Doc> {
     if labels.len() > 2000 {
         return Err("At most 2000 residues".into());
     }
-    let kind = residue_kind(&labels[0]).ok_or_else(|| format!("No residue structure for {}", labels[0]))?;
+    residue_kind(&labels[0]).ok_or_else(|| format!("No residue structure for {}", labels[0]))?;
     let mut d = Doc::default();
     d.display.bio = display.clone();
     let mut ids = vec![];
@@ -429,7 +462,7 @@ pub fn build(labels: &[String], at: V, display: &BioDisplay) -> Result<Doc> {
     }
     // Bonds in chain order, the N-side bond of each residue first (see
     // [`orient`]).
-    let (n, c) = default_termini(kind);
+    let (n, c) = chain_termini(labels);
     let head = display.termini.then(|| d.add(at, n));
     if let Some(h) = head {
         d.link(h, ids[0], 1)
@@ -437,10 +470,13 @@ pub fn build(labels: &[String], at: V, display: &BioDisplay) -> Result<Doc> {
     for w in ids.windows(2) {
         d.link(w[0], w[1], 1)
     }
-    if display.termini {
-        let b = d.add(at, c);
+    let tail = display.termini.then(|| d.add(at, c));
+    if let Some(b) = tail {
         d.link(*ids.last().unwrap(), b, 1);
     }
+    // A strand's later nucleotides carry their 5'-phosphate (R13-0).
+    let kind = residue_kind(&labels[0]).unwrap_or(PolymerType::Peptide);
+    crate::strand_forms::normalize(&mut d, &Chain { residues: ids.clone(), n_term: head, c_term: tail, cyclic: false, kind });
     let chain = chain_at(&d, ids[0]).ok_or("Could not build the sequence")?;
     layout(&mut d, &chain);
     sync(&mut d);
@@ -503,6 +539,10 @@ pub fn insert(d: &mut Doc, chain: &Chain, pos: usize, label: &str) -> Result<usi
         }
         (None, None) => return Err("Empty sequence".into()),
     }
+    // In the order the chain had, with the new residue at `pos` (R13-0).
+    let mut ordered = chain.clone();
+    ordered.residues.insert(pos, new);
+    crate::strand_forms::normalize(d, &ordered);
     let c = chain_at(d, new).ok_or("Could not insert the residue")?;
     layout(d, &c);
     sync(d);
@@ -542,6 +582,16 @@ pub fn delete(d: &mut Doc, i: usize) -> Result<()> {
     }
     let keep = chain.residues.iter().copied().find(|&r| r != i);
     d.remove(vec![i]);
+    // The rest of the chain in its own order, indices after the removal
+    // (R13-0: a strand's new first nucleotide gets its 5'-OH back).
+    let shift = |k: usize| k - usize::from(k > i);
+    let rest = Chain {
+        residues: chain.residues.iter().filter(|&&r| r != i).map(|&r| shift(r)).collect(),
+        n_term: chain.n_term.map(shift),
+        c_term: chain.c_term.map(shift),
+        ..chain.clone()
+    };
+    crate::strand_forms::normalize(d, &rest);
     if let Some(k) = keep {
         let k = k - usize::from(k > i);
         if let Some(c) = chain_at(d, k) {
@@ -558,16 +608,31 @@ pub fn replace(d: &mut Doc, i: usize, label: &str) -> Result<()> {
         return Err("Not a residue of a sequence".into());
     }
     let label = residue_label(label)?;
-    // A cross-link ends on the residue's thiol: a monomer without one
-    // would leave the link on its backbone (review-12).
-    let linked = (0..d.bonds.len()).any(|k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k));
-    if linked && thiol_atom(&label).is_none() {
-        return Err(format!("{} is cross-linked; remove the cross-link before replacing it with {label}", d.atoms[i].e));
+    // A cross-link ends on one of the residue's attachment points: a
+    // monomer without that point would leave the link on its backbone
+    // (review-12, generalised in R13-5).
+    let linked: Vec<u8> = (0..d.bonds.len())
+        .filter(|&k| d.bonds[k].0 == i || d.bonds[k].1 == i)
+        .filter_map(|k| bridge_points(d, k).map(|p| if d.bonds[k].0 == i { p.0 } else { p.1 }))
+        .collect();
+    let same = |r: u8| {
+        let (old, new) = (site(&d.atoms[i].e, r), site(&label, r));
+        match (old, new) {
+            (Some(a), Some(b)) => a.elem == b.elem && a.leaves.is_some() == b.leaves.is_some(),
+            _ => false,
+        }
+    };
+    if let Some(&r) = linked.iter().find(|&&r| !same(r)) {
+        return Err(format!("{} is cross-linked at R{r}; remove the cross-link before replacing it with {label}", d.atoms[i].e));
     }
     let before = degree(d, i);
+    let chain = chain_at(d, i);
     d.set_label(i, &label);
     if degree(d, i) != before {
         return Err("The new monomer has another number of connection points".into());
+    }
+    if let Some(c) = chain {
+        crate::strand_forms::normalize(d, &c)
     }
     sync(d);
     Ok(())
@@ -601,53 +666,279 @@ pub fn cyclize(d: &mut Doc, chain: &Chain) -> Result<()> {
     Ok(())
 }
 
-/// Adds a cross-link (disulfide, lactam bridge) between two residues.
+/// Adds a cross-link between the side chains of two residues: a disulfide
+/// between two thiols, a lactam between an amine and an acid, a thioether
+/// or an ester (R13-5 generalised it; [`cross_link_at`] joins any pair of
+/// attachment points).
 pub fn cross_link(d: &mut Doc, a: usize, b: usize) -> Result<()> {
+    cross_link_at(d, a, 3, b, 3)
+}
+
+/// The bridge a pair of attachment points makes, for the dialog and the
+/// status line: Bondpaper names it from the two attachment atoms.
+pub fn bridge_name(d: &Doc, a: usize, ra: u8, b: usize, rb: u8) -> String {
+    let (Some(sa), Some(sb)) = (site(&d.atoms[a].e, ra), site(&d.atoms[b].e, rb)) else {
+        return "bridge".into();
+    };
+    let mut pair = [(sa.elem.as_str(), sa.leaves.is_some()), (sb.elem.as_str(), sb.leaves.is_some())];
+    pair.sort();
+    match pair {
+        [("S", false), ("S", false)] => "disulfide".into(),
+        [("C", true), ("N", false)] => "lactam".into(),
+        [("C", true), ("O", false)] => "ester".into(),
+        [("C", true), ("S", false)] => "thioester".into(),
+        [("C", false), ("S", false)] => "thioether".into(),
+        // An amide between a side chain and a backbone point closes a
+        // macrolactam, which is what a chemist calls it.
+        [("C", false), ("N", false)] => "lactam".into(),
+        [("C", true), ("C", true)] => "anhydride".into(),
+        _ => "bridge".into(),
+    }
+}
+
+/// Joins attachment point `ra` of residue `a` to point `rb` of residue `b`,
+/// as the Attachments dialog asks (R13-5). A backbone point drops the
+/// terminus label drawn on it; the two ends of one chain joined R2 to R1
+/// close the ring (Cyclize).
+pub fn cross_link_at(d: &mut Doc, a: usize, ra: u8, b: usize, rb: u8) -> Result<()> {
     if a == b || !is_residue(d, a) || !is_residue(d, b) {
         return Err("Select two residues to link".into());
     }
     if d.find(a, b).is_some() {
         return Err("Those residues are already bonded".into());
     }
-    // One thiol makes one disulfide: a second cross-link on the same
-    // residue would end on the same sulfur (review-12).
-    if let Some(&i) = [a, b].iter().find(|&&i| (0..d.bonds.len()).any(|k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k))) {
-        return Err(format!("{} already has a cross-link", d.atoms[i].e));
+    let offered = |d: &Doc, i: usize, r: u8| attachment_points(d, i).iter().any(|p| p.r == r);
+    for (i, r) in [(a, ra), (b, rb)] {
+        if offered(d, i, r) {
+            continue;
+        }
+        // One point carries one link: a second one would end on the atom
+        // the first uses (review-12).
+        let taken = (0..d.bonds.len())
+            .any(|k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && bridge_points(d, k).is_some_and(|p| (if d.bonds[k].0 == i { p.0 } else { p.1 }) == r));
+        if taken {
+            return Err(format!("{} already has a cross-link at R{r}", d.atoms[i].e));
+        }
+        return Err(format!("{} has no free R{r} to link", d.atoms[i].e));
     }
-    if thiol_atom(&d.atoms[a].e).is_none() || thiol_atom(&d.atoms[b].e).is_none() {
-        return Err("Bondpaper links two thiol residues (a disulfide); draw another bridge with the bond tool after Expand Residues".into());
+    // The two points must make a bond a chemist would draw: a condensation
+    // (an acid, an ester or a phosphate point against an amine, a hydroxyl
+    // or a thiol) or a disulfide. Two amines joined to each other would be
+    // an N–N bond, which is not a bridge (R13-5).
+    let kind = |i: usize, r: u8| -> (bool, String) {
+        let elec = point_cap(&d.atoms[i].e, r) == "OH";
+        (elec, site(&d.atoms[i].e, r).map(|s| s.elem).unwrap_or_default())
+    };
+    let ((ea, xa), (eb, xb)) = (kind(a, ra), kind(b, rb));
+    let disulfide = !ea && !eb && xa == "S" && xb == "S";
+    if !disulfide && ea == eb {
+        return Err(format!(
+            "R{ra} of {} and R{rb} of {} cannot be joined: a bridge needs one acid or phosphate point and one amine, hydroxyl or thiol point (or two thiols)",
+            d.atoms[a].e, d.atoms[b].e
+        ));
     }
+    // Head to tail within one chain is the ring closure, with the same
+    // result as Cyclize.
+    let chain = chain_at(d, a).ok_or("Not a residue of a sequence")?;
+    let ends = |x: usize, rx: u8, y: usize, ry: u8| {
+        (rx, ry) == (2, 1) && chain.residues.first() == Some(&y) && chain.residues.last() == Some(&x)
+    };
+    if ends(a, ra, b, rb) || ends(b, rb, a, ra) {
+        return cyclize(d, &chain);
+    }
+    // The terminus label on a backbone point goes: the bridge takes its place.
+    let mut gone: Vec<usize> = vec![];
+    for (i, r) in [(a, ra), (b, rb)] {
+        if let Some(p) = attachment_points(d, i).into_iter().find(|p| p.r == r) {
+            gone.extend(p.drops)
+        }
+    }
+    gone.sort_unstable();
+    gone.dedup();
+    d.remove(gone.clone());
+    let shift = |i: usize| i - gone.iter().filter(|&&g| g < i).count();
+    let (a, b) = (shift(a), shift(b));
     d.link(a, b, 1);
     let k = d.find(a, b).ok_or("Could not link the residues")?;
     // ChemDraw draws a cross-link between two residues of one sequence as
     // a bracket over the row (`Connectivity="Bridged"`, R8-V); Bondpaper
     // already draws and writes that.
-    d.meta_mut(k).bridged = true;
+    let points = if d.bonds[k].0 == a { (ra, rb) } else { (rb, ra) };
+    let m = d.meta_mut(k);
+    m.bridged = true;
+    m.points = Some(points);
     sync(d);
     Ok(())
 }
 
-/// The thiol sulfur of a residue label: the one S of its side chain that
-/// carries a hydrogen, as the position in the nickname's SMILES. `None`
-/// when the residue has no free thiol.
-pub fn thiol_atom(label: &str) -> Option<()> {
-    let s = crate::nicknames::nickname(label)?;
-    // A side-chain thiol: an S that is not part of a thioether or an
-    // attachment point.
-    let bytes: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 'S' && bytes.get(i + 1).is_none_or(|c| !c.is_ascii_alphabetic()) {
-            let before = i.checked_sub(1).map(|k| bytes[k]);
-            let after = bytes.get(i + 1).copied();
-            let open = |c: Option<char>| matches!(c, None | Some(')') | Some('*'));
-            if before.is_some_and(|c| c == 'C' || c == ')' || c == '(') && open(after) {
-                return Some(());
+// ------------------------------------------------------- attachment points
+
+/// Where one attachment point of a residue label sits in the atoms the label
+/// expands into (R13-5).
+///
+/// `at` and `leaves` are places in the expansion as
+/// `crate::labels::nickname_places` numbers them: 0 is the residue atom
+/// itself and the rest are the atoms Expand Label appends, in order. R1 is
+/// the point the N (or 5') side uses, R2 the other backbone point, and R3
+/// the side chain: the thiol of a cysteine, the ε-amine of a lysine, the
+/// side-chain acid of an aspartate or glutamate, or a side-chain hydroxyl.
+/// Linking a point that carries a leaving group (the OH of a side-chain
+/// acid) is a condensation, so `leaves` names the atom that goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    pub r: u8,
+    pub at: usize,
+    pub leaves: Option<usize>,
+    /// Element of the attachment atom.
+    pub elem: String,
+    /// What the point is, for the dialog.
+    pub what: &'static str,
+}
+
+/// Neighbours of atom `i` of `d` with their bond kinds.
+fn nb_kinds(d: &Doc, i: usize) -> Vec<(usize, u8)> {
+    d.bonds.iter().filter(|b| b.0 == i || b.1 == i).map(|b| (b.0 + b.1 - i, b.2)).collect()
+}
+
+/// The attachment point `r` of residue label `label`, or `None` when the
+/// residue has no such point.
+pub fn site(label: &str, r: u8) -> Option<Site> {
+    let (d, places) = crate::labels::nickname_places(label)?;
+    let stars: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "*").collect();
+    let point = |s: usize| nb_kinds(&d, s).first().map(|x| x.0);
+    let make = |at: usize, leaves: Option<usize>, what: &'static str| {
+        Some(Site {
+            r,
+            at: places[at]?,
+            leaves: match leaves {
+                Some(l) => Some(places[l]?),
+                None => None,
+            },
+            elem: d.atoms[at].e.clone(),
+            what,
+        })
+    };
+    let carbonyl = |i: usize| nb_kinds(&d, i).iter().any(|&(j, k)| d.atoms[j].e == "O" && crate::model::bond_order(k) == 2.);
+    match r {
+        1 => make(point(*stars.first()?)?, None, "N-terminus"),
+        2 => make(point(*stars.get(1)?)?, None, "C-terminus"),
+        3 => {
+            let backbone: Vec<usize> = stars.iter().filter_map(|&s| point(s)).collect();
+            let free = |i: usize| !stars.contains(&i) && !backbone.contains(&i);
+            let heavy: Vec<usize> = (0..d.atoms.len()).filter(|&i| free(i)).collect();
+            let degree = |i: usize| nb_kinds(&d, i).iter().filter(|&&(j, _)| !stars.contains(&j)).count();
+            // A side-chain thiol (cysteine): a disulfide or a thioether.
+            if let Some(&s) = heavy.iter().find(|&&i| d.atoms[i].e == "S" && degree(i) == 1) {
+                return make(s, None, "side-chain thiol");
             }
+            // A side-chain amine (lysine, ornithine): a lactam bridge. The
+            // nitrogen of a side-chain amide (asparagine) is not one.
+            if let Some(&n) = heavy
+                .iter()
+                .find(|&&i| d.atoms[i].e == "N" && degree(i) == 1 && !nb_kinds(&d, i).iter().any(|&(j, _)| carbonyl(j)))
+            {
+                return make(n, None, "side-chain amine");
+            }
+            // A side-chain acid (aspartate, glutamate): its hydroxyl leaves.
+            if let Some((c, o)) = heavy.iter().find_map(|&i| {
+                (d.atoms[i].e == "C" && carbonyl(i))
+                    .then(|| nb_kinds(&d, i).iter().find(|&&(j, k)| d.atoms[j].e == "O" && crate::model::bond_order(k) == 1. && degree(j) == 1).map(|&(j, _)| (i, j)))
+                    .flatten()
+            }) {
+                return make(c, Some(o), "side-chain acid");
+            }
+            // A side-chain hydroxyl (serine, threonine, tyrosine): an ester
+            // or an ether bridge.
+            let oh = heavy
+                .iter()
+                .copied()
+                .find(|&i| d.atoms[i].e == "O" && degree(i) == 1 && !nb_kinds(&d, i).iter().any(|&(j, _)| carbonyl(j)))?;
+            make(oh, None, "side-chain hydroxyl")
         }
-        i += 1
+        _ => None,
+    }
+}
+
+/// The terminus label that caps attachment point `r` of `label`: OH on an
+/// acyl or phosphoryl point (a peptide's C terminus, a 5'-phosphate),
+/// otherwise H.
+pub(crate) fn point_cap(label: &str, r: u8) -> &'static str {
+    let Some(s) = site(label, r) else { return "H" };
+    let acyl = match crate::labels::nickname_places(label) {
+        Some((d, places)) => places
+            .iter()
+            .position(|p| *p == Some(s.at))
+            .is_some_and(|i| d.atoms[i].e == "P" || nb_kinds(&d, i).iter().any(|&(j, k)| d.atoms[j].e == "O" && crate::model::bond_order(k) == 2.)),
+        None => false,
+    };
+    if acyl { "OH" } else { "H" }
+}
+
+/// One attachment point the Attachments dialog offers for a residue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    pub r: u8,
+    /// Dialog wording, e.g. "R3 — side-chain amine".
+    pub text: String,
+    /// The terminus label that is dropped when this point is used.
+    pub drops: Option<usize>,
+}
+
+/// The attachment points residue atom `i` can still be linked at: the
+/// backbone point of a chain end (whose terminus label is dropped) and a
+/// free side chain (R13-5).
+pub fn attachment_points(d: &Doc, i: usize) -> Vec<Point> {
+    let Some(chain) = chain_at(d, i) else { return vec![] };
+    let label = d.atoms[i].e.clone();
+    let pos = chain.index_of(i);
+    let mut out = vec![];
+    let used = |r: u8| {
+        (0..d.bonds.len()).any(|k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k) && bridge_points(d, k).map(|p| if d.bonds[k].0 == i { p.0 } else { p.1 }) == Some(r))
+    };
+    let mut add = |r: u8, drops: Option<usize>| {
+        if let Some(s) = site(&label, r).filter(|_| !used(r)) {
+            out.push(Point {
+                r,
+                text: format!("R{r} — {}", s.what),
+                drops,
+            })
+        }
+    };
+    if !chain.cyclic {
+        if pos == Some(0) {
+            add(1, chain.n_term)
+        }
+        if pos == Some(chain.len() - 1) {
+            add(2, chain.c_term)
+        }
+    }
+    add(3, None);
+    out
+}
+
+/// The attachment points the dialog proposes for a pair of residues: side
+/// chain to side chain when both have one, else a side chain to the other's
+/// free backbone point.
+pub fn suggest_points(d: &Doc, a: usize, b: usize) -> Option<(u8, u8)> {
+    let (pa, pb) = (attachment_points(d, a), attachment_points(d, b));
+    let has = |v: &[Point], r: u8| v.iter().any(|p| p.r == r);
+    for (x, y) in [(3, 3), (3, 2), (2, 3), (3, 1), (1, 3), (2, 1), (1, 2)] {
+        if has(&pa, x) && has(&pb, y) {
+            return Some((x, y));
+        }
     }
     None
+}
+
+/// The attachment points bond `k` joins, as the Attachments dialog recorded
+/// them: `(point at the bond's first atom, point at its second)`. A
+/// cross-link drawn before this was recorded is a side-chain pair.
+pub fn bridge_points(d: &Doc, k: usize) -> Option<(u8, u8)> {
+    let m = d.meta(k);
+    if !m.bridged {
+        return None;
+    }
+    Some(m.points.unwrap_or((3, 3)))
 }
 
 /// True when bond `k` is a cross-link between two residues (a disulfide or
@@ -710,6 +1001,17 @@ impl Plan {
                     (None, Some(q)) => {
                         if let Some(b) = bond_of(i, q) {
                             tails.insert(i, b);
+                        }
+                    }
+                    // A chain end whose terminus a bridge replaced (side
+                    // chain to tail, R13-5): the backbone bond keeps the
+                    // N-side point and the bridge takes the other one.
+                    (Some(p), None) => {
+                        let bridge = (0..d.bonds.len()).find(|&k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k) && bridge_points(d, k).is_some_and(|x| if d.bonds[k].0 == i { x.0 } else { x.1 } == 2));
+                        if let (Some(a), Some(b)) = (bond_of(i, p), bridge) {
+                            if a != b {
+                                sides.insert(i, (a, b));
+                            }
                         }
                     }
                     _ => {}
@@ -778,24 +1080,26 @@ impl Plan {
 /// disulfide and not an N-S bond (R12-H2). ChemDraw's own files keep such
 /// a residue as a nickname with a third attachment point; Bondpaper's
 /// nicknames have two, so the link is placed here instead.
-pub fn reattach(d: &mut Doc, doc: &Doc, origin: &[usize]) {
-    let bridges: Vec<(usize, usize)> = (0..doc.bonds.len())
+pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
+    let bridges: Vec<(usize, usize, (u8, u8))> = (0..doc.bonds.len())
         .filter(|&k| is_cross_link(doc, k))
-        .map(|k| (doc.bonds[k].0, doc.bonds[k].1))
+        .filter_map(|k| bridge_points(doc, k).map(|p| (doc.bonds[k].0, doc.bonds[k].1, p)))
         .collect();
     if bridges.is_empty() {
         return;
     }
-    // The sulfur each residue expanded into: an S with one heavy neighbour.
-    let sulfur = |d: &Doc, res: usize| -> Option<usize> {
-        (0..d.atoms.len()).find(|&i| {
-            origin.get(i) == Some(&res)
-                && d.atoms[i].e == "S"
-                && d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count() == 1
-        })
+    // The atoms a residue expanded into, in the order Expand Label appends
+    // them, so a place of `crate::labels::nickname_places` names one atom:
+    // place 0 is the residue atom itself.
+    let added = |d: &Doc, res: usize| -> Vec<usize> {
+        (0..d.atoms.len()).filter(|&i| i != res && origin.get(i) == Some(&res)).collect()
     };
-    for (a, b) in bridges {
-        let (Some(sa), Some(sb)) = (sulfur(d, a), sulfur(d, b)) else { continue };
+    let mut gone: Vec<usize> = vec![];
+    for (a, b, (ra, rb)) in bridges {
+        let (Some(sa), Some(sb)) = (site(&doc.atoms[a].e, ra), site(&doc.atoms[b].e, rb)) else { continue };
+        let (xa, xb) = (added(d, a), added(d, b));
+        let place = |res: usize, list: &[usize], p: usize| if p == 0 { Some(res) } else { list.get(p - 1).copied() };
+        let (Some(pa), Some(pb)) = (place(a, &xa, sa.at), place(b, &xb, sb.at)) else { continue };
         let Some(k) = d
             .bonds
             .iter()
@@ -803,17 +1107,39 @@ pub fn reattach(d: &mut Doc, doc: &Doc, origin: &[usize]) {
         else {
             continue;
         };
-        if d.bonds[k].0 == sa || d.bonds[k].1 == sa {
-            continue;
+        if d.bonds[k].0 != pa || d.bonds[k].1 != pb {
+            d.bonds[k].0 = pa;
+            d.bonds[k].1 = pb;
         }
-        d.bonds[k].0 = sa;
-        d.bonds[k].1 = sb;
+        // The leaving group of a condensation (the OH of a side-chain acid).
+        for (res, list, s) in [(a, &xa, &sa), (b, &xb, &sb)] {
+            if let Some(l) = s.leaves.and_then(|p| place(res, list, p)) {
+                gone.push(l)
+            }
+        }
+    }
+    gone.retain(|&i| i < d.atoms.len());
+    gone.sort_unstable();
+    gone.dedup();
+    if gone.is_empty() {
+        return;
+    }
+    d.remove(gone.clone());
+    for &i in gone.iter().rev() {
+        if i < origin.len() {
+            origin.remove(i);
+        }
     }
 }
 
 /// Expand: replaces every residue of `chain` with its atoms, the same way
 /// Expand Label does for one label.
 pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
+    // Library residues are built from their monomers, stereo included
+    // (R13-3); other residues are expanded label by label.
+    if let Some(r) = crate::residue_lib::expand_chain(d, chain) {
+        return r;
+    }
     let mut ids = chain.atoms();
     ids.sort_unstable();
     // One plan for the whole chain, and the cross-links moved onto the
@@ -835,7 +1161,7 @@ pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
             }
         }
     }
-    reattach(d, &before, &origin);
+    reattach(d, &before, &mut origin);
     Ok(())
 }
 
@@ -851,79 +1177,8 @@ pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
     // the monomer library decides what a residue is.
     let text = crate::helm_read::helm_of(&sub)?;
     let h = crate::helm::Helm::parse(&text)?;
-    if h.polymers.is_empty() || h.polymers.iter().any(|p| p.kind != PolymerType::Peptide) {
-        return Err("Contract Residues works on peptide chains".into());
-    }
-    let mut chains: Vec<Vec<String>> = vec![];
-    for p in &h.polymers {
-        let mut labels = vec![];
-        for u in &p.units {
-            let crate::helm::Unit::Plain(elems, repeat) = u else {
-                return Err("Contract Residues cannot read a repeated group".into());
-            };
-            if repeat.is_some() {
-                return Err("Contract Residues cannot read a repeat count".into());
-            }
-            for e in elems {
-                labels.push(residue_label(&e.id)?)
-            }
-        }
-        chains.push(labels)
-    }
-    // Every connection must be drawn again, or the contracted drawing
-    // would be another molecule: head to tail closes a ring, side chain to
-    // side chain is a cross-link (verify-12: a disulfide was dropped).
-    let place = |id: &str, pos: &str| -> Result<(usize, usize)> {
-        let k = h.polymers.iter().position(|p| p.id == id).ok_or("Contract Residues cannot read a connection")?;
-        let n: usize = pos.parse().map_err(|_| "Contract Residues cannot read a connection position")?;
-        (1..=chains[k].len()).contains(&n).then_some((k, n - 1)).ok_or_else(|| "Contract Residues cannot read a connection position".into())
-    };
-    let mut cyclic = vec![false; chains.len()];
-    let mut links = vec![];
-    for c in &h.connections {
-        let (a, b) = (place(&c.from, &c.from_pos)?, place(&c.to, &c.to_pos)?);
-        let ends = |x: (usize, usize), r: &str, y: (usize, usize), s: &str| {
-            r == "R2" && s == "R1" && x.0 == y.0 && x.1 + 1 == chains[x.0].len() && y.1 == 0
-        };
-        if ends(a, &c.from_r, b, &c.to_r) || ends(b, &c.to_r, a, &c.from_r) {
-            if std::mem::replace(&mut cyclic[a.0], true) {
-                return Err("Contract Residues cannot read a connection".into());
-            }
-        } else if c.from_r == "R3" && c.to_r == "R3" {
-            links.push((a, b))
-        } else {
-            return Err(format!(
-                "Contract Residues cannot draw the {}:{} to {}:{} link; keep this structure expanded",
-                c.from_pos, c.from_r, c.to_pos, c.to_r
-            ));
-        }
-    }
     // The chains one below the other, the first where the drawing was.
-    let at = sub.bounds().0;
-    let mut built = Doc::default();
-    let mut residues: Vec<Vec<usize>> = vec![];
-    for (k, labels) in chains.iter().enumerate() {
-        let y = if k == 0 { at.y + step(d) * 0.5 } else { built.bounds().1.y + step(d) * 2. };
-        let mut one = build(labels, vec2(at.x, y), &d.display.bio)?;
-        if cyclic[k] {
-            let c = chain_at(&one, 0).ok_or("Could not read the ring")?;
-            cyclize(&mut one, &c)?;
-        }
-        let c = chain_at(&one, 0).ok_or("Could not read the chain")?;
-        if k == 0 {
-            residues.push(c.residues);
-            built = one;
-            continue;
-        }
-        let offset = built.atoms.len();
-        residues.push(c.residues.iter().map(|r| r + offset).collect());
-        built.atoms.extend(one.atoms.iter().cloned());
-        append_bonds(&mut built, &one, offset);
-    }
-    sync(&mut built);
-    for ((ka, ia), (kb, ib)) in links {
-        cross_link(&mut built, residues[ka][ia], residues[kb][ib])?
-    }
+    let built = contracted(&h, sub.bounds().0, &d.display.bio, step(d))?;
     let mut gone = ids.clone();
     gone.sort_unstable();
     gone.dedup();
@@ -935,6 +1190,204 @@ pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
     append_bonds(d, &built, offset);
     sync(d);
     Ok(())
+}
+
+/// The contracted drawing of a peptide, DNA or RNA HELM: one residue label per
+/// monomer, the chains one below the other from `at`, with their ring
+/// closures and cross-links (Contract Residues, and Paste Special ▸ HELM
+/// since R13-3).
+pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32) -> Result<Doc> {
+    if h.polymers.is_empty() || h.polymers.iter().any(|p| !matches!(p.kind, PolymerType::Peptide | PolymerType::Rna)) {
+        return Err("Contract Residues works on peptide, DNA and RNA chains".into());
+    }
+    let mut chains: Vec<Vec<String>> = vec![];
+    // HELM position (1-based) → residue of the contracted chain: a
+    // nucleotide is one residue written as three HELM monomers (R13-5).
+    let mut spots: Vec<Vec<usize>> = vec![];
+    // Chains that end in a C-terminal amide.
+    let mut amides: Vec<usize> = vec![];
+    for p in &h.polymers {
+        let mut flat: Vec<(String, bool)> = vec![];
+        for u in &p.units {
+            let crate::helm::Unit::Plain(elems, repeat) = u else {
+                return Err("Contract Residues cannot read a repeated group".into());
+            };
+            if repeat.is_some() {
+                return Err("Contract Residues cannot read a repeat count".into());
+            }
+            for e in elems {
+                flat.push((e.id.clone(), e.branch))
+            }
+        }
+        let (labels, spot) = if p.kind == PolymerType::Rna {
+            nucleotide_labels(&flat)?
+        } else {
+            if flat.iter().any(|(_, branch)| *branch) {
+                return Err("Contract Residues cannot read a branch".into());
+            }
+            // A C-terminal amide cap (`[am]`) is the chain's "NH2" terminus
+            // (review R13; it was refused, so an amide chain pasted and
+            // Biomolecule-Editor-applied as atoms).
+            if flat.len() > 1 && flat.last().is_some_and(|(id, _)| id == "am") {
+                flat.pop();
+                amides.push(chains.len());
+            }
+            // The monomer library's residue first, so a peptide `dA` is
+            // D-Ala and not the nucleotide label (R13-3).
+            let labels = flat
+                .iter()
+                .map(|(id, _)| crate::residue_lib::peptide_label(id).map_or_else(|| residue_label(id), Ok))
+                .collect::<Result<Vec<String>>>()?;
+            (labels, (0..flat.len()).collect())
+        };
+        chains.push(labels);
+        spots.push(spot);
+    }
+    // Every connection must be drawn again, or the contracted drawing
+    // would be another molecule: head to tail closes a ring, side chain to
+    // side chain is a cross-link (verify-12: a disulfide was dropped).
+    let place = |id: &str, pos: &str| -> Result<(usize, usize)> {
+        let k = h.polymers.iter().position(|p| p.id == id).ok_or("Contract Residues cannot read a connection")?;
+        let n: usize = pos.parse().map_err(|_| "Contract Residues cannot read a connection position")?;
+        let r = spots[k].get(n.wrapping_sub(1)).copied().ok_or("Contract Residues cannot read a connection position")?;
+        Ok((k, r))
+    };
+    let number = |r: &str| -> Result<u8> {
+        r.strip_prefix('R')
+            .and_then(|n| n.parse::<u8>().ok())
+            .filter(|&n| (1..=3).contains(&n))
+            .ok_or_else(|| format!("Contract Residues cannot read the attachment point {r}"))
+    };
+    let mut cyclic = vec![false; chains.len()];
+    let mut links = vec![];
+    for c in &h.connections {
+        let (a, b) = (place(&c.from, &c.from_pos)?, place(&c.to, &c.to_pos)?);
+        let (ra, rb) = (number(&c.from_r)?, number(&c.to_r)?);
+        let ends = |x: (usize, usize), r: u8, y: (usize, usize), s: u8| {
+            (r, s) == (2, 1) && x.0 == y.0 && x.1 + 1 == chains[x.0].len() && y.1 == 0
+        };
+        if ends(a, ra, b, rb) || ends(b, rb, a, ra) {
+            if std::mem::replace(&mut cyclic[a.0], true) {
+                return Err("Contract Residues cannot read a connection".into());
+            }
+        } else {
+            // Any other link is drawn as a bridge between the two residues
+            // at those attachment points (R13-5: not disulfides only).
+            links.push((a, ra, b, rb))
+        }
+    }
+    let mut built = Doc::default();
+    let mut residues: Vec<Vec<usize>> = vec![];
+    for (k, labels) in chains.iter().enumerate() {
+        let y = if k == 0 { at.y + step * 0.5 } else { built.bounds().1.y + step * 2. };
+        let mut one = build(labels, vec2(at.x, y), display)?;
+        if cyclic[k] {
+            let c = chain_at(&one, 0).ok_or("Could not read the ring")?;
+            cyclize(&mut one, &c)?;
+        }
+        let c = chain_at(&one, 0).ok_or("Could not read the chain")?;
+        if amides.contains(&k) {
+            // Hidden termini have no atom to carry the amide.
+            let t = c.c_term.filter(|_| !cyclic[k]).ok_or("Contract Residues cannot draw this C-terminal amide")?;
+            one.atoms[t].e = "NH2".into();
+        }
+        if k == 0 {
+            residues.push(c.residues);
+            built = one;
+            continue;
+        }
+        let offset = built.atoms.len();
+        residues.push(c.residues.iter().map(|r| r + offset).collect());
+        built.atoms.extend(one.atoms.iter().cloned());
+        append_bonds(&mut built, &one, offset);
+    }
+    sync(&mut built);
+    for ((ka, ia), ra, (kb, ib), rb) in links {
+        let (a, b) = (residues[ka][ia], residues[kb][ib]);
+        // A link at a backbone point drops that end's terminus label, so the
+        // residues after it move up.
+        let mut drops: Vec<usize> = [(a, ra), (b, rb)]
+            .iter()
+            .filter_map(|&(i, r)| attachment_points(&built, i).into_iter().find(|p| p.r == r).and_then(|p| p.drops))
+            .collect();
+        drops.sort_unstable();
+        drops.dedup();
+        cross_link_at(&mut built, a, ra, b, rb)?;
+        for v in residues.iter_mut() {
+            for x in v.iter_mut() {
+                *x -= drops.iter().filter(|&&g| g < *x).count()
+            }
+        }
+    }
+    built.display.bio = display.clone();
+    Ok(built)
+}
+
+/// The sugars Bondpaper draws as part of a nucleotide residue: HELM symbol
+/// → (label prefix without a 5'-phosphate, prefix with one). A strand's
+/// phosphate belongs to the nucleotide on its 3' side, which is how the
+/// reference program's own nicknames are cut (`dA` is a nucleoside, `DNAA`
+/// the same nucleoside with its 5'-phosphate).
+const SUGARS: &[(&str, &str, &str)] = &[("dR", "d", "DNA"), ("R", "r", "RNA"), ("mR", "m", "OMeRNA"), ("fR", "f", "FRNA")];
+
+/// Residue labels of an RNA or DNA polymer written as HELM monomers, with
+/// the residue each HELM position belongs to (R13-5).
+fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>)> {
+    let mut labels: Vec<String> = vec![];
+    let mut spot: Vec<usize> = vec![usize::MAX; flat.len()];
+    let mut bases: Vec<Option<String>> = vec![];
+    let mut five_p: Vec<bool> = vec![];
+    let mut pending: Option<usize> = None;
+    for (k, (id, branch)) in flat.iter().enumerate() {
+        if *branch {
+            let cur = bases.len().checked_sub(1).ok_or("Contract Residues cannot read this strand")?;
+            if bases[cur].is_some() {
+                return Err("Contract Residues cannot read a nucleotide with two bases".into());
+            }
+            if id.len() != 1 || !"ACGTU".contains(id.as_str()) {
+                return Err(format!("Contract Residues has no residue for the base {id}"));
+            }
+            bases[cur] = Some(id.clone());
+            spot[k] = cur;
+            continue;
+        }
+        if let Some(&(_, plain, with_p)) = SUGARS.iter().find(|s| s.0 == id.as_str()) {
+            labels.push(if pending.is_some() { with_p.into() } else { plain.into() });
+            bases.push(None);
+            five_p.push(pending.is_some());
+            let cur = labels.len() - 1;
+            if let Some(p) = pending.take() {
+                spot[p] = cur
+            }
+            spot[k] = cur;
+            continue;
+        }
+        if id == "P" {
+            if pending.is_some() {
+                return Err("Contract Residues cannot read two phosphates in a row".into());
+            }
+            pending = Some(k);
+            continue;
+        }
+        return Err(format!("Contract Residues has no residue for the monomer {id}"));
+    }
+    if pending.is_some() {
+        return Err("Contract Residues cannot draw a strand that ends in a phosphate; keep it expanded".into());
+    }
+    let mut out = vec![];
+    for (k, prefix) in labels.iter().enumerate() {
+        let base = bases[k].clone().ok_or("Contract Residues cannot read a sugar without a base")?;
+        let label = format!("{prefix}{base}");
+        residue_label(&label).map_err(|_| format!("Contract Residues has no residue for {label}"))?;
+        out.push(label)
+    }
+    if out.is_empty() {
+        return Err("Contract Residues cannot read this strand".into());
+    }
+    if spot.contains(&usize::MAX) {
+        return Err("Contract Residues cannot read this strand".into());
+    }
+    Ok((out, spot))
 }
 
 /// Adds the bonds of `from` to `d`, its atoms starting at `offset`, with
@@ -978,7 +1431,6 @@ pub fn type_color(label: &str) -> Option<[u8; 3]> {
 /// Applies the display settings to every chain: residue numbers, residue
 /// colours and whether the termini are drawn.
 pub fn sync(d: &mut Doc) {
-    let disp = d.display.bio.clone();
     let cs = chains(d);
     // ChemDraw also marks each residue node with its number as an
     // annotation; Bondpaper's own chains carry the same one.
@@ -996,11 +1448,15 @@ pub fn sync(d: &mut Doc) {
         }
     }
     for c in &cs {
+        // Each chain by its own settings (Object Settings, R13-4).
+        let disp = crate::bio_display::of_chain(d, c);
         for (k, &i) in c.residues.iter().enumerate() {
-            if disp.ids {
+            // Show Block Number numbers the ends of each block, Show Residue
+            // ID every residue (R13-4).
+            let show = crate::bio_display::numbered(&disp, k + 1, c.len());
+            if show.is_some() {
                 let n = k + 1;
-                let show = !disp.blocks || n % disp.block_count.max(1) as usize == 0 || n == 1;
-                if show {
+                if show == Some(true) {
                     d.atoms[i].number.set(n.to_string())
                 } else {
                     d.atoms[i].number = Default::default()
@@ -1018,13 +1474,35 @@ pub fn sync(d: &mut Doc) {
 /// Show/hide the terminus labels of every chain.
 pub fn set_termini(d: &mut Doc, on: bool) {
     d.display.bio.termini = on;
-    let cs = chains(d);
+    // A chain with settings of its own keeps them (R13-4). Labels are
+    // added first and removed together, so no index moves under the loop.
+    let mut gone = vec![];
+    for c in chains(d) {
+        if crate::bio_display::of_chain(d, &c).termini {
+            chain_termini_shown(d, &c, true)
+        } else {
+            gone.extend(c.n_term.into_iter().chain(c.c_term))
+        }
+    }
+    gone.sort_unstable();
+    gone.dedup();
+    if !gone.is_empty() {
+        d.remove(gone)
+    }
+    sync(d);
+}
+
+/// Shows or hides the terminus labels of one chain (R13-4: per chain, for
+/// the residue context menu and Object Settings).
+pub fn chain_termini_shown(d: &mut Doc, c: &Chain, on: bool) {
+    let cs = [c.clone()];
     if on {
         for c in &cs {
             if c.cyclic {
                 continue;
             }
-            let (n, cterm) = default_termini(c.kind);
+            let labels: Vec<String> = c.residues.iter().map(|&i| d.atoms[i].e.clone()).collect();
+            let (n, cterm) = chain_termini(&labels);
             let first = c.residues[0];
             let last = *c.residues.last().unwrap();
             if c.n_term.is_none() {
@@ -1048,7 +1526,6 @@ pub fn set_termini(d: &mut Doc, on: bool) {
             d.remove(gone)
         }
     }
-    sync(d);
 }
 
 // -------------------------------------------------------------- exchange
@@ -1059,7 +1536,9 @@ pub fn set_termini(d: &mut Doc, on: bool) {
 /// (`crate::resave`).
 pub fn fragment_attrs(d: &Doc, group: &[usize]) -> String {
     if d.source.is_some() {
-        return String::new();
+        // Only the amino-acid style the user toggled (R13-3) and the
+        // chain's own display settings that changed (R13-4).
+        return crate::residue_lib::kept_style_attr(d, group) + &crate::bio_display::kept_attrs(d, group);
     }
     let residues: Vec<usize> = group.iter().copied().filter(|&i| is_residue(d, i)).collect();
     if residues.is_empty() {
@@ -1071,24 +1550,50 @@ pub fn fragment_attrs(d: &Doc, group: &[usize]) -> String {
     if chain.len() < 2 {
         return String::new();
     }
-    let b = &d.display.bio;
+    // The chain's own settings (Object Settings, R13-4) or the document's.
+    let b = &crate::bio_display::of_chain(d, &chain);
     let yn = |v: bool| if v { "yes" } else { "no" };
     format!(
-        r#" SequenceType="Peptide3" AminoAcidTermini="HOH" ShowSequenceTermini="{}" ShowSequenceBonds="{}" ShowResidueID="{}" ResidueZigZag="{}" ResidueWrapCount="{}" ResidueBlocks="{}" ResidueBlockCount="{}""#,
+        r#"{} ShowSequenceTermini="{}" ShowSequenceBonds="{}" ShowResidueID="{}" ResidueZigZag="{}" ResidueWrapCount="{}" ResidueBlocks="{}" ResidueBlockCount="{}" ShowSequenceUnlinkedBranches="{}"{}"#,
+        sequence_type(d, &chain, b),
         yn(b.termini),
         yn(b.bonds),
         yn(b.ids),
         yn(b.zigzag),
         b.wrap.max(1),
         yn(b.blocks),
-        b.block_count.max(1)
+        b.block_count.max(1),
+        yn(b.unlinked_branches),
+        crate::bio_display::own_fragment_attrs(b)
     )
+}
+
+/// `SequenceType` of a chain (and `AminoAcidTermini` for a peptide): the
+/// values of ChemDraw's own SequenceType table (CoreChemistryCommon.dll:
+/// Unknown 0, Peptide 1, Peptide1 2, Peptide3 3, DNA 4, RNA 5,
+/// Biopolymer 6). DNA and RNA strands are no longer written as peptides
+/// (R13-2, bug X1).
+fn sequence_type(d: &Doc, chain: &Chain, b: &BioDisplay) -> String {
+    match chain.kind {
+        PolymerType::Peptide => format!(
+            r#" SequenceType="{}" AminoAcidTermini="{}""#,
+            if d.display.bio.one_letter { "Peptide1" } else { "Peptide3" },
+            b.termini_style.name()
+        ),
+        PolymerType::Rna => {
+            let dna = chain.residues.iter().any(|&i| crate::residue_keys::kind_of(&d.atoms[i].e) == Some(crate::residue_keys::Polymer::Dna));
+            format!(r#" SequenceType="{}""#, if dna { "DNA" } else { "RNA" })
+        }
+        _ => String::new(),
+    }
 }
 
 /// Node attributes of a residue or terminus of a Bondpaper biopolymer.
 pub fn node_attrs(d: &Doc, i: usize) -> String {
+    // A line break after a residue (Alt+Enter, R13-4), on any document.
+    let brk = crate::bio_display::node_attr(d, i);
     if d.source.is_some() {
-        return String::new();
+        return brk.into();
     }
     if is_terminus(d, i) && neighbors(d, i).iter().any(|&j| is_residue(d, j)) {
         return r#" ExternalConnectionType="Terminus""#.into();
@@ -1107,7 +1612,7 @@ pub fn node_attrs(d: &Doc, i: usize) -> String {
         PolymerType::Rna => "Nucleotide",
         _ => "Peptide",
     };
-    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}""#)
+    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}"{brk}"#)
 }
 
 /// `Connectivity` of a bond of a Bondpaper biopolymer.
@@ -1121,7 +1626,14 @@ pub fn bond_attrs(d: &Doc, k: usize) -> String {
     }
     if d.meta(k).bridged {
         // `Connectivity="Bridged"` is already written (`crate::visual_fix`).
-        return String::new();
+        // The attachment points the bridge joins have no name in the
+        // reference program's vocabulary (its own residues carry a third
+        // attachment point in the nickname instead), so Bondpaper keeps
+        // them in a private attribute of its own documents only (R13-5).
+        return match d.meta(k).points {
+            Some((a, b)) if (a, b) != (3, 3) => format!(r#" BondpaperBridgePoints="{a},{b}""#),
+            _ => String::new(),
+        };
     }
     let Some(chain) = chain_at(d, a) else { return String::new() };
     match (chain.index_of(a), chain.index_of(b)) {
@@ -1129,6 +1641,47 @@ pub fn bond_attrs(d: &Doc, k: usize) -> String {
         (Some(x), Some(y)) if x.abs_diff(y) == 1 => r#" Connectivity="Staggered""#.into(),
         _ => String::new(),
     }
+}
+
+/// Reads the attachment points of a bridge from Bondpaper's own CDXML
+/// (`crate::visual_fix::read_bond` calls this for each bond).
+pub fn read_bond(n: roxmltree::Node, d: &mut Doc, k: usize) {
+    let Some(v) = n.attribute("BondpaperBridgePoints") else { return };
+    let r: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse().ok()).filter(|&x| (1..=3).contains(&x)).collect();
+    if let [a, b] = r[..] {
+        d.meta_mut(k).points = Some((a, b))
+    }
+}
+
+/// Show Unlinked Branches: a short stub with a dot at each attachment point
+/// of a residue that nothing is linked to, so the places where a bridge can
+/// start are visible. The setting is the reference program's
+/// (`ShowSequenceUnlinkedBranches`); how it draws them is not known yet, so
+/// this is Bondpaper's own mark (R13-5).
+pub fn unlinked_marks(d: &Doc) -> Vec<crate::render::Mark> {
+    if !d.display.bio.unlinked_branches && !crate::bio_display::any_override(d) {
+        return vec![];
+    }
+    let mut out = vec![];
+    let s = step(d) * 0.5;
+    for c in chains(d) {
+        // Per chain since R13-4 (Object Settings, the residue menu).
+        if !crate::bio_display::of_chain(d, &c).unlinked_branches {
+            continue;
+        }
+        for &i in &c.residues {
+            let free = attachment_points(d, i).into_iter().filter(|p| p.r == 3 && p.drops.is_none()).count();
+            if free == 0 {
+                continue;
+            }
+            let p = d.atoms[i].p;
+            let down = vec2(0., s);
+            let (a, b) = (p + down * 0.45, p + down);
+            out.push(crate::render::Mark::Line(a, b));
+            out.push(crate::render::Mark::Dot(b, (s * 0.1).max(1.), eframe::egui::Color32::from_rgb(70, 78, 92)));
+        }
+    }
+    out
 }
 
 /// Reads the sequence display settings of a CDXML document.
@@ -1157,8 +1710,14 @@ pub fn read(root: roxmltree::Node, d: &mut Doc) {
     if let Some(v) = yn(f, "ResidueBlocks") {
         b.blocks = v
     }
+    // Toggle Standard Amino Acid Style (R13-3): one style per document in
+    // Bondpaper, one-letter when any sequence was written so.
+    b.one_letter = root.descendants().any(|n| n.has_tag_name("fragment") && n.attribute("SequenceType") == Some("Peptide1"));
     if let Some(v) = yn(f, "NumberResidueBlocks") {
         b.number_blocks = v
+    }
+    if let Some(v) = yn(f, "ShowSequenceUnlinkedBranches") {
+        b.unlinked_branches = v
     }
     if let Some(v) = num(f, "ResidueWrapCount") {
         b.wrap = v
@@ -1217,7 +1776,14 @@ pub fn palette_kinds() -> [(PolymerType, crate::sequence::Kind, &'static str); 4
 
 /// True when the monomer can start or extend a drawn chain.
 pub fn drawable(m: &crate::monomers::Monomer) -> bool {
-    m.role != Role::Branch && residue_label(&m.symbol).is_ok()
+    if m.role == Role::Branch {
+        return false;
+    }
+    match m.polymer {
+        // Any library peptide with R1 and R2 (R13-3).
+        PolymerType::Peptide => crate::residue_lib::peptide_label(&m.symbol).is_some(),
+        kind => residue_kind(&m.symbol) == Some(kind),
+    }
 }
 
 // ------------------------------------------------------------ tool state
@@ -1234,6 +1800,11 @@ pub struct BioState {
     /// Residue the next typed monomer or placed monomer follows. A `Cell`
     /// because `Editor::gesture` takes `&self` (as `crate::tlc` does).
     pub cursor: std::cell::Cell<Option<usize>>,
+    /// The two residues the Attachments dialog is open for (R13-5); set by
+    /// the bond tool as well, so it is a `Cell` too.
+    pub attach: std::cell::Cell<Option<(usize, usize)>>,
+    /// The attachment points chosen in that dialog.
+    pub attach_points: std::cell::Cell<(u8, u8)>,
 }
 impl BioState {
     pub fn kind(&self) -> crate::sequence::Kind {
@@ -1244,7 +1815,14 @@ impl BioState {
     }
     /// The monomer the tool places, as a residue label.
     pub fn label(&self) -> Option<String> {
-        residue_label(if self.monomer.is_empty() { "Gly" } else { &self.monomer }).ok()
+        let m = if self.monomer.is_empty() { "Gly" } else { &self.monomer };
+        // A peptide symbol is the library's residue (`dA` is D-Ala there).
+        if self.polymer() == PolymerType::Peptide {
+            if let Some(l) = crate::residue_lib::peptide_label(m) {
+                return Some(l);
+            }
+        }
+        residue_label(m).ok()
     }
 }
 
@@ -1278,6 +1856,19 @@ pub fn gesture(ed: &Editor, d: &mut Doc, q: V) {
     if let Ok(add) = build(&[label], q, &d.display.bio) {
         ed.bio.cursor.set(Some(append(d, &add)))
     }
+}
+
+/// The bond tool dropped on another residue: instead of an ordinary bond,
+/// Bondpaper asks which attachment points to join (R13-5). Returns true
+/// when the gesture is the dialog's and nothing should be drawn.
+pub fn bond_between_residues(ed: &Editor, d: &Doc, i: usize, j: usize) -> bool {
+    if i == j || i >= d.atoms.len() || j >= d.atoms.len() || !is_residue(d, i) || !is_residue(d, j) || d.find(i, j).is_some() {
+        return false;
+    }
+    let Some(points) = suggest_points(d, i, j) else { return false };
+    ed.bio.attach.set(Some((i, j)));
+    ed.bio.attach_points.set(points);
+    true
 }
 
 /// Merges `add` into `d` and returns the index its first atom got.
@@ -1367,6 +1958,92 @@ impl Editor {
             Err(e) => self.error = Some(e),
         }
     }
+    /// Structure ▸ Biopolymer ▸ Attachment Points…: asks which points of
+    /// the two selected residues to join (R13-5).
+    pub fn bio_attachments(&mut self) {
+        let res: Vec<usize> = self.selection.atoms.iter().copied().filter(|&i| is_residue(&self.doc, i)).collect();
+        if res.len() != 2 {
+            self.error = Some("Select exactly two residues to link".into());
+            return;
+        }
+        match suggest_points(&self.doc, res[0], res[1]) {
+            Some(p) => {
+                self.bio.attach.set(Some((res[0], res[1])));
+                self.bio.attach_points.set(p);
+            }
+            None => self.error = Some("Those residues have no free attachment points to join".into()),
+        }
+    }
+    /// The Attachments dialog itself.
+    pub fn bio_attach_ui(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui::*;
+        let Some((a, b)) = self.bio.attach.get() else { return };
+        let ok = a < self.doc.atoms.len() && b < self.doc.atoms.len() && is_residue(&self.doc, a) && is_residue(&self.doc, b);
+        if !ok {
+            self.bio.attach.set(None);
+            return;
+        }
+        let (pa, pb) = (attachment_points(&self.doc, a), attachment_points(&self.doc, b));
+        let (mut ra, mut rb) = self.bio.attach_points.get();
+        if !pa.iter().any(|p| p.r == ra) {
+            ra = pa.first().map(|p| p.r).unwrap_or(3)
+        }
+        if !pb.iter().any(|p| p.r == rb) {
+            rb = pb.first().map(|p| p.r).unwrap_or(3)
+        }
+        let mut open = true;
+        let mut link = false;
+        let mut cancel = false;
+        Window::new("Attachment Points")
+            .open(&mut open)
+            .default_width(320.)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Join {} and {} at:", self.doc.atoms[a].e, self.doc.atoms[b].e));
+                ui.separator();
+                ui.columns(2, |col| {
+                    for (k, (i, points, r)) in [(a, &pa, &mut ra), (b, &pb, &mut rb)].into_iter().enumerate() {
+                        col[k].strong(&self.doc.atoms[i].e);
+                        if points.is_empty() {
+                            col[k].small("no free point");
+                        }
+                        for p in points {
+                            col[k].radio_value(r, p.r, &p.text);
+                            if p.drops.is_some() {
+                                col[k].small("its terminal group is dropped");
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(format!("Makes a {} bridge.", bridge_name(&self.doc, a, ra, b, rb)));
+                ui.horizontal(|ui| {
+                    let can = pa.iter().any(|p| p.r == ra) && pb.iter().any(|p| p.r == rb);
+                    if ui.add_enabled(can, Button::new("Link")).clicked() {
+                        link = true
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true
+                    }
+                });
+            });
+        self.bio.attach_points.set((ra, rb));
+        if link {
+            let name = bridge_name(&self.doc, a, ra, b, rb);
+            let mut d = self.doc.clone();
+            match cross_link_at(&mut d, a, ra, b, rb) {
+                Ok(()) => {
+                    self.cmds.action = Some("Add Attachment".into());
+                    self.status = format!("{} bridge between {} and {}", name, self.doc.atoms[a].e, self.doc.atoms[b].e);
+                    self.change(d)
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if link || cancel || !open {
+            self.bio.attach.set(None)
+        }
+    }
     /// Structure ▸ Biopolymer ▸ Expand Residues.
     pub fn bio_expand(&mut self) {
         let Ok(c) = self.bio_chain().map_err(|e| self.error = Some(e)) else { return };
@@ -1423,13 +2100,20 @@ impl Editor {
                 }
             }
             Setting::ZigZag => d.display.bio.zigzag = !d.display.bio.zigzag,
-            Setting::Blocks => d.display.bio.blocks = !d.display.bio.blocks,
+            // Show Block Number (`NumberResidueBlocks`); the older private
+            // `ResidueBlocks` switch folds into it (R13-4).
+            Setting::Blocks => {
+                let on = !(d.display.bio.blocks || d.display.bio.number_blocks);
+                d.display.bio.number_blocks = on;
+                d.display.bio.blocks = false;
+            }
+            Setting::Unlinked => d.display.bio.unlinked_branches = !d.display.bio.unlinked_branches,
             Setting::Termini => {
                 let on = !d.display.bio.termini;
                 set_termini(&mut d, on);
             }
         }
-        if what == Setting::ZigZag {
+        if matches!(what, Setting::ZigZag | Setting::Blocks) {
             for c in chains(&d) {
                 layout(&mut d, &c)
             }
@@ -1448,6 +2132,8 @@ impl Editor {
         let lib = crate::monomers::global();
         let mut pick: Option<String> = None;
         let mut place = false;
+        let mut swap = false;
+        let can_swap = self.enabled(crate::commands::Cmd::BioReplaceMonomer);
         Window::new("Monomers")
             .open(&mut open)
             .default_width(320.)
@@ -1497,6 +2183,14 @@ impl Editor {
                     if ui.button("Use the Monomer tool").clicked() {
                         place = true
                     }
+                    // Replace Current Monomer (R13-3).
+                    if ui
+                        .add_enabled(can_swap, Button::new("Replace selected"))
+                        .on_hover_text("Give the selected residues (or the one at the insertion point) this monomer")
+                        .clicked()
+                    {
+                        swap = true
+                    }
                 });
                 let d = &self.doc;
                 if let Some(c) = chain_of(d, &self.selection.atoms) {
@@ -1533,6 +2227,9 @@ impl Editor {
         if place {
             self.tool = Tool::Monomer
         }
+        if swap {
+            self.bio_replace()
+        }
         self.bio.open = open;
     }
 }
@@ -1545,4 +2242,6 @@ pub enum Setting {
     Colors,
     ZigZag,
     Blocks,
+    /// Show Unlinked Branches (R13-5).
+    Unlinked,
 }

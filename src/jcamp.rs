@@ -63,10 +63,10 @@ pub struct Jcamp {
 
 /// A labelled data record: normalised label, value (first line) and the
 /// lines after it up to the next record.
-struct Ldr<'a> {
-    label: String,
-    value: String,
-    lines: Vec<&'a str>,
+pub(crate) struct Ldr<'a> {
+    pub(crate) label: String,
+    pub(crate) value: String,
+    pub(crate) lines: Vec<&'a str>,
 }
 
 /// "##.OBSERVE FREQUENCY" → ".OBSERVEFREQUENCY".
@@ -83,7 +83,7 @@ fn uncomment(line: &str) -> &str {
         None => line,
     }
 }
-fn records(text: &str) -> Vec<Ldr<'_>> {
+pub(crate) fn records(text: &str) -> Vec<Ldr<'_>> {
     let mut out: Vec<Ldr> = vec![];
     for raw in text.lines() {
         let line = uncomment(raw).trim_end();
@@ -284,7 +284,7 @@ pub fn xy_line(line: &str) -> Result<(f64, Vec<f64>, bool)> {
 /// abscissa of each line's first ordinate (unscaled).
 /// Ordinates and (abscissa, index of the line's first ordinate).
 type Table = (Vec<f64>, Vec<(f64, usize)>);
-fn xydata(lines: &[&str]) -> Result<Table> {
+pub(crate) fn xydata(lines: &[&str]) -> Result<Table> {
     let mut ys: Vec<f64> = vec![];
     let mut starts = vec![];
     let mut checking = false;
@@ -323,10 +323,10 @@ fn pairs(lines: &[&str], n: usize) -> Result<Vec<[f64; 2]>> {
     }
     Ok(v.chunks_exact(n).map(|c| [c[0], c[1]]).collect())
 }
-fn num(s: &str) -> Option<f64> {
+pub(crate) fn num(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
-fn list(s: &str) -> Vec<String> {
+pub(crate) fn list(s: &str) -> Vec<String> {
     s.split(',').map(|x| x.trim().to_string()).collect()
 }
 

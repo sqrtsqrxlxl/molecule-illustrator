@@ -710,8 +710,9 @@ fn bracket_properties_use_chemdraw_cdx_numbers() {
 fn expected_table_is_well_formed() {
     let text = std::fs::read_to_string(root().join(AUTHORED).join("expected.tsv")).unwrap();
     let rows = expectations(&text);
-    // Rows 01–38 of the protocol (backlog10 §5 G).
-    assert_eq!(rows.len(), 38);
+    // Rows 01–38 of the protocol (backlog10 §5 G), plus the round-13
+    // biopolymer drawings 41 and 41b (42 is a HELM text, not a drawing).
+    assert_eq!(rows.len(), 40);
     let known = object_counts(&Doc::default());
     let protocol = std::fs::read_to_string(root().join("tools/chemdraw_check.md")).unwrap();
     for (name, kv) in &rows {

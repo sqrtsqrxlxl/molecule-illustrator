@@ -284,6 +284,21 @@ pub enum Cmd {
     BioColorByType,
     BioZigZag,
     BioBlocks,
+    // R13-3: residues of the monomer library (`crate::residue_lib`).
+    BioSwitchStereo,
+    BioToggleStyle,
+    BioReplaceMonomer,
+    // R13-5: attachment points of two residues, Show Unlinked Branches.
+    BioAttachments,
+    BioUnlinkedBranches,
+    // R13-4: the residue menu's commands (`crate::bio_display`).
+    BioShowBonds,
+    BioLinearPeptide,
+    BioSelectBackbone,
+    BioMergeSidechains,
+    BioLineBreak,
+    // R13-7: File ▸ Biomolecule Editor (`crate::bio_editor`).
+    BiomoleculeEditor,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -530,6 +545,17 @@ pub const TABLE: &[Row] = {
         (BioColorByType, M::Structure, "Color by Monomer Type", None),
         (BioZigZag, M::Structure, "Zig-zag Residues", None),
         (BioBlocks, M::Structure, "Number Residue Blocks", None),
+        (BioSwitchStereo, M::Structure, "Switch Amino Acid Stereo", None),
+        (BioToggleStyle, M::Structure, "One-Letter Amino Acid Codes", None),
+        (BioReplaceMonomer, M::Structure, "Replace Current Monomer", None),
+        (BioAttachments, M::Structure, "Attachment Points…", None),
+        (BioUnlinkedBranches, M::Structure, "Show Unlinked Branches", None),
+        (BioShowBonds, M::Structure, "Show Bonds", None),
+        (BioLinearPeptide, M::Structure, "Linear Peptide", None),
+        (BioSelectBackbone, M::Structure, "Select Biopolymer Backbone", None),
+        (BioMergeSidechains, M::Structure, "Merge Side Chains With Residue", None),
+        (BioLineBreak, M::Structure, "Insert Line Break", k(N, N, C, K::Enter)),
+        (BiomoleculeEditor, M::File, "Biomolecule Editor…", None),
         (ContractLabel, M::Structure, "Contract Label…", None),
         (DefineNickname, M::Structure, "Define Nickname…", None),
         (HelpContents, M::Help, "Contents", k(N, N, N, K::F1)),
@@ -760,6 +786,7 @@ pub fn tool_action(t: Tool) -> &'static str {
         Tool::Plasmid => "Plasmid Map",
         Tool::Integrate => "Integrate",
         Tool::Monomer => "Monomer",
+        Tool::Baseline => "Baseline",
         Tool::Query(crate::enhanced::QueryTool::FreeSite) => "Free Sites",
         Tool::Query(crate::enhanced::QueryTool::AltGroup) => "Alternative Group",
         Tool::Query(_) => "Stereo Flag",
@@ -939,8 +966,10 @@ impl Editor {
     }
     fn center_on_page(&mut self) {
         let mut d = self.doc.clone();
+        // Nothing selected centres the whole drawing, gels and TLC plates
+        // included, so they keep their place next to the rest (R13-0).
         let ids = if self.selection.len() == 0 {
-            Selection::all(&d)
+            Selection::everything(&d)
         } else {
             self.selection.clone()
         };
@@ -954,7 +983,7 @@ impl Editor {
         crate::transform::join(self)
     }
     fn invert_selection(&mut self) {
-        let all = Selection::all(&self.doc);
+        let all = Selection::everything(&self.doc);
         let s = &self.selection;
         let keep = |a: Vec<usize>, b: &[usize]| a.into_iter().filter(|i| !b.contains(i)).collect();
         self.selection = Selection {
@@ -964,6 +993,8 @@ impl Editor {
             arrows: keep(all.arrows, &s.arrows),
             bonds: vec![],
             symbols: keep(all.symbols, &s.symbols),
+            gels: keep(all.gels, &s.gels),
+            plates: keep(all.plates, &s.plates),
         };
         self.tool = Tool::Select
     }
@@ -1088,7 +1119,18 @@ impl Editor {
         let d = match cmd {
             Cmd::PasteSmiles => Doc::from_smiles(crate::names::lookup(t).unwrap_or(t))?,
             // Full HELM 2.0 with the monomer library (R12-H1).
-            Cmd::PasteHelm => crate::helm_build::structure(t, crate::monomers::global())?,
+            // A peptide of library monomers pastes as a contracted residue
+            // chain, as ChemDraw pastes it; Expand Residues gives the atoms
+            // (R13-3). Residues keep their spacing, so no rescaling.
+            Cmd::PasteHelm => match crate::residue_lib::paste(t, &self.doc)? {
+                (d, true) => {
+                    self.cmds.action = Some(format!("Paste {}", label(cmd)));
+                    self.status = format!("Pasted {} residues; Expand Residues shows the atoms", crate::biopoly::chains(&d).iter().map(|c| c.len()).sum::<usize>());
+                    self.insert_doc(d);
+                    return Ok(());
+                }
+                (d, false) => d,
+            },
             Cmd::PasteFastaPeptide => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Peptide)?,
             Cmd::PasteFastaDna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Dna)?,
             Cmd::PasteFastaRna => crate::biopolymer::from_fasta(t, crate::sequence::Kind::Rna)?,
@@ -1185,8 +1227,21 @@ impl Editor {
             // Biopolymer commands need a sequence in the drawing (R12-H2).
             BioCyclize | BioExpandResidues | BioCleanUp | BioTermini | BioResidueIds | BioColorByType | BioZigZag
             | BioBlocks => !crate::biopoly::chains(&self.doc).is_empty(),
-            BioCrossLink => self.selection.atoms.iter().filter(|&&i| crate::biopoly::is_residue(&self.doc, i)).count() == 2,
+            BioCrossLink | BioAttachments => self.selection.atoms.iter().filter(|&&i| crate::biopoly::is_residue(&self.doc, i)).count() == 2,
+            BioUnlinkedBranches => !crate::biopoly::chains(&self.doc).is_empty(),
+            BioShowBonds => !crate::biopoly::chains(&self.doc).is_empty(),
+            BioLinearPeptide | BioSelectBackbone => crate::bio_display::has_target(self),
+            BioMergeSidechains => crate::bio_display::can_merge(self),
+            BioLineBreak => crate::bio_display::can_break(self),
             BioContractResidues => !self.doc.atoms.is_empty(),
+            BioSwitchStereo | BioToggleStyle => {
+                crate::biopoly::chains(&self.doc).iter().any(|c| c.kind == crate::monomers::PolymerType::Peptide)
+            }
+            BioReplaceMonomer => {
+                self.bio.label().is_some()
+                    && (self.selection.atoms.iter().any(|&i| crate::biopoly::is_residue(&self.doc, i))
+                        || self.bio.cursor.get().is_some_and(|i| crate::biopoly::is_residue(&self.doc, i)))
+            }
             _ => true,
         }
     }
@@ -1208,7 +1263,11 @@ impl Editor {
             BioResidueIds => self.doc.display.bio.ids,
             BioColorByType => self.doc.display.bio.color_by_type,
             BioZigZag => self.doc.display.bio.zigzag,
-            BioBlocks => self.doc.display.bio.blocks,
+            BioBlocks => crate::bio_display::block_mode(&self.doc.display.bio),
+            BioShowBonds => self.doc.display.bio.bonds,
+            BioLinearPeptide => self.bio_linear_on(),
+            BioToggleStyle => self.doc.display.bio.one_letter,
+            BioUnlinkedBranches => self.doc.display.bio.unlinked_branches,
             FixedLengths => self.bond_tools.fixed_lengths,
             FixedAngles => self.bond_tools.fixed_angles,
             ShowStereo => self.stereo.show,
@@ -1580,6 +1639,17 @@ impl Editor {
             BioColorByType => self.bio_toggle(crate::biopoly::Setting::Colors),
             BioZigZag => self.bio_toggle(crate::biopoly::Setting::ZigZag),
             BioBlocks => self.bio_toggle(crate::biopoly::Setting::Blocks),
+            BioSwitchStereo => self.bio_switch_stereo(),
+            BioToggleStyle => self.bio_toggle_style(),
+            BioReplaceMonomer => self.bio_replace(),
+            BioAttachments => self.bio_attachments(),
+            BioUnlinkedBranches => self.bio_toggle(crate::biopoly::Setting::Unlinked),
+            BioShowBonds => self.bio_show_bonds(),
+            BioLinearPeptide => self.bio_linear(),
+            BioSelectBackbone => self.bio_select_backbone(),
+            BioMergeSidechains => self.bio_merge(),
+            BioLineBreak => self.bio_line_break(),
+            BiomoleculeEditor => self.bio_editor_open(),
             Preview3d => self.preview3d.open = !self.preview3d.open,
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {
@@ -2048,6 +2118,8 @@ mod tests {
         (Cmd::CleanUpStructure, "Ctrl+Shift+K"),
         (Cmd::CleanUpReaction, "Ctrl+Shift+X"),
         (Cmd::ToggleAromatic, "Alt+K"),
+        // R13-4: a line break in a sequence (ChemDraw's Alt+Enter).
+        (Cmd::BioLineBreak, "Alt+Enter"),
         (Cmd::NameToStructure, "Ctrl+Shift+N"),
         (Cmd::StructureToName, "Ctrl+Alt+N"),
         (Cmd::FlushLeft, "Ctrl+Shift+L"),
@@ -2398,8 +2470,9 @@ mod tests {
         let mol = e.doc.subset(&[0, 1, 2]).to_mol().unwrap();
         e.paste_text(Cmd::PasteMol, &mol).unwrap();
         assert_eq!(e.doc.atoms.len(), 12);
+        // A peptide pastes as residues (R13-3): Gly and its two termini.
         e.paste_text(Cmd::PasteHelm, "PEPTIDE1{G}$$$$").unwrap();
-        assert_eq!(e.doc.atoms.len(), 17);
+        assert_eq!(e.doc.atoms.len(), 15);
     }
     #[test]
     fn mirror_swaps_manual_double_bond_side() {

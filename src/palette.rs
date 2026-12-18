@@ -164,7 +164,7 @@ pub fn groups() -> Vec<Group> {
         }),
         // Peak assignment for spectra (R6-6) beside the other analytical
         // objects.
-        g("tlc", "Chromatography", tools(&[Tlc, Gel, PeakAssign, Integrate])),
+        g("tlc", "Chromatography", tools(&[Tlc, Gel, PeakAssign, Integrate, Baseline])),
         // BioDraw shapes (R6-5).
         g("bio", "Bio shapes", {
             let mut v = tools(&crate::bioshapes::BioKind::PALETTE.map(Bio));
@@ -502,6 +502,21 @@ fn paint_choice(p: &Painter, o: Pos2, c: Choice, active: bool) {
                 })
                 .collect();
             p.add(Shape::line(s, Stroke::new(1.4, color)));
+        }
+        Baseline => {
+            // A sloping trace with its baseline points and the flat line.
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -13. + i as f32 * 1.6;
+                    o + vec2(x, 6. - x * 0.25 - 11. * (-(x * x) / 6.).exp())
+                })
+                .collect();
+            p.add(Shape::line(pts, Stroke::new(1.2, color)));
+            p.line_segment([o + vec2(-13., 11.), o + vec2(13., 11.)], Stroke::new(1., color));
+            for x in [-11., 10.] {
+                let c = o + vec2(x, 6. - x * 0.25);
+                p.add(Shape::convex_polygon(vec![c + vec2(0., -2.5), c + vec2(2.5, 0.), c + vec2(0., 2.5), c + vec2(-2.5, 0.)], color, Stroke::NONE));
+            }
         }
         PeakAssign => {
             // A small spectrum with one peak tied to an atom.

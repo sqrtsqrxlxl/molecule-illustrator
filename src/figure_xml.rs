@@ -51,6 +51,10 @@ pub fn to_xml(
             lo = lo.min(pos(q));
             hi = hi.max(pos(q));
         }
+        // A 2D spectrum is a picture of its contour plot (R13-8).
+        if s.matrix.is_some() {
+            return crate::spectrum2d::to_cdxml(f, s, id, lo, hi, k);
+        }
         return crate::spectrum::to_cdxml(s, id, lo, hi, color_index(palette, f.pen.rgb), f.pen.width * k);
     }
     if let Some(e) = &f.embedded {

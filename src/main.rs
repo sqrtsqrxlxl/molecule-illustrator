@@ -163,18 +163,26 @@ mod welcome;
 mod nickname_import;
 mod nickname_whole;
 mod biopoly;
+// Residue menu, sequence display settings, line breaks (R13-4).
+mod bio_display;
+mod bio_editor;
+mod strand_forms;
 mod bioshapes;
 mod plasmid;
 mod resave;
 mod resave_table;
 mod residue_keys;
 mod residue_labels;
+// Library monomers as residues, HELM paste as residues, L/D, 1/3 letter (R13-3).
+mod residue_lib;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
 mod jcamp;
 mod spectrum;
 mod spectrum_ext;
+mod spectrum_edit;
+mod spectrum2d;
 mod spc;
 mod ms_analysis;
 mod plasmid_edit;
@@ -590,6 +598,8 @@ impl Editor {
         self.query_ui(ctx);
         self.sequence_ui(ctx);
         self.bio_ui(ctx);
+        self.bio_attach_ui(ctx);
+        self.bio_editor_ui(ctx);
         self.paste_settings_ui(ctx);
         self.tlc_ui(ctx);
         self.annotate_ui(ctx);
@@ -747,3 +757,19 @@ mod tests_r12_w;
 mod tests_r12_h2;
 #[cfg(test)]
 mod tests_r12_0;
+#[cfg(test)]
+mod tests_r13_2;
+#[cfg(test)]
+mod tests_r13_3;
+#[cfg(test)]
+mod tests_r13_4;
+#[cfg(test)]
+mod tests_r13_5;
+#[cfg(test)]
+mod tests_r13_7;
+#[cfg(test)]
+mod tests_r13_8;
+#[cfg(test)]
+mod tests_r13_0;
+#[cfg(test)]
+mod tests_verify13;

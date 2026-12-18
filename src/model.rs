@@ -160,6 +160,13 @@ pub struct BondMeta {
     /// the bond's hash spacing (R8-V, `crate::visual_fix`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridged: bool,
+    /// The attachment points a cross-link between two residues joins, as
+    /// the Attachments dialog recorded them: the R number at the bond's
+    /// first atom and the one at its second (R13-5,
+    /// `crate::biopoly::bridge_points`). `None` on any other bond, and on a
+    /// cross-link written before this was kept, which is a side-chain pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<(u8, u8)>,
     /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
     #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
     pub keep: u64,

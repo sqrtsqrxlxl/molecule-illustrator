@@ -283,7 +283,7 @@ pub fn set_value(s: &mut Spectrum, k: usize, v: f64) -> bool {
 /// Adds the region from `a` to `b`, kept in x order; its index.
 pub fn add_integral(s: &mut Spectrum, a: f64, b: f64) -> Option<usize> {
     let (lo, hi) = (a.min(b), a.max(b));
-    if s.integrals.len() >= MAX_INTEGRALS || hi - lo <= 0. || !(lo.is_finite() && hi.is_finite()) {
+    if s.integrals.len() >= MAX_INTEGRALS || hi - lo <= 0. || !(lo.is_finite() && hi.is_finite()) || s.matrix.is_some() {
         return None;
     }
     s.integrals.push(Integral { from: lo, to: hi, label: String::new() });
@@ -393,6 +393,11 @@ pub fn cdxml_attrs(s: &Spectrum) -> String {
     if !s.ms.matches.is_empty() || s.ms.mode.is_some() {
         x += &format!(r#" BondpaperMassAnalysis="{}""#, escape(&serde_json::to_string(&s.ms).unwrap_or_default()));
     }
+    // Baseline points (R13-8, `crate::spectrum_edit`).
+    if !s.baseline.is_empty() {
+        let v: Vec<String> = s.baseline.iter().map(|x| x.to_string()).collect();
+        x += &format!(r#" BondpaperBaseline="{}""#, v.join(" "));
+    }
     x
 }
 /// Reads what [`cdxml_attrs`] wrote; anything malformed is left out.
@@ -415,6 +420,9 @@ pub fn read_attrs(n: roxmltree::Node, s: &mut Spectrum) {
         if !crate::ms_analysis::valid(&s.ms) {
             s.ms = Default::default()
         }
+    }
+    if let Some(v) = n.attribute("BondpaperBaseline") {
+        s.baseline = v.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).filter(|x| x.is_finite()).take(crate::spectrum_edit::MAX_POINTS).collect();
     }
     if !valid(s) {
         s.integrals.clear();
@@ -780,6 +788,8 @@ pub enum SAct {
     Overlay,
     Separate(usize),
     ClearIntegrals(usize),
+    /// Baseline correction or smoothing (R13-8, `crate::spectrum_edit`).
+    Edit(usize, crate::spectrum_edit::Op),
 }
 fn item(text: &str, a: SAct, enabled: bool) -> Item {
     Item::Act { text: text.into(), act: Act::Spectrum(a), on: None, enabled }
@@ -813,6 +823,13 @@ pub fn context_extras(e: &Editor, t: crate::context_menu::Target, v: &mut Vec<It
     ));
     v.push(item("Separate Overlays", SAct::Separate(i), !s.overlays.is_empty()));
     v.push(item("Remove Integrals", SAct::ClearIntegrals(i), !s.integrals.is_empty()));
+    // Baseline correction and smoothing (R13-8).
+    use crate::spectrum_edit::{editable, Op};
+    let can = editable(s);
+    let mut sub: Vec<Item> = (1..=4u8).map(|k| item(&format!("Polynomial, Order {k}"), SAct::Edit(i, Op::Polynomial(k)), can)).collect();
+    sub.push(item("Through Baseline Points", SAct::Edit(i, Op::Points), can && !s.baseline.is_empty()));
+    v.push(Item::Sub("Correct Baseline", sub, can));
+    v.push(item("Smooth Trace", SAct::Edit(i, Op::Smooth), can));
 }
 impl Editor {
     pub fn spectrum_act(&mut self, a: SAct) {
@@ -820,6 +837,7 @@ impl Editor {
             SAct::Analysis(i, m) => crate::ms_analysis::run(self, i, m),
             SAct::Overlay => overlay_cmd(self),
             SAct::Separate(i) => separate_cmd(self, i),
+            SAct::Edit(i, op) => crate::spectrum_edit::run(self, i, op),
             SAct::ClearIntegrals(i) => {
                 let mut d = self.doc.clone();
                 if let Some(s) = d.figures.get_mut(i).and_then(|f| f.spectrum.as_deref_mut()) {

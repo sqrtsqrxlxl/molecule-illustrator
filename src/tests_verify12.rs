@@ -232,11 +232,14 @@ fn contract_residues_keeps_every_connection_or_refuses() {
     biopoly::contract(&mut seq, &[]).unwrap();
     assert_eq!(biopoly::chains(&seq).len(), 2);
     assert_eq!((0..seq.bonds.len()).filter(|&k| biopoly::is_cross_link(&seq, k)).count(), 1);
-    // A lactam bridge (K to E side chains) is refused, and the drawing is untouched.
-    let lactam = pasted("PEPTIDE1{K.A.A.E}$PEPTIDE1,PEPTIDE1,1:R3-4:R3$$$V2.0");
+    // A lactam bridge (K to E side chains) was refused in round 12, because
+    // a cross-link could only join two thiols. R13-5 draws it, so it is
+    // contracted like any other link now.
+    let helm = "PEPTIDE1{K.A.A.E}$PEPTIDE1,PEPTIDE1,1:R3-4:R3$$$V2.0";
+    let lactam = pasted(helm);
     let mut seq = lactam.clone();
-    let err = biopoly::contract(&mut seq, &[]).unwrap_err();
-    assert!(err.contains("thiol"), "{err}");
-    assert_eq!(seq.atoms.len(), lactam.atoms.len());
+    biopoly::contract(&mut seq, &[]).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(formula(&seq), formula(&lactam));
+    assert_eq!(copied(&seq), helm);
+    assert_eq!((0..seq.bonds.len()).filter(|&k| biopoly::is_cross_link(&seq, k)).count(), 1);
 }

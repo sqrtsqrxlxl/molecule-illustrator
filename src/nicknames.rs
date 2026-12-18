@@ -821,7 +821,8 @@ pub fn nickname(name: &str) -> Option<&'static str> {
     if let Some(s) = user().read().unwrap().get(name) {
         return Some(s);
     }
-    builtin(name)
+    // Residues of the monomer library (R13-3: D-Ala, library symbols).
+    builtin(name).or_else(|| crate::residue_lib::nickname(name))
 }
 
 /// True for a user definition (Define Nickname or an import).

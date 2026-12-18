@@ -172,8 +172,12 @@ pub fn templates_report(set: &str, bytes: &[u8]) -> Result<(Vec<(String, Doc)>, 
         };
         let parts = split(&d);
         let own = own.filter(|_| parts.len() == 1);
+        // A page of one template that its caption does not name through a
+        // group (the caption sits on the page, or in a group of its own)
+        // is named by the page's first caption (R13-8).
+        let page_caption = d.notes.iter().find_map(|c| caption_name(&c.1)).filter(|_| parts.len() == 1);
         for (name, t) in parts {
-            let name = own.clone().or(name).unwrap_or_else(|| {
+            let name = own.clone().or(name).or_else(|| page_caption.clone()).unwrap_or_else(|| {
                 unnamed += 1;
                 format!("{set} {unnamed}")
             });
@@ -217,13 +221,7 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
             let (x, y) = (find(&mut parent, comp[first]), find(&mut parent, comp[a]));
             parent[y] = x
         }
-        let caption = g
-            .notes
-            .iter()
-            .filter_map(|&k| d.notes.get(k))
-            .filter_map(|c| c.1.lines().map(str::trim).find(|l| !l.is_empty()))
-            .map(|l| l.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
-            .find(|l| !l.trim().is_empty());
+        let caption = g.notes.iter().filter_map(|&k| d.notes.get(k)).find_map(|c| caption_name(&c.1));
         if let Some(c) = caption {
             names.push((first, c.trim().to_string()))
         }
@@ -271,6 +269,13 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
         // `Doc::subset` does not carry them; it does carry ring fills).
         crate::linked::copy_flags(d, &mut t, |a| ids.binary_search(&a).ok());
         add_drawing(d, &mut t, &figures, &arrows);
+        // The template's own groups, nested in the group that holds it
+        // (R13-8: they were lost, so a template exported with groups came
+        // back flat).
+        let tops: Vec<usize> = (0..d.groups.len())
+            .filter(|&k| d.groups[k].parent.is_none() && d.groups[k].atoms.iter().any(|a| ids.binary_search(a).is_ok()))
+            .collect();
+        nested_groups(d, &tops, &ids, &figures, &arrows, &mut t);
         out.push((ids[0], name, center(t)))
     }
     let base = d.atoms.len();
@@ -280,15 +285,11 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
         if figures.is_empty() && arrows.is_empty() {
             continue;
         }
-        let name = g
-            .notes
-            .iter()
-            .filter_map(|&k| d.notes.get(k))
-            .filter_map(|c| c.1.lines().map(str::trim).find(|l| !l.is_empty()))
-            .map(|l| l.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
-            .find(|l| !l.trim().is_empty());
+        let name = g.notes.iter().filter_map(|&k| d.notes.get(k)).find_map(|c| caption_name(&c.1));
         let mut t = Doc::default();
         add_drawing(d, &mut t, &figures, &arrows);
+        let gi = d.groups.iter().position(|x| std::ptr::eq(x, *g)).into_iter().collect::<Vec<_>>();
+        nested_groups(d, &gi, &[], &figures, &arrows, &mut t);
         out.push((base + k, name, center(t)))
     }
     for (f, _) in grouped_figures.iter().enumerate().filter(|x| !*x.1) {
@@ -303,6 +304,133 @@ pub fn split(d: &Doc) -> Vec<(Option<String>, Doc)> {
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|(_, n, t)| (n, t)).collect()
+}
+/// The name a template caption gives: its text on one line, a line that
+/// ends in a hyphen joined to the next without a space ("D-" + "Allose"),
+/// at most 64 characters (R13-8: ChemDraw's template documents break
+/// names over lines).
+pub fn caption_name(text: &str) -> Option<String> {
+    let mut out = String::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !out.is_empty() && !out.ends_with('-') {
+            out.push(' ')
+        }
+        out += l
+    }
+    let out: String = out.chars().filter(|c| !c.is_control()).take(64).collect();
+    let out = out.trim().to_string();
+    (!out.is_empty()).then_some(out)
+}
+/// Copies the groups nested in the top-level groups `tops` of `d` into
+/// template `t` (built from atoms `ids`, sorted, and figures and arrows in
+/// the order given): the top-level group itself is the template and is not
+/// copied; its children become top-level groups of the template.
+fn nested_groups(d: &Doc, tops: &[usize], ids: &[usize], figures: &[usize], arrows: &[usize], t: &mut Doc) {
+    let under = |mut k: usize| -> bool {
+        let mut n = 0;
+        while let Some(p) = d.groups.get(k).and_then(|g| g.parent) {
+            if tops.contains(&p) {
+                return true;
+            }
+            k = p;
+            n += 1;
+            if n > d.groups.len() {
+                return false;
+            }
+        }
+        false
+    };
+    let kept: Vec<usize> = (0..d.groups.len()).filter(|&k| under(k)).collect();
+    let base = t.groups.len();
+    for &k in &kept {
+        let g = &d.groups[k];
+        let pos = |list: &[usize], v: &[usize]| -> Vec<usize> { v.iter().filter_map(|i| list.iter().position(|x| x == i)).collect() };
+        let parent = g.parent.filter(|p| !tops.contains(p)).and_then(|p| kept.iter().position(|&x| x == p)).map(|p| p + base);
+        t.groups.push(crate::groups::Group {
+            atoms: g.atoms.iter().filter_map(|a| ids.binary_search(a).ok()).collect(),
+            notes: vec![],
+            figures: pos(figures, &g.figures),
+            arrows: pos(arrows, &g.arrows),
+            parent,
+            integral: g.integral,
+            keep: 0,
+        })
+    }
+    // A group left with nothing in it (its objects were not taken) goes;
+    // the indices of the others' parents follow.
+    let mut k = base;
+    while k < t.groups.len() {
+        let g = &t.groups[k];
+        if g.atoms.is_empty() && g.figures.is_empty() && g.arrows.is_empty() {
+            let gone = t.groups.remove(k);
+            for h in &mut t.groups {
+                h.parent = match h.parent {
+                    Some(p) if p == k => gone.parent,
+                    Some(p) if p > k => Some(p - 1),
+                    p => p,
+                }
+            }
+        } else {
+            k += 1
+        }
+    }
+    group_order(t);
+}
+
+/// Puts the figures of `t` in the order a written document has them: the
+/// members of a group together, where the group's first member is (the
+/// CDXML writer writes a group as one element). A template read from
+/// ChemDraw with a loose shape between the shapes of an inner group then
+/// reads back from Bondpaper's own file the same.
+fn group_order(t: &mut Doc) {
+    let n = t.figures.len();
+    let groups = &t.groups;
+    let depth = |mut g: usize| {
+        let mut k = 0;
+        while let Some(p) = groups.get(g).and_then(|x| x.parent) {
+            g = p;
+            k += 1;
+            if k > groups.len() {
+                break;
+            }
+        }
+        k
+    };
+    let first: Vec<usize> = groups.iter().map(|g| g.figures.iter().copied().min().unwrap_or(usize::MAX)).collect();
+    let key = |i: usize| -> Vec<usize> {
+        let inner = (0..groups.len()).filter(|&g| groups[g].figures.contains(&i)).max_by_key(|&g| depth(g));
+        let mut chain = vec![i];
+        let mut x = inner;
+        let mut k = 0;
+        while let Some(g) = x {
+            chain.push(first[g]);
+            x = groups[g].parent;
+            k += 1;
+            if k > groups.len() {
+                break;
+            }
+        }
+        chain.reverse();
+        chain
+    };
+    let keys: Vec<Vec<usize>> = (0..n).map(key).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+    if order.iter().enumerate().all(|(k, &i)| k == i) {
+        return;
+    }
+    let mut new_of = vec![0; n];
+    for (k, &i) in order.iter().enumerate() {
+        new_of[i] = k
+    }
+    let old = std::mem::take(&mut t.figures);
+    t.figures = order.iter().map(|&i| old[i].clone()).collect();
+    for g in &mut t.groups {
+        for f in &mut g.figures {
+            *f = new_of[*f]
+        }
+        g.figures.sort_unstable()
+    }
 }
 fn add_drawing(d: &Doc, t: &mut Doc, figures: &[usize], arrows: &[usize]) {
     for &f in figures {

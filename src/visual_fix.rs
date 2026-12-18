@@ -51,6 +51,8 @@ pub fn read_bond(n: roxmltree::Node, d: &mut Doc, i: usize, candidates: &mut Vec
     if n.attribute("Connectivity") == Some("Bridged") {
         d.meta_mut(i).bridged = true
     }
+    // The attachment points a bridge joins, in Bondpaper's own CDXML (R13-5).
+    crate::biopoly::read_bond(n, d, i);
     if d.bonds[i].2 != 12 || n.attribute("Order").map(str::trim) != Some("1.5") || n.attribute("Display2").is_some() {
         return;
     }

@@ -15,6 +15,10 @@ pub struct Selection {
     /// Free-standing symbols (reaction "+" signs, R4-2); symbols on atoms
     /// go with their atoms.
     pub symbols: Vec<usize>,
+    /// Gels and TLC plates, selected by Select All (R13-8): they move,
+    /// copy and delete with the rest.
+    pub gels: Vec<usize>,
+    pub plates: Vec<usize>,
 }
 impl Selection {
     /// Lasso rule: objects entirely enclosed.
@@ -124,6 +128,19 @@ impl Selection {
             arrows: (0..d.arrows.len()).collect(),
             bonds: vec![],
             symbols: crate::symbols::free_ids(d),
+            gels: vec![],
+            plates: vec![],
+        }
+    }
+    /// Every object, gels and TLC plates included: what Select All selects.
+    /// [`Selection::all`] leaves them out because the whole-drawing moves
+    /// and scalings that use it (insert, presets, scaling) handle gels and
+    /// plates on their own.
+    pub fn everything(d: &Doc) -> Self {
+        Self {
+            gels: (0..d.gels.len()).collect(),
+            plates: (0..d.plates.len()).collect(),
+            ..Self::all(d)
         }
     }
     pub fn len(&self) -> usize {
@@ -133,6 +150,8 @@ impl Selection {
             + self.arrows.len()
             + self.bonds.len()
             + self.symbols.len()
+            + self.gels.len()
+            + self.plates.len()
     }
     /// Selected atoms plus the atoms of selected bonds, sorted.
     pub fn atom_set(&self, d: &Doc) -> Vec<usize> {
@@ -174,6 +193,8 @@ impl Selection {
             && other.notes.iter().all(|i| self.notes.contains(i))
             && other.arrows.iter().all(|i| self.arrows.contains(i))
             && other.symbols.iter().all(|i| self.symbols.contains(i))
+            && other.gels.iter().all(|i| self.gels.contains(i))
+            && other.plates.iter().all(|i| self.plates.contains(i))
     }
     pub fn crop(&self, d: &Doc) -> Doc {
         // Symbols and arrow links are renumbered with the same (sorted) atom
@@ -193,6 +214,8 @@ impl Selection {
         crate::linked::remap(&mut out.notes, at);
         crate::spectrum::remap(&mut out.figures, at);
         crate::linked::copy_flags(d, &mut out, at);
+        out.gels = self.gels.iter().filter_map(|&i| d.gels.get(i).cloned()).collect();
+        out.plates = self.plates.iter().filter_map(|&i| d.plates.get(i).cloned()).collect();
         out
     }
     pub fn delete(&self, d: &mut Doc) {
@@ -212,6 +235,18 @@ impl Selection {
             d.symbols.remove(j);
         }
         d.remove(self.atoms.clone());
+        let mut gels: Vec<usize> = self.gels.iter().copied().filter(|&i| i < d.gels.len()).collect();
+        gels.sort_unstable();
+        gels.dedup();
+        for i in gels.into_iter().rev() {
+            d.gels.remove(i);
+        }
+        let mut plates: Vec<usize> = self.plates.iter().copied().filter(|&i| i < d.plates.len()).collect();
+        plates.sort_unstable();
+        plates.dedup();
+        for i in plates.into_iter().rev() {
+            d.plates.remove(i);
+        }
         use crate::groups::{forget, Kind};
         for (kind, ids) in [
             (Kind::Figure, &self.figures),
@@ -247,6 +282,26 @@ impl Selection {
     pub fn map(&self, d: &mut Doc, f: impl Fn(V) -> V) {
         for &i in &self.figures {
             d.figures[i].map(&f)
+        }
+        // Gels and TLC plates do not turn or flip: they move with their
+        // centre (R13-8).
+        for &i in &self.gels {
+            if let Some(g) = d.gels.get_mut(i) {
+                let c = g.rect().center().to_vec2();
+                let v = f(c) - c;
+                if v.is_finite() {
+                    g.translate(v)
+                }
+            }
+        }
+        for &i in &self.plates {
+            if let Some(p) = d.plates.get_mut(i) {
+                let c = p.rect().center().to_vec2();
+                let v = f(c) - c;
+                if v.is_finite() {
+                    p.translate(v)
+                }
+            }
         }
         let free: Vec<usize> = self.free_symbols(d).collect();
         for j in free {
@@ -297,6 +352,8 @@ impl Selection {
             (&mut self.notes, &other.notes),
             (&mut self.bonds, &other.bonds),
             (&mut self.symbols, &other.symbols),
+            (&mut self.gels, &other.gels),
+            (&mut self.plates, &other.plates),
         ] {
             for i in add {
                 if ids.contains(i) {
@@ -312,7 +369,7 @@ impl Selection {
 impl Editor {
     pub fn select_all(&mut self) {
         self.tool = Tool::Select;
-        self.selection = Selection::all(&self.doc)
+        self.selection = Selection::everything(&self.doc)
     }
     pub fn nudge(&mut self, delta: V) {
         let mut d = self.doc.clone();

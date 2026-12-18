@@ -799,8 +799,10 @@ const EXTERNAL_CONNECTION: Names = &[
     ("Nucleotide", 11),
     ("UnlinkedBranch", 12),
 ];
-/// Sequence fragments (R12-2: only the confirmed values).
-const SEQUENCE_TYPE: Names = &[("Peptide3", 3), ("Biopolymer", 6)];
+/// Sequence fragments: ChemDraw's own table (R13-2, read from the
+/// name/value pairs in CoreChemistryCommon.dll; Peptide3 and Biopolymer
+/// also seen in ChemDraw's files).
+const SEQUENCE_TYPE: Names = &[("Unknown", 0), ("Peptide", 1), ("Peptide1", 2), ("Peptide3", 3), ("DNA", 4), ("RNA", 5), ("Biopolymer", 6)];
 const CONNECTIVITY: Names = &[("Unspecified", 0), ("Linear", 1), ("Bridged", 2), ("Staggered", 3), ("Cyclic", 4)];
 /// ChemDraw 23 writes HOH (an older ChemDraw's H/OH for the same value is
 /// kept as written, as a private property); NH2COOH (2) is the CDX

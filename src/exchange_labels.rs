@@ -48,7 +48,8 @@ impl<'a> Labels<'a> {
                 r#"<t p="{}"{}><s font="3" size="10" face="96">{}</s></t>"#,
                 pos(a.p),
                 crate::cdxml_attrs::label_t_attrs(a),
-                escape(&a.e)
+                // A residue in the one-letter style shows its code (R13-3).
+                escape(&crate::residue_lib::shown(self.doc, j).unwrap_or_else(|| a.e.clone()))
             ),
         };
         let charge = if a.q != 0 {
@@ -146,6 +147,16 @@ pub fn node_label(n: roxmltree::Node) -> Option<String> {
         "Unspecified" => text().map(latin_nickname),
         "Nickname" | "Fragment" => {
             let s = latin_nickname(text()?);
+            // A peptide residue shown in the one-letter style ("A", "c"
+            // for D-Cys) is that residue, not the element (R13-3).
+            if n.attribute("ExternalConnectionType") == Some("Peptide") {
+                let mut cs = s.chars();
+                if let (Some(c), None) = (cs.next(), cs.next()) {
+                    if let Some(l) = crate::residue_lib::from_one_letter(c) {
+                        return Some(l);
+                    }
+                }
+            }
             crate::labels::parse(&s).expansion.is_some().then_some(s)
         }
         _ => None,

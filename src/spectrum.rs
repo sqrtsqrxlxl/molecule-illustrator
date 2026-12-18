@@ -177,6 +177,14 @@ pub struct Spectrum {
     /// The last Mass Spec Analysis (R7-6, `crate::ms_analysis`).
     #[serde(default)]
     pub ms: crate::ms_analysis::MsResult,
+    /// Baseline points (x values) placed with the Baseline tool or the
+    /// Spectrum bar (R13-8, `crate::spectrum_edit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline: Vec<f64>,
+    /// The intensity matrix of a 2D spectrum, drawn as contours (R13-8,
+    /// `crate::spectrum2d`); the trace data is then its F2 projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<Box<crate::spectrum2d::Matrix>>,
 }
 impl Default for Spectrum {
     fn default() -> Self {
@@ -205,6 +213,8 @@ impl Default for Spectrum {
             integral_scale: None,
             overlays: vec![],
             ms: Default::default(),
+            baseline: vec![],
+            matrix: None,
         }
     }
 }
@@ -219,7 +229,7 @@ pub fn fmt(v: f64, d: usize) -> String {
     }
 }
 /// 1, 2 or 5 times a power of ten, at least `raw`.
-fn nice(raw: f64) -> f64 {
+pub(crate) fn nice(raw: f64) -> f64 {
     if !(raw.is_finite() && raw > 0.) {
         return 1.;
     }
@@ -383,6 +393,8 @@ impl Spectrum {
                 .iter()
                 .all(|t| t.chars().count() <= 200)
             && crate::spectrum_ext::valid(self)
+            && crate::spectrum_edit::valid(self)
+            && self.matrix.as_deref().is_none_or(crate::spectrum2d::Matrix::valid)
     }
     /// Data value nearest to `x`.
     pub fn value_at(&self, x: f64) -> f64 {
@@ -752,6 +764,10 @@ pub(crate) fn trace_points(xy: impl Iterator<Item = (f64, f64)>, sticks: bool, i
 
 /// Drawing marks of a spectrum figure.
 pub fn marks(f: &Figure, s: &Spectrum) -> Vec<Mark> {
+    // A 2D spectrum is drawn as contours (R13-8).
+    if let Some(m) = s.matrix.as_deref() {
+        return crate::spectrum2d::marks(f, s, m);
+    }
     let l = layout(f, s);
     let ink = Color32::from_rgb(INK[0], INK[1], INK[2]);
     let axis = Pen {
@@ -893,11 +909,25 @@ pub fn figure(s: Spectrum, at: V) -> Figure {
 }
 /// A document holding the spectrum of a JCAMP-DX file.
 pub fn doc_from_jcamp(text: &str) -> crate::files::Result<Doc> {
-    let j = crate::jcamp::parse(text)?;
+    let s = if crate::spectrum2d::is_2d(text) {
+        // A 2D spectrum (R13-8): a square-ish frame for the contour plot.
+        crate::spectrum2d::from_jcamp(text)?
+    } else {
+        Spectrum::from_jcamp(&crate::jcamp::parse(text)?)
+    };
     let mut d = crate::docstyle::new_doc();
-    d.figures.push(figure(Spectrum::from_jcamp(&j), V::ZERO));
+    let two_d = s.matrix.is_some();
+    let mut f = figure(s, V::ZERO);
+    if two_d {
+        let spectrum = f.spectrum.take();
+        f = Figure::new(FigureKind::Rectangle, V::ZERO, SIZE_2D, f.pen);
+        f.spectrum = spectrum;
+    }
+    d.figures.push(f);
     Ok(d)
 }
+/// Default size of an imported 2D spectrum, in drawing units.
+pub const SIZE_2D: V = V::new(380., 340.);
 /// "Spectrum: title · 1024 points · 6 peaks" for the open status.
 pub fn summary(d: &Doc) -> Option<String> {
     let s = d.figures.iter().find_map(|f| f.spectrum.as_deref())?;
@@ -1371,7 +1401,15 @@ pub fn options_ui(e: &mut Editor, ui: &mut Ui) {
         }
         ui.checkbox(&mut s.inverted, "Peaks point down");
     });
+    let two_d = s.matrix.is_some();
     ui.horizontal_wrapped(|ui| {
+        if two_d {
+            // A 2D spectrum has no peak labels (R13-8).
+            if ui.button("Export JCAMP-DX…").clicked() {
+                export = true
+            }
+            return;
+        }
         let mut pct = s.threshold * 100.;
         ui.label("Peak threshold");
         if ui
@@ -1442,11 +1480,17 @@ pub fn options_ui(e: &mut Editor, ui: &mut Ui) {
                 });
             });
     }
-    // Integrals, overlays and Mass Spec Analysis (R7-6).
-    let request = crate::spectrum_ext::bar(ui, s);
+    // A 2D spectrum's levels and F1 range; a 1D spectrum's integrals,
+    // overlays, Mass Spec Analysis (R7-6), baseline and trace (R13-8).
+    let (request, named) = if s.matrix.is_some() {
+        (crate::spectrum_ext::Request::None, crate::spectrum2d::bar(ui, s))
+    } else {
+        let r = crate::spectrum_ext::bar(ui, s);
+        (r, crate::spectrum_edit::bar(ui, s))
+    };
     let snapshot = s.clone();
     if d != e.doc && d.figures[i].valid() {
-        e.cmds.action = Some("Spectrum".into());
+        e.cmds.action = Some(named.unwrap_or("Spectrum").into());
         e.change(d)
     }
     if export {
@@ -1461,6 +1505,9 @@ fn d_fig_stub() -> Figure {
 
 /// The spectrum as a JCAMP-DX file.
 pub fn to_jcamp(s: &Spectrum) -> String {
+    if let Some(m) = s.matrix.as_deref() {
+        return crate::spectrum2d::to_jcamp(s, m);
+    }
     let data_type = match s.class {
         Class::Nmr => "NMR SPECTRUM",
         Class::Infrared => "INFRARED SPECTRUM",

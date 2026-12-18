@@ -297,6 +297,9 @@ pub struct Values {
     pub caption_bold: bool,
     pub caption_italic: bool,
     pub color: [u8; 3],
+    /// Biopolymer Display of the selected sequence (R13-4); `None` when no
+    /// residue is selected.
+    pub bio: Option<crate::biopoly::BioDisplay>,
 }
 /// What to change: only the fields that are set.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -377,6 +380,7 @@ pub fn values(d: &Doc, sel: &Selection) -> Values {
         caption_bold: face.flags & BOLD != 0,
         caption_italic: face.flags & ITALIC != 0,
         color,
+        bio: crate::bio_display::chains_of(d, &atoms).first().map(|c| crate::bio_display::of_chain(d, c)),
     }
 }
 /// The fields changed between `a` and `b`.
@@ -634,6 +638,8 @@ pub fn apply_document(d: &mut Doc, sel: &Selection) {
         a.label_fmt.size = None;
         a.label_fmt.flags &= !(BOLD | ITALIC | UNDERLINE);
     }
+    // Sequences follow the document's Biopolymer Display again (R13-4).
+    crate::bio_display::clear_own(d, &atoms);
     for &k in &bonds {
         if let Some(m) = d.bond_meta.get_mut(k) {
             m.obj_style = None
@@ -673,6 +679,8 @@ enum Tab {
     Labels,
     Captions,
     Color,
+    /// Biopolymer Display (R13-4).
+    Bio,
 }
 /// Per-tab Object Settings state (`Editor::objset`).
 #[derive(Default)]
@@ -692,6 +700,19 @@ impl Editor {
         }
         let v = values(&self.doc, &self.selection);
         self.objset.dialog = Some((v.clone(), v, Tab::Drawing))
+    }
+    /// Object Settings opened on its Biopolymer Display tab (the residue
+    /// menu, R13-4).
+    pub fn open_object_settings_bio(&mut self) {
+        self.open_object_settings();
+        if let Some(x) = self.objset.dialog.as_mut().filter(|x| x.0.bio.is_some()) {
+            x.2 = Tab::Bio
+        }
+    }
+    /// The Biopolymer Display tab is showing (tests).
+    #[cfg(test)]
+    pub fn object_settings_bio_open(&self) -> bool {
+        self.objset.dialog.as_ref().is_some_and(|x| x.2 == Tab::Bio)
     }
     /// Runs a confirmed Object Settings change (`future`: the prompt's Yes).
     fn finish_object_settings(&mut self, pending: Pending, future: bool) {
@@ -730,6 +751,18 @@ impl Editor {
     /// The dialog's OK with the edited values `v` (tests and the window).
     pub fn object_settings_ok(&mut self, v: &Values) {
         if let Some((initial, ..)) = self.objset.dialog.take() {
+            // The sequence's own Biopolymer Display (R13-4).
+            if let (Some(a), Some(b)) = (&initial.bio, &v.bio) {
+                if a != b && b.valid() {
+                    let mut d = self.doc.clone();
+                    let chains = crate::bio_display::chains_of(&d, &self.selection.atoms);
+                    let gone = crate::bio_display::apply_to_chains(&mut d, &chains, b.clone());
+                    self.selection.atoms = crate::bio_display::renumbered(&self.selection.atoms, &gone);
+                    self.selection.bonds.clear();
+                    self.cmds.action = Some("Object Settings".into());
+                    self.change(d)
+                }
+            }
             let p = diff(&initial, v);
             if !p.is_empty() {
                 self.objset.prompt = Some((Pending::Patch(p), "this dialog".into()))
@@ -827,8 +860,11 @@ impl Editor {
                         (Tab::Labels, "Atom Labels"),
                         (Tab::Captions, "Captions"),
                         (Tab::Color, "Color"),
+                        (Tab::Bio, "Biopolymer Display"),
                     ] {
-                        ui.selectable_value(&mut tab, t, name);
+                        if t != Tab::Bio || v.bio.is_some() {
+                            ui.selectable_value(&mut tab, t, name);
+                        }
                     }
                 });
                 ui.separator();
@@ -913,6 +949,11 @@ impl Editor {
                             ui.color_edit_button_srgb(&mut v.color);
                             ui.label("Color of the selected objects");
                         });
+                    }
+                    Tab::Bio => {
+                        if let Some(b) = v.bio.as_mut() {
+                            crate::bio_display::settings_ui(ui, b, true)
+                        }
                     }
                 }
                 ui.separator();

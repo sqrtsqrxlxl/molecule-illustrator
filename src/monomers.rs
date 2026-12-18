@@ -112,6 +112,11 @@ impl Monomer {
     }
 }
 
+/// The SMILES of the mirror image: every `@` centre turned the other way.
+pub fn mirrored(smiles: &str) -> String {
+    smiles.replace("@@", "\u{1}").replace('@', "@@").replace('\u{1}', "@")
+}
+
 pub fn helm_id(symbol: &str) -> String {
     if symbol.chars().count() == 1 {
         symbol.into()
@@ -145,11 +150,65 @@ pub fn cap_element(cap: &str) -> Option<String> {
     (tail.is_empty() && crate::model::element(&e).is_some()).then_some(e)
 }
 
+/// Rewrites the two spellings of a cap marker that are not `[*:n]`:
+/// `[null:n]` (the placeholder of some installed entries, R13-5: `dK`) and a
+/// branch written inside the brackets, `[Se([H:3])]` (R13-5: `seC`), which
+/// becomes `[Se]([H:3])`.
+fn fix_markers(smiles: &str) -> String {
+    let mut out = String::new();
+    let mut rest = smiles;
+    while let Some(s) = rest.find('[') {
+        out += &rest[..s];
+        let tail = &rest[s + 1..];
+        // The atom body, up to `]` or the branch that follows it.
+        let stop = tail.find([']', '(']);
+        let Some(stop) = stop else {
+            out.push('[');
+            rest = tail;
+            continue;
+        };
+        let body = &tail[..stop];
+        if tail.as_bytes()[stop] == b']' {
+            out += &format!("[{}]", body.replace("null", "H"));
+            rest = &tail[stop + 1..];
+            continue;
+        }
+        // `[body(branch)]`: the branch belongs after the atom.
+        let mut depth = 0usize;
+        let mut end = None;
+        for (k, c) in tail[stop..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(stop + k + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match end.filter(|&e| tail[e..].starts_with(']')) {
+            Some(e) => {
+                out += &format!("[{}]{}", body.replace("null", "H"), &tail[stop..e]);
+                rest = &tail[e + 1..];
+            }
+            None => {
+                out.push('[');
+                rest = tail;
+            }
+        }
+    }
+    out + rest
+}
+
 /// Rewrites `[*:n]` as `[H:n]`: the cap element is set when the monomer is
 /// built, so either SMILES convention gives the same structure.
 pub fn normalize_smiles(smiles: &str, _caps: &[(u8, String)]) -> String {
+    let fixed = fix_markers(smiles);
     let mut out = String::new();
-    let mut rest = smiles;
+    let mut rest = fixed.as_str();
     while let Some(s) = rest.find("[*:") {
         out += &rest[..s];
         let tail = &rest[s + 3..];
@@ -201,12 +260,36 @@ fn build(smiles: &str, caps: &[(u8, String)]) -> Result<Built> {
     if attach.iter().any(|x| attach.iter().any(|y| y.1 == x.2)) {
         return Err("An attachment point sits on another cap".into());
     }
-    cross(&mut doc, &attach);
-    for (r, _) in caps {
-        if !attach.iter().any(|x| x.0 == *r) {
+    // An attachment point that the SMILES does not mark, with a hydrogen
+    // cap: some installed entries leave R1 of an α-amino acid implicit
+    // (R13-5: the second `R`, arginine). The point goes on the amine
+    // nitrogen of the α-carbon, which is the carbon next to the carboxyl
+    // carbon that carries R2 — the only reading that makes the monomer the
+    // amino acid its name says. Anything less definite is refused.
+    for (r, cap) in caps {
+        if attach.iter().any(|x| x.0 == *r) {
+            continue;
+        }
+        if *r != 1 || cap != "H" {
             return Err(format!("R{r} is not in the SMILES"));
         }
+        let acid = attach.iter().find(|x| x.0 == 2).ok_or("R1 is not in the SMILES")?.2;
+        let nb = |i: usize| -> Vec<usize> { doc.bonds.iter().filter(|b| b.0 == i || b.1 == i).map(|b| b.0 + b.1 - i).collect() };
+        let alphas: Vec<usize> = nb(acid).into_iter().filter(|&i| doc.atoms[i].e == "C").collect();
+        let [alpha] = alphas[..] else {
+            return Err("R1 is not in the SMILES".into());
+        };
+        let amines: Vec<usize> = nb(alpha).into_iter().filter(|&i| doc.atoms[i].e == "N").collect();
+        let [n] = amines[..] else {
+            return Err("R1 is not in the SMILES".into());
+        };
+        let p = doc.extend(doc.atoms[n].p);
+        let h = doc.add(p, "H");
+        doc.link(n, h, 1);
+        attach.push((*r, h, n));
+        attach.sort_unstable();
     }
+    cross(&mut doc, &attach);
     for a in &mut doc.atoms {
         a.map = 0
     }
@@ -268,6 +351,11 @@ const BUILT_IN: &[Row] = {
         ("W", "Tryptophan", Peptide, Backbone, "W", "[*:1]N[C@@H](CC1=CNC2=CC=CC=C12)C(=O)[*:2]", &[(1, H), (2, OH)]),
         ("Y", "Tyrosine", Peptide, Backbone, "Y", "[*:1]N[C@@H](CC1=CC=C(O)C=C1)C(=O)[*:2]", &[(1, H), (2, OH)]),
         ("V", "Valine", Peptide, Backbone, "V", "[*:1]N[C@@H](C(C)C)C(=O)[*:2]", &[(1, H), (2, OH)]),
+        // Two common non-natural residues (R13-3): 2-aminoisobutyric acid
+        // and L-norleucine. The D forms of the natural set follow in
+        // `Library::built_in` (each L SMILES mirrored).
+        ("Aib", "2-Aminoisobutyric acid", Peptide, Backbone, "A", "[*:1]NC(C)(C)C(=O)[*:2]", &[(1, H), (2, OH)]),
+        ("Nle", "Norleucine", Peptide, Backbone, "L", "[*:1]N[C@@H](CCCC)C(=O)[*:2]", &[(1, H), (2, OH)]),
         // Terminal groups: N-acetyl and C-terminal amide.
         ("ac", "N-Acetyl", Peptide, Backbone, "X", "CC(=O)[*:2]", &[(2, OH)]),
         ("am", "C-Terminal amide", Peptide, Backbone, "X", "N[*:1]", &[(1, H)]),
@@ -300,10 +388,18 @@ pub struct Library {
 
 impl Library {
     pub fn built_in() -> Self {
-        let monomers: Vec<Monomer> = BUILT_IN
+        let mut monomers: Vec<Monomer> = BUILT_IN
             .iter()
             .map(|&(s, n, p, r, nat, smi, caps)| Monomer::new(s, n, p, r, nat, smi, caps))
             .collect();
+        // D-amino acids (R13-3): the mirror image of each chiral natural
+        // residue, under the HELM symbol `d` + its letter (dA, dC …). They
+        // follow the L forms, so a drawing without stereo reads as L.
+        for &(s, n, p, r, nat, smi, caps) in BUILT_IN {
+            if p == PolymerType::Peptide && s.len() == 1 && smi.contains('@') {
+                monomers.push(Monomer::new(&format!("d{s}"), &format!("D-{n}"), p, r, nat, &mirrored(smi), caps))
+            }
+        }
         let n = monomers.len();
         Library {
             monomers,
@@ -467,15 +563,26 @@ fn entry(e: &serde_json::Value, origin: &str) -> std::result::Result<Option<Mono
     let smiles = normalize_smiles(smiles, &caps);
     // Every R-group must be marked in the SMILES, and every mark listed.
     let marks = map_numbers(&smiles);
-    for (n, _) in &caps {
-        if !marks.contains(n) {
-            return Err(format!("R{n} is not marked in the SMILES"));
+    let mut implicit = false;
+    for (n, cap) in &caps {
+        if marks.contains(n) {
+            continue;
         }
+        // R1 with a hydrogen cap may be left implicit; `build` places it and
+        // the monomer is only loaded when that works (R13-5).
+        if *n == 1 && cap == "H" {
+            implicit = true;
+            continue;
+        }
+        return Err(format!("R{n} is not marked in the SMILES"));
     }
     if let Some(m) = marks.iter().find(|m| !caps.iter().any(|c| c.0 == **m)) {
         return Err(format!("R{m} has no R-group entry"));
     }
     let name = s("name");
+    if implicit {
+        build(&smiles, &caps).map_err(|e| format!("{e} (R1 is not marked in the SMILES)"))?;
+    }
     Ok(Some(Monomer {
         symbol: symbol.into(),
         name: if name.is_empty() { symbol.into() } else { name.into() },

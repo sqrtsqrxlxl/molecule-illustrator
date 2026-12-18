@@ -868,9 +868,12 @@ fn kept_schemes(root: roxmltree::Node, first: Option<roxmltree::Node>) -> Vec<St
 /// drawing's extent, so that an unchanged drawing keeps its page.
 pub fn seal(d: &mut Doc) {
     let (lo, hi) = d.bounds();
+    // With the source in place, as the writer will see it (root attributes
+    // that depend on it, R13-4).
+    let fingerprint = settings(d);
     let Some(mut s) = d.source.take() else { return };
     s.bounds = (lo.x.is_finite() && hi.x.is_finite()).then_some([lo.x, lo.y, hi.x, hi.y]);
-    s.settings = settings(d);
+    s.settings = fingerprint;
     s.paper = Some(paper_of(d));
     // The state each shape, arrow and caption was read in. An original
     // object Bondpaper split into several is not written back whole.

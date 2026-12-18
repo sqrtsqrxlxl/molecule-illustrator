@@ -571,7 +571,10 @@ impl Matcher<'_> {
             }
             if let Some(map) = isomorphism(&s, &colors, &v.graph, &v.colors) {
                 found.push(Match { variant: vi, map });
-                if found.len() >= 6 {
+                // Enough for every stereoisomer an installed library holds
+                // of one skeleton (threonine: T, dT, aThr, daThr and their
+                // copies in each library); six cut allo-threonine off (R13-0).
+                if found.len() >= 48 {
                     break;
                 }
             }
@@ -608,7 +611,10 @@ struct Res<'a> {
 /// Recognises the biopolymers of `d`.
 pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
     let not = || "Not a biopolymer".to_string();
-    let d = if crate::labels::has_custom(d) { crate::labels::expanded(d) } else { d.clone() };
+    // Contracted library residues are built from their monomers, so their
+    // stereo (D-Ala) is read back (R13-3).
+    let d = crate::residue_lib::for_helm(d);
+    let d = if crate::labels::has_custom(&d) { crate::labels::expanded(&d) } else { d };
     if d.atoms.is_empty() || d.atoms.iter().any(|a| crate::model::element(&a.e).is_none() || a.query.is_some()) {
         return Err(not());
     }
@@ -620,6 +626,26 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
         cut[k] = true
     }
     let mut m = Matcher { g: &g, bonds: &bonds, ix, cip: OnceLock::new(), doc: &d, heavy: &heavy, cache: HashMap::new() };
+    // The drawing may already be library monomers, each whole: a monomer
+    // whose own structure holds one of the bonds that join monomers (the
+    // urea of citrulline, the amide of a CHEM linker) must not be cut into
+    // pieces, so the uncut reading is taken first (R13-5). Such a drawing is
+    // the one case where a HELM of CHEM monomers alone is still a reading of
+    // it: elsewhere a molecule that is no biopolymer stays one.
+    let uncut = vec![false; bonds.len()];
+    let whole_parts = pieces(g.elem.len(), &bonds, &uncut);
+    let whole: Option<Vec<Match>> = whole_parts.iter().map(|p| m.find(p, &uncut)).collect();
+    if let Some(matches) = whole {
+        let res: Vec<Res> = whole_parts
+            .iter()
+            .zip(&matches)
+            .map(|(atoms, mt)| Res {
+                monomer: &lib.monomers[ix.variants[mt.variant].monomer],
+                first: atoms.iter().map(|&a| heavy[a]).min().unwrap_or(0),
+            })
+            .collect();
+        return assemble_helm(&res, &[], true);
+    }
     let mut rounds = 0;
     let (parts, matches) = loop {
         rounds += 1;
@@ -735,7 +761,7 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
             first: atoms.iter().map(|&a| heavy[a]).min().unwrap_or(0),
         })
         .collect();
-    assemble_helm(&res, &links)
+    assemble_helm(&res, &links, false)
 }
 
 fn chain_type(m: &Monomer) -> bool {
@@ -743,7 +769,7 @@ fn chain_type(m: &Monomer) -> bool {
 }
 
 /// Builds the HELM text model from recognised monomers and their links.
-fn assemble_helm(res: &[Res], links: &[(usize, u8, usize, u8)]) -> Result<Helm> {
+fn assemble_helm(res: &[Res], links: &[(usize, u8, usize, u8)], chem_ok: bool) -> Result<Helm> {
     let n = res.len();
     let mut next = vec![None; n];
     let mut prev = vec![None; n];
@@ -802,7 +828,7 @@ fn assemble_helm(res: &[Res], links: &[(usize, u8, usize, u8)]) -> Result<Helm> 
         }
     }
     chains.sort_by_key(|c| res[c[0]].first);
-    if !chains.iter().flatten().any(|&i| matches!(res[i].monomer.polymer, PolymerType::Peptide | PolymerType::Rna)) {
+    if !chem_ok && !chains.iter().flatten().any(|&i| matches!(res[i].monomer.polymer, PolymerType::Peptide | PolymerType::Rna)) {
         return Err("Not a biopolymer".into());
     }
     // Polymers with positions.

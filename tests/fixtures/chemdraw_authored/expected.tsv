@@ -52,3 +52,5 @@
 36_page_definitions     # generic checks only
 37_gel_markers          gels=1 lanes=3
 38_plasmid_markers      # generic checks only
+41_biopolymers          # generic checks only (the chains are listed in tools/chemdraw_check.md)
+41b_user_monomer        # generic checks only

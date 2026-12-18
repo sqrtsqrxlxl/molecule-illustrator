@@ -396,7 +396,10 @@ fn the_monomer_tool_draws_and_edits_a_sequence() {
     for c in "ACGT".chars() {
         assert!(dna.hotkey_char(c));
     }
-    assert_eq!(labels(&dna.doc), ["dA", "dC", "dG", "dT"]);
+    // Every nucleotide after the first carries its 5'-phosphate, so the
+    // strand is one molecule (R13-0; it used to read dA-dC-dG-dT, with
+    // O-O bonds and no phosphate).
+    assert_eq!(labels(&dna.doc), ["dA", "DNAC", "DNAG", "DNAT"]);
     dna.error = None;
     assert!(dna.hotkey_char('U'));
     assert!(dna.error.take().is_some_and(|m| m.contains("DNA base")));

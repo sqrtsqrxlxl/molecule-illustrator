@@ -74,6 +74,10 @@ pub struct AtomExtra {
     /// `<t>`, written back on it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_heights: Vec<(String, String)>,
+    /// A residue's sequence settings and line break (R13-4,
+    /// `crate::bio_display`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<Box<crate::bio_display::ResidueExtra>>,
 }
 impl AtomExtra {
     pub fn is_default(&self) -> bool {

@@ -124,19 +124,26 @@ impl Doc {
         // Object Settings: each bond in its own style (R4-3).
         items.extend(crate::colors::bond_marks(
             self,
-            crate::perspective::depth_cue(self, crate::objsettings::marks_per_bond(self, &visible)),
+            // Show Bonds and Linear Peptide of sequences (R13-4).
+            crate::perspective::depth_cue(self, crate::bio_display::bond_marks(self, crate::objsettings::marks_per_bond(self, &visible))),
             &visible,
         ));
         items.extend(crate::aromatic::marks(self));
         let graph = std::cell::OnceCell::new();
         // Structure Perspective depth shading of labels (R5-4).
         let depth = crate::perspective::depth_range(self);
+        // NH2/COOH terminal groups of sequences (R13-4).
+        let termini = crate::bio_display::termini_texts(self);
         // Atom-map numbers unless Always display is off (R4-3).
         if crate::prefs::lookup(|p| p.show_atom_map) {
             items.extend(crate::objsettings::map_marks(self));
         }
         for (i, a) in self.atoms.iter().enumerate() {
             if !visible(i) {
+                continue;
+            }
+            if let Some(marks) = crate::bio_display::terminus_marks(self, i, colored, &termini) {
+                items.extend(marks);
                 continue;
             }
             // The label text as ChemDraw wrote it (R8-T).
@@ -318,6 +325,8 @@ impl Doc {
         for note in &self.notes {
             items.extend(note.layout(style).1.into_iter().map(CaptionSpan))
         }
+        // Show Unlinked Branches: free attachment points of residues (R13-5).
+        items.extend(crate::biopoly::unlinked_marks(self));
         items.extend(crate::stoich::marks(self));
         // Shaded fills as flat bands, the same in every renderer (R8-F).
         crate::fills::expand(&mut items);

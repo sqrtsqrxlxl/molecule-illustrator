@@ -68,6 +68,9 @@ pub enum Tool {
     /// Monomer tool (R12-H2, `crate::biopoly`): draws a biopolymer residue
     /// by residue and sets the insertion point of typed sequences.
     Monomer,
+    /// Baseline (R13-8, `crate::spectrum_edit`): click a spectrum to place
+    /// or remove a baseline point, drag across it to flatten that range.
+    Baseline,
 }
 use Tool::*;
 impl Tool {
@@ -132,6 +135,7 @@ impl Tool {
             Plasmid => "Plasmid map",
             Integrate => "Integrate",
             Monomer => "Monomer",
+            Baseline => "Baseline",
         }
     }
 }
@@ -250,6 +254,8 @@ pub struct Editor {
     pub preview3d: crate::preview3d::Preview,
     /// Monomer tool and monomer palette (R12-H2, `crate::biopoly`).
     pub bio: crate::biopoly::BioState,
+    /// File ▸ Biomolecule Editor (R13-7, `crate::bio_editor`).
+    pub bio_editor: crate::bio_editor::BioEditor,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -323,6 +329,7 @@ impl Default for Editor {
             split: Default::default(),
             preview3d: Default::default(),
             bio: Default::default(),
+            bio_editor: Default::default(),
         }
     }
 }
@@ -558,6 +565,11 @@ impl Editor {
                 if (a - end).length() > 11. {
                     let i = d.vertex(a);
                     let j = target.unwrap_or_else(|| d.vertex(end));
+                    // A bond drawn between two residues asks which
+                    // attachment points to join instead (R13-5).
+                    if crate::biopoly::bond_between_residues(self, &d, i, j) {
+                        return (self.doc.clone(), ids);
+                    }
                     match d.find(i, j) {
                         Some(e) if i != j => {
                             if let Some(n) = crate::bonds::raise_rule(k, d.bonds[e].2) {
@@ -616,6 +628,7 @@ impl Editor {
             Plasmid => crate::plasmid_edit::gesture(&mut d, &mut ids, p, q, self.pen, self.zoom),
             Integrate => crate::spectrum_ext::gesture(&mut d, &mut ids, p, q, self.zoom),
             Monomer => crate::biopoly::gesture(self, &mut d, q),
+            Baseline => crate::spectrum_edit::gesture(&mut d, &mut ids, p, q, self.zoom),
         }
         (d, ids)
     }
@@ -873,6 +886,11 @@ impl Editor {
                 );
             }
         }
+        // Gels and TLC plates selected by Select All (R13-8).
+        let boxes = self.selection.gels.iter().filter_map(|&i| d.gels.get(i)).map(|g| g.rect());
+        for r in boxes.chain(self.selection.plates.iter().filter_map(|&i| d.plates.get(i)).map(|p| p.rect())) {
+            painter.rect_filled(Rect::from_min_max(o + r.min.to_vec2() * z, o + r.max.to_vec2() * z).expand(3.), 3., BLUE.gamma_multiply(0.10));
+        }
         let alone = self.selection.len() == 1;
         for &i in &self.selection.arrows {
             if let Some(arrow) = d.arrows.get(i) {
@@ -886,6 +904,7 @@ impl Editor {
         crate::annotate::paint(self, d, &painter, o, z);
         crate::spectrum::paint(self, d, &painter, o, z, q, response.hovered());
         crate::spectrum_ext::paint(self, &painter, o, z, q);
+        crate::spectrum_edit::paint(self, &painter, o, z, q);
         if self.start.is_none() {
             if response.hovered() {
                 crate::arrows::paint_hover(d, q, &painter, o, z);

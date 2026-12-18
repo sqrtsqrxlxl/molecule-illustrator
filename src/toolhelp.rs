@@ -145,6 +145,7 @@ pub fn tool_help(t: Tool) -> &'static str {
         PeakAssign => "Click a spectrum peak, then an atom (or drag between them) to link them; again to unlink",
         Plasmid => "Click: new plasmid map (drag: its radius); drag along the ring: region; click the ring: marker; drag a region's end, middle, marker or label to move it",
         Integrate => "Drag across a spectrum to integrate that range; click an integral to remove it",
+        Baseline => "Click a spectrum to place a baseline point (click it again to remove it); drag across a range to flatten the trace there. Subtract the baseline in the Spectrum bar",
         Monomer => "Click empty space for the chosen monomer, a residue to put the insertion point after it (Alt+click replaces it); then type one-letter codes",
         Gel => "Click: 4-lane gel; drag: one lane per 40 pt; Alt+click in a lane adds a band; Alt+drag: shift a lane or move a size label; Ctrl+drag a band or lane label copies it",
     }

@@ -550,6 +550,8 @@ pub fn root_attrs(d: &Doc) -> String {
         yes(x.rxn_conditions),
         escape(x.rxn_format.as_deref().unwrap_or("#"))
     ) + crate::visual_fix::root_attr(d)
+        // Sequence display settings of the document (R13-4).
+        + &crate::bio_display::root_attrs(d)
 }
 /// The single print margin Bondpaper keeps for ChemDraw's four.
 fn margin_of(m: &[f32; 4]) -> f32 {

@@ -174,6 +174,7 @@ impl Doc {
             || !crate::symbols::valid(&d)
             || !crate::annotate::valid(&d)
             || !d.display.bio.valid()
+            || !crate::bio_display::valid(&d)
         {
             return Err("Unsupported atom, charge, size or coordinate".into());
         }
@@ -454,7 +455,8 @@ impl Doc {
                     Ok(None) if crate::fidelity::degenerate_curve(n) => {}
                     Ok(None) | Err(_) => skipped.add(n.tag_name().name()),
                 },
-                "embeddedobject" => match crate::cdxml_compat::picture(n, scale) {
+                // A 2D spectrum Bondpaper wrote as a picture (R13-8).
+                "embeddedobject" => match crate::spectrum2d::from_cdxml(n, scale).or_else(|| crate::cdxml_compat::picture(n, scale)) {
                     Some(f) => {
                         d.figures.push(f);
                         objects.push((n.id(), crate::groups::Kind::Figure, d.figures.len() - 1))
@@ -621,6 +623,7 @@ impl Doc {
         crate::highlight_xml::read(root, &mut d, &map, &colors);
         crate::residue_labels::read(root, &mut d, &map);
         crate::biopoly::read(root, &mut d);
+        crate::bio_display::read(root, &mut d, &map);
         for &k in paired_away.iter().rev() {
             crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, k)
         }

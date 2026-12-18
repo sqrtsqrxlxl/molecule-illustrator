@@ -257,9 +257,36 @@ fn fragment(name: &str) -> Option<Frag> {
     built
 }
 
+/// A nickname's own structure and, for each of its atoms, the place that
+/// atom takes in the fragment Expand Label grafts: 0 is the labeled atom
+/// itself and the rest are the atoms the expansion appends, in order
+/// (`graft_label`). An attachment marker has no place. Used to find the
+/// atom an attachment point sits on after a residue is expanded
+/// (`crate::biopoly::site`, R13-5).
+pub fn nickname_places(label: &str) -> Option<(Doc, Vec<Option<usize>>)> {
+    let d = crate::nicknames::parse(crate::nicknames::nickname(label)?).ok()?;
+    let (order, _) = fragment_order(&d)?;
+    let mut places = vec![None; d.atoms.len()];
+    for (k, &i) in order.iter().enumerate() {
+        places[i] = Some(k)
+    }
+    Some((d, places))
+}
+
+/// The atom order of a nickname's fragment (the attachment atom first, then
+/// the other atoms in the structure's own order) and its attachment markers.
+fn fragment_order(d: &Doc) -> Option<(Vec<usize>, Vec<usize>)> {
+    let stars: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "*").collect();
+    let star = *stars.first()?;
+    let root = d.bonds.iter().find(|b| b.0 == star || b.1 == star).map(|b| b.0 + b.1 - star)?;
+    let mut order = vec![root];
+    order.extend((0..d.atoms.len()).filter(|&i| i != root && !stars.contains(&i)));
+    Some((order, stars))
+}
+
 fn build_fragment(smiles: &str) -> Option<Frag> {
     let d = crate::nicknames::parse(smiles).ok()?;
-    let stars: Vec<usize> = (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "*").collect();
+    let (order, stars) = fragment_order(&d)?;
     let neighbor = |s: usize| {
         d.bonds
             .iter()
@@ -267,13 +294,11 @@ fn build_fragment(smiles: &str) -> Option<Frag> {
             .map(|b| b.0 + b.1 - s)
     };
     let star = *stars.first()?;
-    let root = neighbor(star)?;
+    let root = order[0];
     let v = d.atoms[star].p - d.atoms[root].p;
     let scale = L / v.length().max(0.01);
     let angle = std::f32::consts::PI - v.angle();
     let place = |p: V| rotate((p - d.atoms[root].p) * scale, angle, false);
-    let mut order = vec![root];
-    order.extend((0..d.atoms.len()).filter(|&i| i != root && !stars.contains(&i)));
     let mut index = vec![usize::MAX; d.atoms.len()];
     let mut out = Doc::default();
     for &i in &order {
@@ -731,7 +756,9 @@ fn parse_uncached(label: &str, bonds: usize, ext: i32) -> Parsed {
     if nick {
         if let Some(f) = fragment(&s) {
             let (mut doc, second) = frag_doc(&f, bonds >= 2);
-            if bonds == 0 {
+            // A lone residue (a sequence of one with its termini hidden) is
+            // the free amino acid or nucleotide, not a radical (review-12).
+            if bonds == 0 && !crate::residue_lib::is_residue_label(&s) {
                 // An unused attachment stays open: the label means the group itself.
                 let v = doc.valences()[0];
                 let root = &mut doc.atoms[0];
@@ -971,7 +998,15 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
         let ext = to_second.then(|| d.bonds.iter().position(|b| b.0 == i || b.1 == i)).flatten();
         // Read with both attachment points open: the free one becomes the
         // residue's own NH2 (or 5'-OH) through its valence.
-        let p = parse_ctx(&doc.atoms[i].e, if ext.is_some() { 2 } else { degree(doc, i) }, vals[i]);
+        // A lone residue with its termini hidden is the free monomer (R13-8):
+        // read as bonded once, its open end takes H through its valence and
+        // the other end keeps the label's own cap, not a radical.
+        let bonds = match (ext, degree(doc, i)) {
+            (Some(_), _) => 2,
+            (None, 0) if crate::biopoly::is_residue(doc, i) => 1,
+            (None, n) => n,
+        };
+        let p = parse_ctx(&doc.atoms[i].e, bonds, vals[i]);
         match p.expansion {
             Some(frag) => {
                 let added = graft_label(&mut d, i, &frag, p.second);
@@ -991,7 +1026,7 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
         }
     }
     // A disulfide drawn between two residues ends on their sulfurs (R12-H2).
-    crate::biopoly::reattach(&mut d, doc, &origin);
+    crate::biopoly::reattach(&mut d, doc, &mut origin);
     Some((d, origin))
 }
 
@@ -1291,7 +1326,10 @@ fn layout_nb(doc: &Doc, i: usize, colored: bool, nb: &[(usize, usize)]) -> Layou
         / 2;
     let align = crate::cdxml_attrs::align_of(doc, a);
     // Interpret Chemically off: the label is plain text, drawn as typed.
-    let p = if crate::textfmt::plain(a) {
+    // A standard residue in the one-letter style shows its code (R13-3).
+    let p = if let Some(t) = crate::residue_lib::shown(doc, i) {
+        simple_parsed(LabelKind::Text, &t)
+    } else if crate::textfmt::plain(a) {
         simple_parsed(LabelKind::Text, &a.e)
     } else {
         parse_ctx(&a.e, nb.len(), valence)

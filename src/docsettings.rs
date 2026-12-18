@@ -151,6 +151,8 @@ pub enum Tab {
     Captions,
     Colors,
     PropertyLabels,
+    /// Biopolymer Display (R13-4).
+    Biopolymer,
 }
 
 #[derive(Clone, Default)]
@@ -159,6 +161,8 @@ struct Draft {
     settings: DocSettings,
     tab: Tab,
     print_background: bool,
+    /// The document's sequence display settings (R13-4).
+    bio: crate::biopoly::BioDisplay,
 }
 
 fn draft_id() -> egui::Id {
@@ -190,6 +194,7 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
         settings: d.doc_settings.clone(),
         tab: Tab::Drawing,
         print_background: crate::docstyle::prefs().print_background,
+        bio: d.display.bio.clone(),
     });
     ui.heading("Document Settings");
     ui.horizontal(|ui| {
@@ -199,6 +204,7 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
             (Tab::Captions, "Text Captions"),
             (Tab::Colors, "Colors"),
             (Tab::PropertyLabels, "Property Labels"),
+            (Tab::Biopolymer, "Biopolymer Display"),
         ] {
             ui.selectable_value(&mut draft.tab, t, name);
         }
@@ -317,6 +323,7 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
             });
             ui.small("Labels used by linked analysis captions and Analysis ▸ Paste; captions update after OK.");
         }
+        Tab::Biopolymer => crate::bio_display::settings_ui(ui, &mut draft.bio, false),
     }
     if unit != crate::docstyle::prefs().unit {
         crate::docstyle::set_unit(unit)
@@ -329,13 +336,30 @@ pub fn dialog_ui(ui: &mut egui::Ui, d: &Doc) {
 pub fn dialog_apply(ctx: &egui::Context, d: &Doc) -> Option<Doc> {
     let draft = ctx.data_mut(|m| m.remove_temp::<Draft>(draft_id()))?;
     crate::docstyle::set_print_background(draft.print_background);
-    if !draft.style.valid() || !draft.settings.valid() {
+    if !draft.style.valid() || !draft.settings.valid() || !draft.bio.valid() {
         return None;
     }
     let mut out = d.clone();
     out.style = draft.style;
     out.doc_settings = draft.settings;
+    // Sequences that follow the document are redrawn (R13-4).
+    out.display.bio = draft.bio;
+    crate::bio_display::doc_changed(&mut out, &d.display.bio);
     (out != *d).then_some(out)
+}
+
+/// Puts a draft with Biopolymer Display `bio` in place, as the dialog
+/// would after editing that tab (tests).
+#[cfg(test)]
+pub fn draft_bio(ctx: &egui::Context, d: &Doc, bio: crate::biopoly::BioDisplay) {
+    let draft = Draft {
+        style: d.style,
+        settings: d.doc_settings.clone(),
+        tab: Tab::Biopolymer,
+        print_background: crate::docstyle::prefs().print_background,
+        bio,
+    };
+    ctx.data_mut(|m| m.insert_temp(draft_id(), draft));
 }
 
 /// Discards the draft (Cancel).

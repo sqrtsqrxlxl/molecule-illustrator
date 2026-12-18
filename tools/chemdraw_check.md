@@ -80,6 +80,9 @@ Files that are missing are skipped. Fixtures:
 - `36_page_definitions`: File ▸ Page Definition set to a preset other than the default; save a second file, `36_page_definitions_user`, with a user-defined definition.
 - `37_gel_markers`: a gel with 3 lanes, one of them a marker lane, with band values shown.
 - `38_plasmid_markers`: a plasmid map with 3 markers, one marker label dragged to a new angle.
+- `41_biopolymers`: with the HELM monomer toolbar, in one document: a 6-mer DNA, a 6-mer RNA, the peptide H-Cys-D-Ala-Aib-Lys-Asp-Cys-OH with a Cys–Cys disulfide and a Lys–Asp lactam, and a head-to-tail cyclic pentapeptide. Show residue IDs and residue blocks on one chain.
+- `41b_user_monomer`: create one monomer in the Monomer Manager (for example Aib drawn with R1 and R2) and use it in a short peptide.
+- `42_chemdraw_helm.txt` (text, not a drawing): Edit ▸ Copy As ▸ HELM of Human Insulin, Cyclic Peptide, Vasopressin Peptides and each chain of `41_biopolymers`, one per line.
 
 After you add files, run the tests. A failure names the file and the count or formula that differs. Decide whether Bondpaper or the row in `expected.tsv` is wrong. Fix the reader if Bondpaper misreads the file. Otherwise correct the row.
 
