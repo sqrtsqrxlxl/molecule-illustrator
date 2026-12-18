@@ -387,8 +387,91 @@ fn installed_corpus_report() {
     assert!(paste_diff.is_empty() && save_diff.is_empty());
 }
 
+/// A calibration frame: a fixed egui frame of plain painter work (lines,
+/// circles and text in a page-sized grid, tessellated like a drawing),
+/// independent of any Bondpaper object. Its time says how fast this
+/// machine draws a frame at the moment; under a full parallel test run the
+/// same frame takes about twice as long.
+fn calibration_work() -> Duration {
+    use eframe::egui::*;
+    thread_local! {
+        static CTX: Context = Context::default();
+    }
+    CTX.with(|ctx| {
+        let run = || {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    let p = ui.painter();
+                    for k in 0..1600 {
+                        let (x, y) = ((k % 40) as f32 * 30. + 10., (k / 40) as f32 * 20. + 10.);
+                        p.line_segment([pos2(x, y), pos2(x + 22., y + 9.)], Stroke::new(1.2, Color32::BLACK));
+                        p.circle_stroke(pos2(x + 5., y + 5.), 4., Stroke::new(0.8, Color32::DARK_BLUE));
+                        if k % 4 == 0 {
+                            p.text(pos2(x, y), Align2::LEFT_TOP, format!("C{k}H"), FontId::proportional(11.), Color32::BLACK);
+                        }
+                    }
+                });
+            });
+            std::hint::black_box(ctx.tessellate(out.shapes, 1.));
+        };
+        // The first frame lays out the font atlas.
+        if ctx.cumulative_pass_nr() == 0 {
+            run();
+        }
+        let t = Instant::now();
+        run();
+        t.elapsed()
+    })
+}
+
+/// Time of [`calibration_work`] on the reference machine with nothing
+/// else running (release build, the test run alone; R14-0: 2.4-3.5 ms
+/// seen, with a split frame 6.5-9 times as long and the marks about twice).
+const CALIBRATION_NOMINAL: Duration = Duration::from_micros(3000);
+
+fn median(mut v: Vec<Duration>) -> Duration {
+    v.sort_unstable();
+    v[v.len() / 2]
+}
+
+/// Times `work` `runs` times, each between two calibration frames, and
+/// returns the median of the times scaled to an unloaded reference
+/// machine: each run is divided by how much slower the calibration frames
+/// around it ran than [`CALIBRATION_NOMINAL`] (never by less than 1, so a
+/// faster machine is held to the nominal budget). Also returns the median
+/// load factor, for the report.
+fn normalized(runs: usize, mut work: impl FnMut()) -> (Duration, Duration, f64) {
+    let (mut raw, mut scaled, mut loads) = (vec![], vec![], vec![]);
+    let mut before = calibration_work();
+    for _ in 0..runs {
+        let t = Instant::now();
+        work();
+        let took = t.elapsed();
+        let after = calibration_work();
+        let load = ((before + after).as_secs_f64() / 2. / CALIBRATION_NOMINAL.as_secs_f64()).max(1.);
+        raw.push(took);
+        scaled.push(took.div_f64(load));
+        loads.push(load);
+        before = after;
+    }
+    loads.sort_by(f64::total_cmp);
+    (median(raw), median(scaled), loads[loads.len() / 2])
+}
+
 /// Per-frame cost of the new objects: marks of a drawing full of bio
 /// shapes, a plasmid map and spectra, and a two-view frame.
+///
+/// Robust under a full parallel test run (R14-0: one run measured a 74.6 ms
+/// split frame that takes ~22 ms alone): each frame is timed between two
+/// calibration frames of fixed painter work, scaled by how much slower
+/// those ran than on the reference machine alone, and the median of the
+/// scaled times must meet the budget (16 ms for the marks, 50 ms for a
+/// split frame, unchanged). An idle machine is held to the plain budget;
+/// a frame that got slower by itself still fails.
 #[test]
 fn per_frame_cost_of_new_objects() {
     use eframe::egui::*;
@@ -409,13 +492,13 @@ fn per_frame_cost_of_new_objects() {
             d.figures.push(f)
         }
     }
-    let t = Instant::now();
-    for _ in 0..10 {
+    const RUNS: usize = 15;
+    let _ = d.marks(true);
+    let (raw, per, load) = normalized(RUNS, || {
         let _ = d.marks(true);
-    }
-    let per = t.elapsed() / 10;
-    eprintln!("marks of {} figures ({n} kinds): {per:?} per frame", d.figures.len());
-    assert!(per < Duration::from_millis(16), "{per:?}");
+    });
+    eprintln!("marks of {} figures ({n} kinds): {raw:?} per frame, {per:?} unloaded (medians of {RUNS}, load {load:.2})", d.figures.len());
+    assert!(per < Duration::from_millis(16), "{per:?} unloaded ({raw:?} at load {load:.2})");
 
     let ctx = Context::default();
     let mut e = crate::editor::Editor::default();
@@ -434,19 +517,15 @@ fn per_frame_cost_of_new_objects() {
     for _ in 0..3 {
         frame(&mut e);
     }
-    let t = Instant::now();
-    for _ in 0..10 {
+    let (raw, split, load) = normalized(RUNS, || {
         frame(&mut e);
-    }
-    let split = t.elapsed() / 10;
+    });
     crate::splitter::toggle(&mut e);
-    let t = Instant::now();
-    for _ in 0..10 {
+    let (single, _, _) = normalized(5, || {
         frame(&mut e);
-    }
-    let single = t.elapsed() / 10;
-    eprintln!("frame: one view {single:?}, two views {split:?}");
-    assert!(split < Duration::from_millis(50), "{split:?}");
+    });
+    eprintln!("frame: one view {single:?}, two views {raw:?}, {split:?} unloaded (medians, load {load:.2})");
+    assert!(split < Duration::from_millis(50), "{split:?} unloaded ({raw:?} at load {load:.2})");
 }
 
 /// A read reaction step whose arrow is moved or deleted is not content a

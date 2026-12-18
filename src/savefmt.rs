@@ -92,7 +92,13 @@ pub fn encode(d: &Doc, ext: &str, colors: bool, label: &str) -> Result<Vec<u8>> 
         "cml" => crate::cml::write(d)?.into_bytes(),
         // Atom maps travel as reaction-step maps (R7-1).
         "cdxml" => d.cdxml().into_bytes(),
-        "bond" => serde_json::to_string_pretty(d).map_err(|e| e.to_string())?.into_bytes(),
+        // With the definitions of the monomers its residues use (R14-4) and
+        // the structures of labels read from their nodes (R14-0).
+        "bond" => match crate::monomer_libs::for_bond(d) {
+            Some(c) => crate::nickname_read::bond_json(&c),
+            None => crate::nickname_read::bond_json(d),
+        }?
+        .into_bytes(),
         other => return Err(format!("Bondpaper cannot write .{other} files")),
     })
 }

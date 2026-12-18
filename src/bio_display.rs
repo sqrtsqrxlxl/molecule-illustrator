@@ -16,9 +16,12 @@
 //! `ResidueBlockCount`, `ResidueZigZag`, `NumberResidueBlocks`), a
 //! sequence's own on its fragment, as the reference program's Human
 //! Insulin sample keeps `NumberResidueBlocks` on one fragment. Linear
-//! Peptide, line breaks and Color by Monomer Type have no name there; they
-//! are Bondpaper's private `BondpaperLinearPeptide` (fragment),
-//! `BondpaperLineBreak` (node) and `BondpaperColorByType` (root).
+//! Peptide and line breaks have no name there: since R14-2 they are kept
+//! as the layout itself, as the reference program keeps them
+//! (`crate::bio_forms`); the private `BondpaperLinearPeptide` (fragment)
+//! and `BondpaperLineBreak` (node) of older files are still read. Color by
+//! Monomer Type has no name either and stays Bondpaper's private root
+//! `BondpaperColorByType`.
 use crate::biopoly::{self, BioDisplay, Chain};
 use crate::editor::Editor;
 use crate::files::Result;
@@ -77,6 +80,10 @@ pub struct ResidueExtra {
     /// A line break follows this residue (Alt+Enter).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub line_break: bool,
+    /// An unknown monomer (HELM `?`): a residue with no structure (R14-3,
+    /// `crate::helm_extra`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 impl ResidueExtra {
     fn is_default(&self) -> bool {
@@ -144,6 +151,15 @@ pub fn chains_of(d: &Doc, atoms: &[usize]) -> Vec<Chain> {
 /// True when a line break follows residue `i`.
 pub fn line_break(d: &Doc, i: usize) -> bool {
     d.atoms.get(i).and_then(|a| a.extra.bio.as_ref()).is_some_and(|x| x.line_break)
+}
+
+/// Sets or clears the line break after residue `i` (R14-2: read back
+/// from the layout, `crate::bio_forms::infer_layout`).
+pub fn set_line_break(d: &mut Doc, i: usize, on: bool) {
+    if i < d.atoms.len() {
+        extra_mut(d, i).line_break = on;
+        tidy(d, i)
+    }
 }
 
 /// Blocks are numbered (`NumberResidueBlocks`, or the older private
@@ -249,7 +265,7 @@ pub fn apply_to_chains(d: &mut Doc, chains: &[Chain], mut new: BioDisplay) -> Ve
             biopoly::layout(d, &chain)
         }
         if !new.termini && old.termini {
-            gone.extend(chain.n_term.into_iter().chain(chain.c_term))
+            gone.extend(biopoly::hideable_termini(d, &chain))
         }
     }
     // Last and together: removing atoms renumbers the rest.
@@ -418,7 +434,9 @@ pub fn backbone(d: &Doc, c: &Chain) -> (Vec<usize>, Vec<usize>) {
 /// reach another residue or a terminal group (they are not one residue's).
 pub fn side_atoms(d: &Doc, i: usize) -> Result<Vec<usize>> {
     let c = biopoly::chain_at(d, i).ok_or("Not a residue of a sequence")?;
-    let ends: Vec<usize> = c.n_term.into_iter().chain(c.c_term).collect();
+    let mut ends: Vec<usize> = c.n_term.into_iter().chain(c.c_term).collect();
+    // A BLOB that takes a chain end is that end, not a side chain.
+    ends.extend([false, true].into_iter().filter_map(|last| crate::blob_ends::end_blob(d, &c, last)));
     let mut seen = vec![i];
     let mut todo: Vec<usize> = d
         .bonds
@@ -438,6 +456,9 @@ pub fn side_atoms(d: &Doc, i: usize) -> Result<Vec<usize>> {
         }
         if biopoly::is_residue(d, j) || ends.contains(&j) {
             return Err("That side chain is joined to another residue".into());
+        }
+        if crate::blob::is_blob(d, j) {
+            return Err("A BLOB is joined there; it has no atoms to merge".into());
         }
         seen.push(j);
         out.push(j);
@@ -494,19 +515,21 @@ pub fn merge(d: &mut Doc, i: usize) -> Result<String> {
     let mut gone: Vec<usize> = stars.first().copied().into_iter().chain(leaves).collect();
     gone.sort_unstable();
     m.remove(gone);
-    let text = crate::helm_read::helm_of(&m).map_err(|_| format!("No monomer of the library is {label} with that side chain"))?;
-    let h = crate::helm::Helm::parse(&text)?;
-    let symbol = match &h.polymers[..] {
-        [p] if p.kind == PolymerType::Peptide && h.connections.is_empty() => match &p.units[..] {
+    let h = crate::helm_read::helm_of(&m).ok().and_then(|t| crate::helm::Helm::parse(&t).ok());
+    let symbol = match h.as_ref().map(|h| (&h.polymers[..], h.connections.is_empty())) {
+        Some(([p], true)) if p.kind == PolymerType::Peptide => match &p.units[..] {
             [crate::helm::Unit::Plain(e, None)] if e.len() == 1 => e[0].id.clone(),
             _ => String::new(),
         },
         _ => String::new(),
     };
-    if symbol.is_empty() {
-        return Err(format!("No monomer of the library is {label} with that side chain"));
-    }
-    let new = biopoly::residue_label(&symbol).map_err(|_| format!("{symbol} cannot be drawn as a residue"))?;
+    let new = if symbol.is_empty() {
+        // No library monomer is that structure: a new document monomer
+        // (R14 wave 2, `merge_monomer`).
+        crate::merge_monomer::document_monomer(d, i, &side)?
+    } else {
+        biopoly::residue_label(&symbol).map_err(|_| format!("{symbol} cannot be drawn as a residue"))?
+    };
     d.atoms[i].e = new.clone();
     d.atoms[i].written = None;
     d.remove(side);
@@ -612,6 +635,9 @@ pub enum BioAct {
     LineBreak(usize),
     /// Object Settings ▸ Biopolymer Display for this sequence.
     Settings(usize),
+    /// Contract Residues on the atoms around this one (the selection, or
+    /// its structure; R14-3, `crate::helm_extra`).
+    Contract(usize),
 }
 
 fn item(text: &str, act: BioAct, on: Option<bool>, enabled: bool) -> Item {
@@ -627,6 +653,12 @@ fn item(text: &str, act: BioAct, on: Option<bool>, enabled: bool) -> Item {
 /// plain atoms get none.
 pub fn context_extras(e: &Editor, t: crate::context_menu::Target, v: &mut Vec<Item>) {
     use crate::commands::Cmd;
+    // An expanded biopolymer offers Contract Residues (R14-3).
+    if let Some(c) = crate::helm_extra::contract_item(e, t) {
+        v.insert(0, Item::Sep);
+        v.insert(0, c);
+        return;
+    }
     let crate::context_menu::Target::Atom(i) = t else { return };
     if i >= e.doc.atoms.len() || !biopoly::is_residue(&e.doc, i) {
         return;
@@ -665,6 +697,7 @@ impl Editor {
     /// Runs an action of the residue menu.
     pub fn bio_act(&mut self, a: BioAct) {
         let i = match a {
+            BioAct::Contract(i) => return self.bio_contract_at(i),
             BioAct::CleanUp(i) | BioAct::Toggle(i, _) | BioAct::SelectBackbone(i) | BioAct::Merge(i) | BioAct::LineBreak(i) | BioAct::Settings(i) => i,
         };
         let Some(c) = (i < self.doc.atoms.len()).then(|| biopoly::chain_at(&self.doc, i)).flatten() else {
@@ -694,6 +727,7 @@ impl Editor {
                 self.selection = crate::selection::Selection { atoms: vec![i], ..Default::default() };
                 return self.open_object_settings_bio();
             }
+            BioAct::Contract(_) => return,
         }
         self.change(d)
     }
@@ -708,7 +742,11 @@ impl Editor {
         match merge(&mut d, i) {
             Ok(l) => {
                 self.cmds.action = Some("Merge Side Chains".into());
-                self.status = format!("{was} with its side chain is {l}");
+                self.status = if crate::merge_monomer::is_document(&l) {
+                    format!("{was} with its side chain is {l}, a new monomer of this document")
+                } else {
+                    format!("{was} with its side chain is {l}")
+                };
                 self.selection = Default::default();
                 self.change(d)
             }
@@ -900,11 +938,8 @@ pub fn root_attrs(d: &Doc) -> String {
 /// Fragment attributes of a sequence of Bondpaper's own documents that the
 /// shared list in `biopoly::fragment_attrs` does not write.
 pub fn own_fragment_attrs(b: &BioDisplay) -> String {
-    let mut s = format!(r#" NumberResidueBlocks="{}""#, yn(block_mode(b)));
-    if b.linear {
-        s += r#" BondpaperLinearPeptide="yes""#
-    }
-    s
+    // Linear Peptide is the layout itself (R14-2, `crate::bio_forms`).
+    format!(r#" NumberResidueBlocks="{}""#, yn(block_mode(b)))
 }
 
 /// Fragment attributes of a sequence of a document read from the reference
@@ -931,19 +966,7 @@ pub fn kept_attrs(d: &Doc, group: &[usize]) -> String {
             s += &format!(r#" {k}="{v}""#)
         }
     }
-    if mine.linear {
-        s += r#" BondpaperLinearPeptide="yes""#
-    }
     s
-}
-
-/// The private line-break attribute of residue `i`.
-pub fn node_attr(d: &Doc, i: usize) -> &'static str {
-    if line_break(d, i) {
-        r#" BondpaperLineBreak="yes""#
-    } else {
-        ""
-    }
 }
 
 /// Applies the settings element `n` carries to `b`.

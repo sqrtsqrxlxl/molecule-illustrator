@@ -220,7 +220,11 @@ fn paste_special_and_copy_as_helm_in_the_editor() {
     assert!(err.starts_with("Unknown PEPTIDE monomer [Nope]") && err.contains("built-in"), "{err}");
     assert!(e.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.G}$PEPTIDE1,PEPTIDE1,1:R3-2:R1$$$").unwrap_err().contains("no R3"));
     assert!(e.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.G}$PEPTIDE1,PEPTIDE1,2:R1-1:R1$$$").unwrap_err().contains("linked twice"));
-    assert!(e.paste_text(Cmd::PasteHelm, "BLOB1{x}$$$$").is_err());
+    // A BLOB pastes as a labelled box with no structure (R14-5; it was
+    // refused before BLOBs could be drawn).
+    let mut e = crate::editor::Editor::default();
+    e.paste_text(Cmd::PasteHelm, "BLOB1{x}$$$$").unwrap();
+    assert_eq!(crate::blob::blobs(&e.doc).len(), 1);
 }
 
 /// A hand-written file in ChemDraw's monomer JSON shape (the Pistoia

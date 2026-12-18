@@ -26,6 +26,7 @@ mod emf;
 mod biopolymer;
 mod helm;
 mod helm_build;
+mod helm_extra;
 mod helm_read;
 mod monomers;
 mod paste_settings;
@@ -162,11 +163,23 @@ mod docprops;
 mod welcome;
 mod nickname_import;
 mod nickname_whole;
+mod nickname_read;
 mod biopoly;
 // Residue menu, sequence display settings, line breaks (R13-4).
 mod bio_display;
+mod bio_forms;
 mod bio_editor;
+// R14-4: Monomer Libraries and the Monomer Manager.
+mod monomer_libs;
+mod monomer_manager;
 mod strand_forms;
+// R14-5: BLOB monomers; the Monomers window's filters and nucleotide defaults.
+mod blob;
+// R14 wave 2: BLOBs at chain ends follow inserts, termini and layout;
+// Merge Side Chains into a new document monomer.
+mod blob_ends;
+mod merge_monomer;
+mod monomer_window;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -282,6 +295,8 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
+        // Notes of the document monomers it carries go to the status line.
+        crate::monomer_libs::take_notes();
         let d = shell::read_doc(&path)?;
         let unread = savefmt::unread_in(&path);
         // R6-6: what a spectrum or crystal structure file gave.
@@ -317,6 +332,7 @@ impl Editor {
             },
             ..Default::default()
         };
+        self.status = crate::monomer_libs::with_notes(std::mem::take(&mut self.status));
         Ok(())
     }
     fn write(&mut self, ext: &str, save_as: bool) -> files::Result<bool> {
@@ -523,6 +539,10 @@ impl Editor {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !self.doc.atoms.is_empty() {
                         let (f, m) = self.doc.summary();
+                        // BLOBs are left out of the formula (R14-5).
+                        if let Some(note) = crate::blob::formula_note(&self.doc) {
+                            ui.small(note);
+                        }
                         let at = ui
                             .scope(|ui| {
                                 ui.label(m);
@@ -600,6 +620,7 @@ impl Editor {
         self.bio_ui(ctx);
         self.bio_attach_ui(ctx);
         self.bio_editor_ui(ctx);
+        self.monomer_manager_ui(ctx);
         self.paste_settings_ui(ctx);
         self.tlc_ui(ctx);
         self.annotate_ui(ctx);
@@ -772,4 +793,18 @@ mod tests_r13_8;
 #[cfg(test)]
 mod tests_r13_0;
 #[cfg(test)]
+mod tests_r14_3;
+#[cfg(test)]
+mod tests_r14_4;
+#[cfg(test)]
 mod tests_verify13;
+#[cfg(test)]
+mod tests_r14_0;
+#[cfg(test)]
+mod tests_r14_5;
+#[cfg(test)]
+mod tests_r14_2;
+#[cfg(test)]
+mod tests_r14_9;
+#[cfg(test)]
+mod tests_verify14;

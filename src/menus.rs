@@ -451,6 +451,8 @@ fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
                 "Biopolymer",
                 cmds(&[
                     MonomerPalette,
+                    // R14-4.
+                    MonomerManager,
                     BioCyclize,
                     BioCrossLink,
                     BioAttachments,

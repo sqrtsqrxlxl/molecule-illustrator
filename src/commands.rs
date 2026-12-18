@@ -299,6 +299,8 @@ pub enum Cmd {
     BioLineBreak,
     // R13-7: File ▸ Biomolecule Editor (`crate::bio_editor`).
     BiomoleculeEditor,
+    // R14-4: Structure ▸ Biopolymer ▸ Monomer Manager (`crate::monomer_manager`).
+    MonomerManager,
 }
 
 const fn k(ctrl: bool, shift: bool, alt: bool, key: Key) -> Option<(Modifiers, Key)> {
@@ -556,6 +558,7 @@ pub const TABLE: &[Row] = {
         (BioMergeSidechains, M::Structure, "Merge Side Chains With Residue", None),
         (BioLineBreak, M::Structure, "Insert Line Break", k(N, N, C, K::Enter)),
         (BiomoleculeEditor, M::File, "Biomolecule Editor…", None),
+        (MonomerManager, M::Structure, "Monomer Manager…", None),
         (ContractLabel, M::Structure, "Contract Label…", None),
         (DefineNickname, M::Structure, "Define Nickname…", None),
         (HelpContents, M::Help, "Contents", k(N, N, N, K::F1)),
@@ -1125,7 +1128,16 @@ impl Editor {
             Cmd::PasteHelm => match crate::residue_lib::paste(t, &self.doc)? {
                 (d, true) => {
                     self.cmds.action = Some(format!("Paste {}", label(cmd)));
-                    self.status = format!("Pasted {} residues; Expand Residues shows the atoms", crate::biopoly::chains(&d).iter().map(|c| c.len()).sum::<usize>());
+                    // Review 14: a BLOB alone said "Pasted 0 residues", and
+                    // a BLOB on a chain was not mentioned.
+                    let n = crate::biopoly::chains(&d).iter().map(|c| c.len()).sum::<usize>();
+                    let blob = crate::blob::formula_note(&d).map(|b| format!("; {b}")).unwrap_or_default();
+                    self.status = if n == 0 && !blob.is_empty() {
+                        "Pasted".to_string()
+                    } else {
+                        format!("Pasted {n} residue{}; Expand Residues shows the atoms", if n == 1 { "" } else { "s" })
+                    } + &crate::helm_extra::unknown_note(&d)
+                        + &blob;
                     self.insert_doc(d);
                     return Ok(());
                 }
@@ -1650,6 +1662,7 @@ impl Editor {
             BioMergeSidechains => self.bio_merge(),
             BioLineBreak => self.bio_line_break(),
             BiomoleculeEditor => self.bio_editor_open(),
+            MonomerManager => self.monomer_manager_open(),
             Preview3d => self.preview3d.open = !self.preview3d.open,
             ZoomOther => {
                 self.cmds.dialog = Some(Dialog::Zoom {

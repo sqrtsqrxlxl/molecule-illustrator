@@ -14,7 +14,9 @@
 //! textbook structures) followed, at run time, by the monomer files of an
 //! installed ChemDraw (read only, never copied) and the user's own
 //! `monomers.json` in Bondpaper's settings folder. Lookups take the first
-//! monomer with the symbol, so the built-in natural set always wins.
+//! monomer with the symbol. Since R14-4 the libraries, their order and
+//! whether each is used are the Monomer Libraries preferences
+//! (`crate::monomer_libs`); the default order keeps the built-in set first.
 use crate::{files::Result, model::Doc};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -71,6 +73,12 @@ pub struct Monomer {
     /// "built-in" or the file it came from.
     pub origin: String,
     built: OnceLock<std::result::Result<Built, String>>,
+    /// The library's `stereoType` ("l", "d", "undetermined" …), empty when
+    /// the entry has none (R14-5: the L/D filter of the Monomers window).
+    pub stereo: String,
+    /// The library's `topologyType` ("alpha", "beta", "gamma" …), empty
+    /// when the entry has none (R14-5: the α/β filter).
+    pub topology: String,
 }
 
 /// A monomer's structure: the capped molecule and, per attachment point,
@@ -94,7 +102,16 @@ impl Monomer {
             caps,
             origin: "built-in".into(),
             built: OnceLock::new(),
+            stereo: String::new(),
+            topology: String::new(),
         }
+    }
+    /// A BLOB monomer (R14-5): a named object without a structure (a bead,
+    /// an antibody, a surface), drawn as a labelled box.
+    pub fn blob(symbol: &str, name: &str, origin: &str) -> Self {
+        let mut m = Monomer::new(symbol, if name.is_empty() { symbol } else { name }, PolymerType::Blob, Role::Unspecified, "", "", &[]);
+        m.origin = origin.into();
+        m
     }
     pub fn has_r(&self, r: u8) -> bool {
         self.caps.iter().any(|c| c.0 == r)
@@ -105,6 +122,9 @@ impl Monomer {
     }
     /// The capped molecule and its attachment points.
     pub fn build(&self) -> Result<&Built> {
+        if self.polymer == PolymerType::Blob {
+            return Err(format!("{} is a BLOB and has no structure", self.symbol));
+        }
         self.built
             .get_or_init(|| build(&self.smiles, &self.caps).map_err(|e| format!("Monomer {}: {e}", self.symbol)))
             .as_ref()
@@ -363,6 +383,11 @@ const BUILT_IN: &[Row] = {
         ("R", "Ribose", Rna, Backbone, "R", "[*:1]OC[C@H]1O[C@@H]([*:3])[C@H](O)[C@@H]1O[*:2]", &[(1, H), (2, H), (3, OH)]),
         ("dR", "Deoxyribose", Rna, Backbone, "R", "[*:1]OC[C@H]1O[C@@H]([*:3])C[C@@H]1O[*:2]", &[(1, H), (2, H), (3, OH)]),
         ("P", "Phosphate", Rna, Backbone, "P", "[*:1]P(=O)(O)[*:2]", &[(1, OH), (2, OH)]),
+        // R14-5: the 2'-O-methyl sugar and the phosphorothioate link, so a
+        // strand typed with those defaults reads back without an installed
+        // library.
+        ("mR", "2'-O-Methylribose", Rna, Backbone, "R", "[*:1]OC[C@H]1O[C@@H]([*:3])[C@H](OC)[C@@H]1O[*:2]", &[(1, H), (2, H), (3, OH)]),
+        ("sP", "Phosphorothioate", Rna, Backbone, "P", "[*:1]P(=S)(O)[*:2]", &[(1, OH), (2, OH)]),
         // Bases, written from the glycosidic nitrogen.
         ("A", "Adenine", Rna, Branch, "A", "[*:1]N1C=NC2=C1N=CN=C2N", &[(1, H)]),
         ("C", "Cytosine", Rna, Branch, "C", "[*:1]N1C(=O)N=C(N)C=C1", &[(1, H)]),
@@ -374,6 +399,17 @@ const BUILT_IN: &[Row] = {
         ("SMCC", "Maleimidomethylcyclohexanecarbonyl (thiol adduct)", Chem, Unspecified, "", "[*:1]C(=O)C1CCC(CN2C(=O)CC([*:2])C2=O)CC1", &[(1, OH), (2, H)]),
     ]
 };
+
+/// Bondpaper's built-in BLOBs (R14-5), generic objects written for it:
+/// (symbol, name).
+const BLOBS: &[(&str, &str)] = &[
+    ("Bead", "Bead"),
+    ("Resin", "Solid-phase resin"),
+    ("Surface", "Surface"),
+    ("Particle", "Nanoparticle"),
+    ("Antibody", "Antibody"),
+    ("Protein", "Protein"),
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct Library {
@@ -399,6 +435,24 @@ impl Library {
             if p == PolymerType::Peptide && s.len() == 1 && smi.contains('@') {
                 monomers.push(Monomer::new(&format!("d{s}"), &format!("D-{n}"), p, r, nat, &mirrored(smi), caps))
             }
+        }
+        // Library metadata of the natural set (R14-5): every amino acid is
+        // an α-amino acid; the chiral ones are L, their mirror images D.
+        for m in monomers.iter_mut().filter(|m| m.polymer == PolymerType::Peptide) {
+            let amino = m.has_r(1) && m.has_r(2);
+            m.topology = if amino { "alpha" } else { "undetermined" }.into();
+            m.stereo = if !amino || !m.smiles.contains('@') {
+                "undetermined"
+            } else if m.name.starts_with("D-") {
+                "d"
+            } else {
+                "l"
+            }
+            .into();
+        }
+        // BLOBs (R14-5): Bondpaper's own few generic objects.
+        for (s, n) in BLOBS {
+            monomers.push(Monomer::blob(s, n, "built-in"))
         }
         let n = monomers.len();
         Library {
@@ -455,7 +509,9 @@ impl Library {
         n
     }
     /// Reads every `*.json` in `dir` (the natural, Pistoia and Signals files
-    /// first, the user file last).
+    /// first, the user file last). The editor reads the files of the
+    /// Monomer Libraries settings instead (R14-4); tests use this.
+    #[cfg(test)]
     pub fn load_dir(&mut self, dir: &std::path::Path) -> usize {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return 0;
@@ -486,19 +542,6 @@ impl Library {
             }
         }
         total
-    }
-    /// Built-in set, then ChemDraw's installed libraries, then the user's.
-    pub fn installed() -> Self {
-        let mut l = Self::built_in();
-        for d in chemdraw_dirs() {
-            l.load_dir(&d);
-        }
-        if let Some(f) = user_file().filter(|f| f.is_file()) {
-            if let Ok(t) = std::fs::read_to_string(&f) {
-                l.load_json(&t, "monomers.json (user)");
-            }
-        }
-        l
     }
     /// One line for the status bar: what was loaded and what was skipped.
     pub fn summary(&self) -> String {
@@ -532,7 +575,8 @@ fn entry(e: &serde_json::Value, origin: &str) -> std::result::Result<Option<Mono
     };
     let smiles = s("smiles");
     if polymer == PolymerType::Blob {
-        return Ok(None);
+        // A BLOB has no structure: only its symbol and name (R14-5).
+        return Ok(Some(Monomer::blob(symbol, s("name"), origin)));
     }
     if smiles.is_empty() || !smiles.is_ascii() || smiles.len() > 4096 {
         return Err("missing SMILES".into());
@@ -593,6 +637,8 @@ fn entry(e: &serde_json::Value, origin: &str) -> std::result::Result<Option<Mono
         caps,
         origin: origin.into(),
         built: OnceLock::new(),
+        stereo: s("stereoType").to_ascii_lowercase(),
+        topology: s("topologyType").to_ascii_lowercase(),
     }))
 }
 
@@ -627,11 +673,82 @@ pub fn user_file() -> Option<PathBuf> {
     crate::stylesheets::dir().ok()?.parent().map(|p| p.join("monomers.json"))
 }
 
-/// The library the editor uses: built-in only under `cfg(test)`, so tests
-/// do not depend on what is installed.
+/// The library the editor uses (R14-4: replaceable). Each library the
+/// editor ever used stays alive for the rest of the session, so a
+/// `&'static Monomer` taken from an earlier one stays valid; caches built
+/// from a library (`residue_lib`'s label index, `helm_read`'s index) are
+/// keyed by [`library_key`] and rebuild when the library changes. A new
+/// library is made only by an explicit action (Preferences ▸ Monomer
+/// Libraries, the Monomer Manager, opening a document that carries its
+/// own monomers), so the memory kept is small.
+///
+/// The first use composes the library from the Monomer Libraries settings
+/// (`crate::monomer_libs::compose`); under `cfg(test)` that is the built-in
+/// set, and [`install`] replaces the library of the calling test thread
+/// only, so tests do not see each other's monomers.
 pub fn global() -> &'static Library {
-    static LIB: OnceLock<Library> = OnceLock::new();
-    LIB.get_or_init(|| if cfg!(test) { Library::built_in() } else { Library::installed() })
+    #[cfg(test)]
+    if let Some(l) = TEST_LIB.with(|c| c.get()) {
+        return l;
+    }
+    #[cfg(test)]
+    {
+        static BUILT_IN: OnceLock<Library> = OnceLock::new();
+        BUILT_IN.get_or_init(Library::built_in)
+    }
+    #[cfg(not(test))]
+    {
+        if let Some(l) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
+            return l;
+        }
+        let mut w = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = *w {
+            return l;
+        }
+        let l: &'static Library = Box::leak(Box::new(crate::monomer_libs::compose()));
+        *w = Some(l);
+        l
+    }
+}
+
+#[cfg(not(test))]
+static CURRENT: std::sync::RwLock<Option<&'static Library>> = std::sync::RwLock::new(None);
+#[cfg(test)]
+thread_local! {
+    static TEST_LIB: std::cell::Cell<Option<&'static Library>> = const { std::cell::Cell::new(None) };
+}
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Makes `lib` the editor's library (the calling test thread's under
+/// `cfg(test)`). Label parses that may have read the old one are dropped.
+pub fn install(lib: Library) -> &'static Library {
+    let l: &'static Library = Box::leak(Box::new(lib));
+    #[cfg(test)]
+    TEST_LIB.with(|c| c.set(Some(l)));
+    #[cfg(not(test))]
+    {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(l);
+    }
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::labels::forget_cache();
+    l
+}
+
+/// Number of libraries installed so far (for windows that cache lists).
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Identity of a library for caches: libraries are never freed, so the
+/// address of one is never reused by another.
+pub fn library_key(lib: &Library) -> usize {
+    lib as *const Library as usize
+}
+
+/// One JSON entry of a monomer file as a monomer (`Ok(None)` for
+/// ambiguity codes and deprecated entries; R14-4).
+pub fn parse_entry(e: &serde_json::Value, origin: &str) -> std::result::Result<Option<Monomer>, String> {
+    entry(e, origin)
 }
 
 #[cfg(test)]
@@ -653,7 +770,8 @@ mod tests {
     #[test]
     fn every_built_in_monomer_builds() {
         let lib = Library::built_in();
-        for m in &lib.monomers {
+        // A BLOB has no structure (R14-5).
+        for m in lib.monomers.iter().filter(|m| m.polymer != PolymerType::Blob) {
             let b = m.build().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(b.attach.len(), m.caps.len(), "{}", m.symbol);
             for &(r, cap, at) in &b.attach {

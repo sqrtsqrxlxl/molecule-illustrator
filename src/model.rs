@@ -167,6 +167,12 @@ pub struct BondMeta {
     /// cross-link written before this was kept, which is a side-chain pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<(u8, u8)>,
+    /// A second link the bond stands for between the same two residues,
+    /// as (R number at the bond's first atom, R number at its second): the
+    /// ring closure of a cyclic dipeptide or a side-chain bridge between
+    /// residues that are already bonded (R14-3, `crate::helm_extra`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<(u8, u8)>,
     /// Attributes kept from the ChemDraw file (R9-R, `crate::resave`).
     #[serde(default, skip_serializing_if = "crate::resave::no_keep")]
     pub keep: u64,
@@ -266,6 +272,10 @@ pub struct Doc {
     /// ChemDraw file this drawing was read from (R9-R, `crate::resave`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Box<crate::resave::Source>>,
+    /// Definitions of the library monomers the drawing's residue labels
+    /// use, carried with the document (R14-4, `crate::monomer_libs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monomers: Vec<crate::monomer_libs::Entry>,
 }
 pub fn segment(p: V, a: V, b: V) -> f32 {
     let d = b - a;

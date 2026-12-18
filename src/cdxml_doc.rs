@@ -157,6 +157,12 @@ pub fn write(d: &Doc) -> String {
         let at = s.rfind('>').unwrap_or(s.len());
         s.insert_str(at, &format!(r#" BondpaperBondLength="{}""#, num(st.bond_length)))
     }
+    // Definitions of the monomers the residues use (R14-4).
+    let monomers = crate::monomer_libs::root_attr(d);
+    if !monomers.is_empty() {
+        let at = s.rfind('>').unwrap_or(s.len());
+        s.insert_str(at, &monomers)
+    }
     // Page and coordinates: a ChemDraw document keeps its own, a new
     // drawing gets the pages it needs (R9-R).
     let place = crate::resave::place(d, k);
@@ -194,6 +200,7 @@ pub fn write(d: &Doc) -> String {
     let mut items: Vec<(String, Vec<(Kind, usize)>)> = vec![];
     let mut loose: Vec<(String, Option<usize>)> = vec![];
     let mut bond_ids: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut second_ids: HashMap<usize, usize> = HashMap::new();
     let mut seen = vec![false; d.atoms.len()];
     // CDXML ids of each atom's fragment, of captions and of arrows, for
     // reaction schemes (R6-1).
@@ -262,8 +269,21 @@ pub fn write(d: &Doc) -> String {
                     if inner.is_empty() { "/>".to_string() } else { format!(">{inner}</b>") }
                 );
                 bond_ids.insert((a.min(b), a.max(b)), next);
-                next += 1
+                next += 1;
+                // A second link between two residues is a bond of its own
+                // (R14-2, `crate::bio_forms::second_link_xml`).
+                if let Some(xml) = crate::bio_forms::second_link_xml(d, bi, next, &crate::exchange::z_order(d, bi).to_string()) {
+                    x += &xml;
+                    second_ids.insert(bi, next);
+                    next += 1
+                }
             }
+        }
+        // Which bond each connection point of a residue node takes, in the
+        // reference program's form (R14-2, `crate::bio_forms`).
+        for &j in &group {
+            let attr = labels.bond_ordering(j, &|a, b| bond_ids.get(&(a.min(b), a.max(b))).copied(), &|k| second_ids.get(&k).copied());
+            crate::bio_forms::insert_node_attr(&mut x, j + 2, &attr);
         }
         // Ring fills and highlights (R6-1).
         x += &crate::cdxml_compat::colored_areas_xml(

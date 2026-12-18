@@ -447,6 +447,7 @@ impl Editor {
             self.doc.palette = palette;
             return Ok(());
         }
+        crate::monomer_libs::take_notes();
         match decode(&incoming) {
             Ok(Decoded::Drawing(d)) => {
                 let chemdraw = match &incoming {
@@ -464,7 +465,8 @@ impl Editor {
                 self.status = if picture_only {
                     "The pasted picture has no structure".into()
                 } else {
-                    crate::cdxml_compat::paste_status(&incoming)
+                    // With the notes of the document monomers it carries.
+                    crate::monomer_libs::with_notes(crate::cdxml_compat::paste_status(&incoming))
                 };
                 Ok(())
             }

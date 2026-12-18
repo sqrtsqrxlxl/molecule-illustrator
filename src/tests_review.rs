@@ -4888,10 +4888,15 @@ fn review13_damaged_attachment_attributes_and_strands_are_harmless() {
     let c = biopoly::chains(&d)[0].clone();
     // Side chain to tail, so the attachment points are written out.
     biopoly::cross_link_at(&mut d, c.residues[0], 3, c.residues[3], 2).unwrap();
+    // R14-2: written as connection points and BondOrdering; the private
+    // form of older files is put back here to damage it too.
     let xml = d.cdxml();
-    assert!(xml.contains(r#"BondpaperBridgePoints="3,2""#), "{xml}");
+    assert!(xml.contains("BondOrdering=") && !xml.contains("BondpaperBridgePoints"), "{xml}");
+    let at = xml.find(r#"Connectivity="Bridged""#).unwrap();
+    let mut old = xml.clone();
+    old.insert_str(at, r#"BondpaperBridgePoints="3,2" "#);
     for value in ["", "3", "3,3,3", "0,3", "9,9", "x,y", "-1,2", "3;2", "2,2", "１,３"] {
-        let text = xml.replace(r#"BondpaperBridgePoints="3,2""#, &format!(r#"BondpaperBridgePoints="{value}""#));
+        let text = old.replace(r#"BondpaperBridgePoints="3,2""#, &format!(r#"BondpaperBridgePoints="{value}""#));
         let back = Doc::parse(&text, "cdxml");
         if let Ok(back) = back {
             let _ = crate::labels::expanded(&back).analyze().formula();
@@ -5081,11 +5086,38 @@ fn r13_4_residue_menu_and_display_settings_never_panic() {
                 if crate::biopoly::chains(&d).iter().all(|c| c.len() > 1) {
                     let mut a = shown(&d);
                     let mut z = shown(&back);
+                    let rings = |x: &Doc| crate::biopoly::chains(x).iter().map(|c| c.cyclic).collect::<Vec<_>>();
+                    let (ra, rz) = (rings(&d), rings(&back));
                     // The amino-acid style is the document's.
-                    for x in a.iter_mut().chain(z.iter_mut()) {
+                    for (x, &ring) in a.iter_mut().zip(&ra).chain(z.iter_mut().zip(&rz)) {
                         x.1.one_letter = false;
                         x.1.blocks = x.1.blocks || x.1.number_blocks;
                         x.1.number_blocks = x.1.blocks;
+                        // R14-2: CDXML and CDX keep a line break as the
+                        // layout, as the reference program does, so a break
+                        // that changes nothing there (under Linear Peptide,
+                        // where the row wraps anyway, after the last
+                        // residue) is not kept.
+                        if how != "bond" {
+                            let wrap = x.1.wrap.max(1) as usize;
+                            let mut col = 0;
+                            let n = x.2.len();
+                            for k in 0..n {
+                                col += 1;
+                                let shows = !x.1.linear && k + 1 < n && col < wrap;
+                                if x.2[k] && shows || col >= wrap {
+                                    col = 0
+                                }
+                                if !shows {
+                                    x.2[k] = false
+                                }
+                            }
+                            // Linear Peptide that lays the chain out as the
+                            // plain rows do is not seen either.
+                            if x.1.linear && !ring && !x.1.zigzag && x.0 <= wrap {
+                                x.1.linear = false
+                            }
+                        }
                     }
                     assert_eq!(a, z, "{what} step {step}: {how}");
                 }
@@ -5487,4 +5519,1081 @@ fn review13_hostile_user_monomers_never_become_wrong_residues() {
         }
     }
     assert!(labelled > 5, "{labelled} labelled");
+}
+
+/// R14-0: residue nodes with labels unknown here, their inner structure
+/// randomly damaged (atoms dropped, elements changed, ports removed or
+/// added, bond orders changed), and `.bond` label definitions of random
+/// text never panic; a label that is read keeps the document's formula
+/// free of R. Acetyl-capped peptides of random residues paste as residues
+/// with the HELM formula and copy back as the same HELM, also after the
+/// terminal groups are hidden.
+#[test]
+fn r14_0_read_label_structures_never_panic() {
+    use crate::biopoly;
+    let rounds = std::env::var("FUZZ_R14_0").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut r = Rng(0x5EED_1400);
+    let mut base = Editor::default();
+    base.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[Nle].G}$$$$V2.0").unwrap();
+    let xml = base.doc.cdxml();
+    let start = xml.find(">Nle</s>").unwrap();
+    let node = xml[..start].rfind("NodeType=\"Nickname\"").unwrap();
+    let frag = xml[node..].find("<fragment").unwrap() + node;
+    let frag_end = xml[frag..].find("</fragment>").unwrap() + frag;
+    let mut read = 0;
+    for round in 0..rounds {
+        let name = format!("Zr{round}q");
+        let mut inner = xml[frag..frag_end].to_string();
+        for _ in 0..r.below(4) {
+            match r.below(5) {
+                0 => inner = inner.replacen("Element=\"7\"", "Element=\"8\"", 1),
+                1 => inner = inner.replacen("NodeType=\"ExternalConnectionPoint\"", "", 1),
+                2 => inner = inner.replacen("Order=\"2\"", "Order=\"3\"", 1),
+                3 => {
+                    if let Some(k) = inner.find("<n ").filter(|_| r.below(2) == 0) {
+                        let end = inner[k..].find("/>").map(|e| k + e + 2).unwrap_or(inner.len());
+                        inner.replace_range(k..end, "");
+                    }
+                }
+                _ => inner += r#"<n id="9001" p="0 0" NodeType="ExternalConnectionPoint"/>"#,
+            }
+        }
+        let text = format!("{}{inner}{}", &xml[..frag], &xml[frag_end..]).replace(">Nle</s>", &format!(">{name}</s>"));
+        if let Ok(d) = Doc::parse(&text, "cdxml") {
+            if crate::nickname_read::lookup(&name).is_some() {
+                read += 1;
+                assert!(crate::labels::expanded(&d).atoms.iter().all(|a| a.e != "R"), "round {round}");
+                let bond = String::from_utf8(crate::savefmt::encode(&d, "bond", true, "").unwrap()).unwrap();
+                Doc::parse(&bond, "bond").unwrap_or_else(|e| panic!("round {round}: {e}"));
+            }
+            let _ = d.cdxml();
+            let _ = d.analyze().formula();
+        }
+        // Random .bond definitions.
+        let junk: String = (0..r.below(12)).map(|_| ['*', 'C', '(', ')', '=', 'N', '[', ']', '1', 'O', ':', '@'][r.below(12)]).collect();
+        crate::nickname_read::register_from_bond(&format!(r#"{{"atoms":[],"bonds":[],"notes":[],"label_structures":{{"Zj{round}":"{}"}}}}"#, junk));
+        // An acetyl-capped peptide.
+        let pool = ["A", "G", "L", "S", "[dA]", "[Aib]", "[Nle]", "K", "E"];
+        let n = 1 + r.below(5);
+        let mut ids: Vec<&str> = (0..n).map(|_| pool[r.below(pool.len())]).collect();
+        ids.insert(0, "[ac]");
+        if r.below(3) == 0 {
+            ids.push("[am]");
+        }
+        let helm = format!("PEPTIDE1{{{}}}$$$$V2.0", ids.join("."));
+        let mut e = Editor::default();
+        e.paste_text(Cmd::PasteHelm, &helm).unwrap_or_else(|x| panic!("{helm}: {x}"));
+        let f = crate::helm_build::structure(&helm, crate::monomers::global()).unwrap().analyze().formula();
+        assert!(!biopoly::chains(&e.doc).is_empty(), "{helm}: residues");
+        assert_eq!(e.doc.analyze().formula(), f, "{helm}");
+        assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), helm);
+        if r.below(2) == 0 {
+            biopoly::set_termini(&mut e.doc, false);
+            assert_eq!(crate::labels::expanded(&e.doc).analyze().formula(), f, "{helm} hidden termini");
+            assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), helm, "{helm} hidden termini");
+        }
+    }
+    assert!(read * 4 > rounds, "{read} of {rounds} damaged residues read");
+}
+
+/// R14-3 fuzz: random HELM with repeats, unknown monomers, strands and
+/// random connections (ring closures and second links between bonded
+/// residues) through Paste Special ▸ HELM, Copy As HELM, Expand and
+/// Contract Residues and the context menu. Whatever pastes as residues is
+/// the molecule the full build gives, copies as a HELM that builds the same
+/// formula, and nothing panics.
+#[test]
+fn r14_3_random_helm_pastes_stay_the_molecule() {
+    use crate::biopoly;
+    let rounds: usize = std::env::var("FUZZ_R14_3").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let mut r = Rng(0x5EED_1403);
+    let codes: Vec<&str> = vec!["A", "C", "D", "E", "G", "K", "S", "?", "dA", "Aib", "C", "K", "E"];
+    let mut residues = 0;
+    for round in 0..rounds {
+        let helm = if r.below(4) == 0 {
+            let bases = ["A", "C", "G", "U", "T"];
+            let sugar = if r.below(2) == 0 { "R" } else { "[dR]" };
+            let n = 1 + r.below(4);
+            let units: Vec<String> = (0..n).map(|k| format!("{sugar}({}){}", bases[r.below(bases.len())], if k + 1 < n || r.below(3) == 0 { "P" } else { "" })).collect();
+            let body = if r.below(3) == 0 && n > 1 { format!("({})'{}'", units[0], 1 + r.below(3)) + "." + &units[1..].join(".") } else { units.join(".") };
+            format!("RNA1{{{body}}}$$$$V2.0")
+        } else {
+            let n = 1 + r.below(6);
+            let ids: Vec<String> = (0..n).map(|_| crate::monomers::helm_id(codes[r.below(codes.len())])).collect();
+            let body = match r.below(4) {
+                0 if n > 1 => format!("({}.{})'{}'.{}", ids[0], ids[1], 1 + r.below(3), ids[2..].join(".")).trim_end_matches('.').to_string(),
+                1 => format!("{}'{}'", ids.join("."), 1 + r.below(3)),
+                _ => ids.join("."),
+            };
+            let total = body.matches(['.', '\'']).count() + 2;
+            let conn = match r.below(4) {
+                0 => format!("PEPTIDE1,PEPTIDE1,1:R1-{}:R2", 1 + r.below(total)),
+                1 => format!("PEPTIDE1,PEPTIDE1,{}:R3-{}:R3", 1 + r.below(total), 1 + r.below(total)),
+                2 => format!("PEPTIDE1,PEPTIDE1,{}:R{}-{}:R{}", 1 + r.below(total), 1 + r.below(3), 1 + r.below(total), 1 + r.below(3)),
+                _ => String::new(),
+            };
+            format!("PEPTIDE1{{{body}}}${conn}$$$V2.0")
+        };
+        let Ok((d, as_residues)) = crate::residue_lib::paste(&helm, &Doc::default()) else { continue };
+        let lib = crate::monomers::global();
+        let full = crate::helm_build::structure(&helm, lib).ok();
+        if as_residues {
+            residues += 1;
+            let unknown = (0..d.atoms.len()).any(|i| crate::helm_extra::is_unknown(&d, i));
+            if let (Some(f), false) = (&full, unknown) {
+                assert_eq!(d.analyze().formula(), f.analyze().formula(), "round {round}: {helm}");
+            }
+            if let Ok(back) = crate::helm_read::helm_of(&d) {
+                if let (Some(f), Ok(b)) = (&full, crate::helm_build::structure(&back, lib)) {
+                    assert_eq!(b.analyze().formula(), f.analyze().formula(), "round {round}: {helm} → {back}");
+                }
+            }
+            let mut x = d.clone();
+            if let Some(c) = biopoly::chains(&x).first().cloned() {
+                if biopoly::expand(&mut x, &c).is_ok() {
+                    if let Some(f) = &full {
+                        assert_eq!(x.analyze().formula(), f.analyze().formula(), "round {round}: {helm} expanded");
+                    }
+                }
+            }
+            for format in ["bond", "cdxml"] {
+                let text = String::from_utf8(crate::savefmt::encode(&d, format, true, "").unwrap()).unwrap();
+                let back = Doc::parse(&text, format).unwrap_or_else(|e| panic!("round {round} {format}: {e}"));
+                assert_eq!(back.analyze().formula(), d.analyze().formula(), "round {round} {format}: {helm}");
+            }
+        }
+        if let Some(f) = full {
+            let mut e = Editor { doc: f, ..Default::default() };
+            let i = r.below(e.doc.atoms.len().max(1));
+            if i < e.doc.atoms.len() {
+                let _ = crate::menus::context_layout(&e, crate::context_menu::Target::Atom(i), V::ZERO);
+                e.bio_act(crate::bio_display::BioAct::Contract(i));
+                assert_consistent(&e, &format!("round {round}: contract {helm}"));
+            }
+        }
+    }
+    assert!(residues > rounds / 4, "{residues} of {rounds} pasted as residues");
+}
+
+/// R14-4: hostile monomer library files and documents that carry monomer
+/// definitions. Mutated library text never panics the reader, the library
+/// builder or the Manager's listing; mutated `BondpaperMonomers` attributes
+/// and `.bond` monomer lists never panic opening, Copy As HELM or saving,
+/// and a document that opens saves and opens again.
+#[test]
+fn r14_4_monomer_files_and_document_monomers_never_panic() {
+    use crate::monomer_libs::{self as libs, LibrarySetting, Source};
+    let rounds: usize = std::env::var("FUZZ_R14_4").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let mut r = Rng(0x0144_0bad);
+    libs::reset_test_state();
+    let entry = |sym: &str, smiles: &str| {
+        crate::monomer_manager::Draft {
+            symbol: sym.into(),
+            smiles: smiles.into(),
+            caps: vec![(1, "H".into()), (2, "O".into())],
+            ..Default::default()
+        }
+        .entry(None, 1)
+        .unwrap()
+    };
+    let base = vec![entry("BpFz", "[*:1]NC(C)(CC)C(=O)[*:2]"), entry("BpFy", "[*:1]NC1(CC1)C(=O)[*:2]")];
+    let text = libs::file_text(&base).unwrap();
+    const NOISE: &[char] = &['"', '{', '}', '[', ']', ',', ':', '*', '1', '2', 'R', 'H', 'O', 'N', '(', ')', '=', '@', 'x', ' ', '\n', '\\', 'é', '9'];
+    let mutate = |r: &mut Rng, s: &str| -> String {
+        let mut cs: Vec<char> = s.chars().collect();
+        for _ in 0..1 + r.below(4) {
+            let at = r.below(cs.len() + 1);
+            match r.below(3) {
+                0 if at < cs.len() => {
+                    cs.remove(at);
+                }
+                1 if at < cs.len() => cs[at] = NOISE[r.below(NOISE.len())],
+                _ => cs.insert(at, NOISE[r.below(NOISE.len())]),
+            }
+        }
+        cs.into_iter().collect()
+    };
+    let dir = std::env::temp_dir().join(format!("bondpaper_fuzz_r14_4_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("lib.json");
+    // A document that carries both monomers.
+    std::fs::write(&file, &text).unwrap();
+    libs::save_settings(vec![LibrarySetting::new("Fuzz", Source::User(file.clone()))]);
+    let labels = ["Ala".to_string(), "BpFz".to_string(), "BpFy".to_string(), "Gly".to_string()];
+    let doc = crate::biopoly::build(&labels, V::ZERO, &crate::biopoly::BioDisplay::default()).unwrap();
+    let cdxml = doc.cdxml();
+    assert!(cdxml.contains("BondpaperMonomers"));
+    let bond = String::from_utf8(crate::savefmt::encode(&doc, "bond", false, "").unwrap()).unwrap();
+    for round in 0..rounds {
+        libs::reset_test_state();
+        match r.below(3) {
+            0 => {
+                let t = mutate(&mut r, &text);
+                std::fs::write(&file, &t).unwrap();
+                let lib = libs::save_settings(vec![
+                    LibrarySetting::new("Built-in", Source::BuiltIn),
+                    LibrarySetting::new("Fuzz", Source::User(file.clone())),
+                    LibrarySetting::new("Document", Source::Document),
+                ]);
+                if let Ok(list) = libs::parse_entries(&t) {
+                    // What reads writes out and reads back the same.
+                    let again = libs::file_text(&list).unwrap();
+                    assert_eq!(libs::parse_entries(&again).unwrap(), list, "round {round}");
+                }
+                let _ = crate::monomer_manager::rows();
+                for m in lib.monomers.iter().filter(|m| m.symbol.starts_with("Bp")) {
+                    let _ = crate::helm_build::structure(&format!("PEPTIDE1{{A.{}.G}}$$$$V2.0", m.helm_id()), lib);
+                }
+            }
+            1 => {
+                // A mutated carried definition in CDXML.
+                let Some(s) = cdxml.find("BondpaperMonomers=\"") else { continue };
+                let start = s + "BondpaperMonomers=\"".len();
+                let end = start + cdxml[start..].find('"').unwrap();
+                let attr = mutate(&mut r, &cdxml[start..end]).replace('"', "&quot;").replace('<', "&lt;");
+                let t = format!("{}{}{}", &cdxml[..start], attr, &cdxml[end..]);
+                if let Ok(d) = Doc::parse(&t, "cdxml") {
+                    let _ = crate::biopoly::helm_of(&d);
+                    let back = Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|e| panic!("round {round}: {e}"));
+                    assert_eq!(back.atoms.len(), d.atoms.len(), "round {round}");
+                }
+            }
+            _ => {
+                let t = mutate(&mut r, &bond);
+                if let Ok(d) = Doc::parse(&t, "bond") {
+                    let _ = crate::biopoly::helm_of(&d);
+                    let out = crate::savefmt::encode(&d, "bond", false, "").unwrap();
+                    Doc::parse(&String::from_utf8(out).unwrap(), "bond").unwrap_or_else(|e| panic!("round {round}: {e}"));
+                }
+            }
+        }
+    }
+    // The untouched document opens with the library gone and copies as HELM.
+    libs::reset_test_state();
+    let d = Doc::parse(&cdxml, "cdxml").unwrap();
+    assert_eq!(crate::biopoly::helm_of(&d).unwrap(), "PEPTIDE1{A.[BpFz].[BpFy].G}$$$$V2.0");
+    libs::reset_test_state();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// R14-5: random sessions with the Monomers window's defaults, filters and
+/// BLOBs never panic; every HELM Bondpaper copies parses, and a chain of
+/// residues with a BLOB pastes back to the same HELM.
+#[test]
+fn r14_5_blobs_defaults_and_filters_never_panic() {
+    use crate::biopoly;
+    use crate::monomer_window::{palette, BackboneFilter, StereoFilter};
+    use crate::monomers::PolymerType;
+    let rounds = std::env::var("FUZZ_R14_5").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut r = Rng(0x5EED_1405);
+    let lib = crate::monomers::global();
+    let parts: Vec<&crate::monomers::Monomer> = lib.monomers.iter().filter(|m| crate::monomer_window::part_of(m).is_some()).collect();
+    let blobs = ["Bead", "Resin", "Surface", "Antibody", "Protein", "Particle", "My blob"];
+    for round in 0..rounds {
+        let mut e = Editor { tool: Tool::Monomer, ..Default::default() };
+        let mut log = vec![];
+        for _ in 0..3 + r.below(10) {
+            match r.below(9) {
+                0..=3 => {
+                    e.bio.set = r.below(3);
+                    let c = b"ACGTUKDEW"[r.below(9)] as char;
+                    log.push(format!("set {} type {c}", e.bio.set));
+                    e.error = None;
+                    e.hotkey_char(c);
+                }
+                4 => {
+                    let m = parts[r.below(parts.len())];
+                    let kind = [crate::sequence::Kind::Rna, crate::sequence::Kind::Dna][r.below(2)];
+                    log.push(format!("default {} on {kind:?}", m.symbol));
+                    let _ = e.bio.nucleotide.set(kind, m);
+                    assert!(e.bio.nucleotide.rna.valid() && e.bio.nucleotide.dna.valid(), "round {round} {log:?}");
+                }
+                5 | 6 => {
+                    e.bio.set = 4;
+                    e.bio.monomer = blobs[r.below(blobs.len())].into();
+                    let res: Vec<usize> = (0..e.doc.atoms.len()).filter(|&i| biopoly::is_residue(&e.doc, i)).collect();
+                    let cursor = if res.is_empty() || r.below(4) == 0 { None } else { Some(res[r.below(res.len())]) };
+                    e.bio.cursor.set(cursor);
+                    log.push(format!("blob {} at {cursor:?}", e.bio.monomer));
+                    let mut d = e.doc.clone();
+                    biopoly::gesture(&e, &mut d, vec2(r.f(-200., 200.), r.f(-200., 200.)));
+                    e.doc = d;
+                }
+                7 => {
+                    let format = ["cdxml", "bond"][r.below(2)];
+                    log.push(format!("save {format}"));
+                    let text = String::from_utf8(crate::savefmt::encode(&e.doc, format, true, "").unwrap()).unwrap();
+                    let n = crate::blob::blobs(&e.doc).len();
+                    e.doc = Doc::parse(&text, format).unwrap_or_else(|err| panic!("round {round} {log:?}: {err}"));
+                    assert_eq!(crate::blob::blobs(&e.doc).len(), n, "round {round} {log:?}");
+                }
+                _ => {
+                    let q: String = (0..r.below(3)).map(|_| b"aAdlG1 "[r.below(7)] as char).collect();
+                    let s = StereoFilter::ALL[r.below(3)];
+                    let b = BackboneFilter::ALL[r.below(4)];
+                    let all = palette(lib, PolymerType::Peptide, &q, StereoFilter::All, BackboneFilter::All, usize::MAX).len();
+                    assert!(palette(lib, PolymerType::Peptide, &q, s, b, usize::MAX).len() <= all);
+                }
+            }
+            assert_consistent(&e, &format!("round {round} {log:?}"));
+            let _ = e.doc.analyze();
+            let _ = crate::blob::marks(&e.doc);
+            if let Ok(h) = crate::biopolymer::helm_text(&e.doc) {
+                let parsed = crate::helm::Helm::parse(&h).unwrap_or_else(|err| panic!("round {round} {log:?}: {h}: {err}"));
+                // A single peptide chain with its BLOBs pastes back the same.
+                let one = parsed.polymers.iter().filter(|p| p.kind != PolymerType::Blob).count() == 1
+                    && parsed.polymers.iter().any(|p| p.kind == PolymerType::Blob)
+                    && parsed.polymers.iter().all(|p| matches!(p.kind, PolymerType::Peptide | PolymerType::Blob));
+                if one {
+                    if let Ok((p, true)) = crate::residue_lib::paste(&h, &Doc::default()) {
+                        assert_eq!(crate::biopolymer::helm_text(&p).ok().as_deref(), Some(h.as_str()), "round {round} {log:?}");
+                    }
+                }
+            }
+        }
+    }
+    // Hostile HELM with BLOBs pastes or reports an error.
+    for _ in 0..400 {
+        let pieces = ["PEPTIDE1{A.K.G}", "RNA1{R(A)P.R(C)}", "BLOB1{Bead}", "BLOB2{}", "BLOB3{x y}", "CHEM1{[PEG2]}"];
+        let links = ["PEPTIDE1,BLOB1,3:R2-?:?", "PEPTIDE1,BLOB1,2:R3-?:?", "BLOB1,PEPTIDE1,?:?-1:R1", "BLOB1,BLOB3,?:?-?:?", "PEPTIDE1,BLOB1,9:R3-?:?", "RNA1,BLOB1,1:R1-?:?", "PEPTIDE1,BLOB3,1:R9-?:?"];
+        let ps: Vec<&str> = (0..1 + r.below(3)).map(|_| pieces[r.below(pieces.len())]).collect();
+        let ls: Vec<&str> = (0..r.below(3)).map(|_| links[r.below(links.len())]).collect();
+        let text = format!("{}${}$$$V2.0", ps.join("|"), ls.join("|"));
+        if let Ok((d, _)) = crate::residue_lib::paste(&text, &Doc::default()) {
+            let _ = crate::biopolymer::helm_text(&d);
+            let _ = d.analyze();
+        }
+    }
+}
+
+/// R14-2: biopolymers with random bridges, second links, line breaks and
+/// Linear Peptide round-trip through CDXML and CDX in the reference
+/// program's form (no private attribute but the root markers, the same
+/// HELM and formula), and damaged `BondOrdering`, connection points and
+/// duplicate bonds are read without panicking.
+#[test]
+fn r14_2_biopolymer_forms_never_panic() {
+    use crate::biopoly;
+    let rounds = std::env::var("FUZZ_R14_2").ok().and_then(|v| v.parse().ok()).unwrap_or(80);
+    let mut r = Rng(0x5EED_1402);
+    let ctx = Context::default();
+    let codes = b"AGKDECSTVLFY";
+    let mut bridged = 0;
+    for round in 0..rounds {
+        let n = 2 + r.below(9);
+        let seq: String = (0..n).map(|_| codes[r.below(codes.len())] as char).collect();
+        let mut d = r12r_peptide(&seq);
+        let mut log = vec![seq.clone()];
+        // Up to two bridges on free points.
+        for _ in 0..r.below(3) {
+            let c = biopoly::chain_at(&d, biopoly::chains(&d)[0].residues[0]).unwrap();
+            let (a, b) = (c.residues[r.below(c.len())], c.residues[r.below(c.len())]);
+            if a == b {
+                continue;
+            }
+            let (pa, pb) = (biopoly::attachment_points(&d, a), biopoly::attachment_points(&d, b));
+            if pa.is_empty() || pb.is_empty() {
+                continue;
+            }
+            let (ra, rb) = (pa[r.below(pa.len())].r, pb[r.below(pb.len())].r);
+            let mut t = d.clone();
+            let made = if t.find(a, b).is_some() { crate::helm_extra::add_also(&mut t, a, ra, b, rb, &[]) } else { biopoly::cross_link_at(&mut t, a, ra, b, rb) };
+            if made.is_ok() && crate::helm_read::helm_of(&t).is_ok() {
+                log.push(format!("link {a}:R{ra}-{b}:R{rb}"));
+                d = t;
+                bridged += 1;
+            }
+        }
+        let mut e = Editor { doc: d, ..Default::default() };
+        let c = biopoly::chains(&e.doc)[0].clone();
+        match r.below(4) {
+            0 if !c.cyclic && c.len() > 2 => {
+                e.selection.atoms = vec![c.residues[r.below(c.len() - 1)]];
+                e.exec(Cmd::BioLineBreak, &ctx);
+                log.push("break".into());
+            }
+            1 => {
+                e.selection.atoms = vec![c.residues[0]];
+                e.exec(Cmd::BioLinearPeptide, &ctx);
+                log.push("linear".into());
+            }
+            _ => {}
+        }
+        let d = e.doc.clone();
+        let helm = crate::helm_read::helm_of(&d).ok();
+        let f = crate::labels::expanded(&d).analyze().formula();
+        let xml = d.cdxml();
+        let mut rest = xml.as_str();
+        while let Some(at) = rest.find(" Bondpaper") {
+            let name: String = rest[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            assert!(crate::clean_attrs::ROOT_MARKERS.contains(&name.as_str()), "round {round} {log:?}: {name}");
+            rest = &rest[at + 1..];
+        }
+        for (how, back) in [("cdxml", Doc::parse(&xml, "cdxml")), ("cdx", d.to_cdx().and_then(|b| Doc::from_cdx(&b)))] {
+            let back = back.unwrap_or_else(|err| panic!("round {round} {log:?} {how}: {err}"));
+            assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "round {round} {log:?} {how}");
+            assert_eq!(crate::helm_read::helm_of(&back).ok(), helm, "round {round} {log:?} {how}");
+            let bc = biopoly::chains(&back);
+            assert_eq!(bc.len(), 1, "round {round} {log:?} {how}");
+            assert_eq!(crate::bio_display::of_chain(&back, &bc[0]).linear, crate::bio_display::of_chain(&d, &c).linear, "round {round} {log:?} {how}");
+        }
+        // Damage: BondOrdering values, connection points, duplicated bonds.
+        for _ in 0..4 {
+            let mut t = xml.clone();
+            match r.below(5) {
+                0 => t = t.replacen("BondOrdering=\"", &format!("BondOrdering=\"{} ", ["0", "x", "-3", "999999", "92"][r.below(5)]), 1 + r.below(3)),
+                1 => t = t.replace("BondOrdering=\"", "BondOrdering=\"0 0 0 "),
+                2 => t = t.replacen(r#" NodeType="ExternalConnectionPoint""#, "", 1 + r.below(4)),
+                3 => {
+                    if let Some(at) = t.find("<b id=") {
+                        let end = t[at..].find("/>").map(|x| x + at + 2).unwrap_or(at);
+                        let dup = t[at..end].replacen("<b id=\"", "<b id=\"8", 1);
+                        t.insert_str(end, &dup);
+                    }
+                }
+                _ => {
+                    let k = r.below(t.len().max(1));
+                    if t.is_char_boundary(k) {
+                        t.insert_str(k, "<n id=\"7\"/>");
+                    }
+                }
+            }
+            if let Ok(back) = Doc::parse(&t, "cdxml") {
+                assert!(back.clone().validate().is_ok(), "round {round} {log:?}");
+                for k in 0..back.bonds.len() {
+                    if let Some((a, b)) = back.meta(k).also {
+                        assert!((1..=3).contains(&a) && (1..=3).contains(&b), "round {round} {log:?}: also {a},{b}");
+                    }
+                }
+                let _ = crate::labels::expanded(&back).analyze().formula();
+                let _ = crate::helm_read::helm_of(&back);
+                let _ = back.cdxml();
+            }
+        }
+    }
+    assert!(bridged > rounds / 10, "{bridged} links made");
+}
+
+/// R14 wave 2: random sessions of inserts, prepends, BLOBs at chain ends,
+/// terminal-group toggles, clean-ups, replaces and side-chain merges (into
+/// library or new document monomers) never panic, and whenever Copy As
+/// HELM reads the drawing, that HELM pasted back is the same molecule.
+#[test]
+fn r14_9_blob_ends_merges_and_replaces_stay_the_molecule() {
+    use crate::biopoly;
+    let rounds = std::env::var("FUZZ_R14_9").ok().and_then(|v| v.parse().ok()).unwrap_or(80);
+    let mut r = Rng(0x5EED_1409);
+    let ctx = eframe::egui::Context::default();
+    for round in 0..rounds {
+        crate::monomer_libs::reset_test_state();
+        let mut e = Editor { tool: Tool::Monomer, ..Default::default() };
+        let mut log = vec![];
+        for c in "AKGD".chars().take(2 + r.below(3)) {
+            e.hotkey_char(c);
+        }
+        for _ in 0..3 + r.below(9) {
+            e.error = None;
+            let res: Vec<usize> = (0..e.doc.atoms.len()).filter(|&i| biopoly::is_residue(&e.doc, i)).collect();
+            let pick = |r: &mut Rng| (!res.is_empty()).then(|| res[r.below(res.len())]);
+            match r.below(9) {
+                0 | 1 => {
+                    let c = b"AKGDSEW"[r.below(7)] as char;
+                    let at = pick(&mut r);
+                    log.push(format!("type {c} after {at:?}"));
+                    e.bio.set = 0;
+                    e.bio.cursor.set(at);
+                    e.hotkey_char(c);
+                }
+                2 => {
+                    if let Some(c) = pick(&mut r).and_then(|i| biopoly::chain_at(&e.doc, i)) {
+                        let pos = [0, c.len()][r.below(2)];
+                        log.push(format!("insert Phe at {pos}"));
+                        let mut d = e.doc.clone();
+                        if biopoly::insert(&mut d, &c, pos, "Phe").is_ok() {
+                            e.doc = d;
+                        }
+                    }
+                }
+                3 => {
+                    e.bio.set = 4;
+                    e.bio.monomer = ["Bead", "Resin", "Antibody"][r.below(3)].into();
+                    let at = pick(&mut r);
+                    log.push(format!("blob {} at {at:?}", e.bio.monomer));
+                    e.bio.cursor.set(at);
+                    let mut d = e.doc.clone();
+                    biopoly::gesture(&e, &mut d, vec2(r.f(-200., 200.), r.f(-200., 200.)));
+                    e.doc = d;
+                    e.bio.set = 0;
+                }
+                4 => {
+                    log.push("termini".into());
+                    e.exec(crate::commands::Cmd::BioTermini, &ctx);
+                }
+                5 => {
+                    log.push("clean up".into());
+                    e.selection.atoms = pick(&mut r).into_iter().collect();
+                    e.exec(crate::commands::Cmd::BioCleanUp, &ctx);
+                }
+                6 => {
+                    e.bio.set = 0;
+                    e.bio.monomer = ["W", "dA", "Aib", "G"][r.below(4)].into();
+                    e.selection.atoms = pick(&mut r).into_iter().collect();
+                    log.push(format!("replace {:?} with {}", e.selection.atoms, e.bio.monomer));
+                    e.bio_replace();
+                }
+                _ => {
+                    // A short side chain drawn on a residue, then merged.
+                    if let Some(i) = pick(&mut r) {
+                        let mut prev = i;
+                        let n = 1 + r.below(3);
+                        for k in 0..n {
+                            let p = e.doc.atoms[prev].p + vec2(r.f(-20., 20.), 26.);
+                            let a = e.doc.add(p, ["C", "C", "N", "O", "S"][r.below(5)]);
+                            e.doc.link(prev, a, 1);
+                            prev = a;
+                            let _ = k;
+                        }
+                        e.selection.atoms = vec![i];
+                        log.push(format!("merge {n} atoms on {}", e.doc.atoms[i].e));
+                        e.bio_merge();
+                    }
+                }
+            }
+            assert_consistent(&e, &format!("round {round} {log:?}"));
+            let _ = e.doc.analyze();
+            if let Ok(h) = crate::biopolymer::helm_text(&e.doc) {
+                crate::helm::Helm::parse(&h).unwrap_or_else(|err| panic!("round {round} {log:?}: {h}: {err}"));
+                if let Ok((p, true)) = crate::residue_lib::paste(&h, &Doc::default()) {
+                    assert_eq!(p.analyze().formula(), e.doc.analyze().formula(), "round {round} {log:?}: {h}");
+                }
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+// ------------------------------------------------------ review 14 probes
+
+/// Review 14: whether a `?` atom is an unknown monomer walked its run of
+/// `?` atoms scanning every bond at each step, for every atom: a drawing
+/// with a run of 1600 `?` labels took 3 s per `biopoly::chains` and 9 s per
+/// analysis (and the canvas asks every frame).
+#[test]
+fn review14_a_long_run_of_unknown_labels_stays_fast() {
+    for known_end in [false, true] {
+        let mut d = Doc::default();
+        let n = 1600;
+        for i in 0..n {
+            let a = d.add(vec2(i as f32 * 20., 0.), "?");
+            if i > 0 {
+                d.link(a - 1, a, 1);
+            }
+        }
+        if known_end {
+            let a = d.add(vec2(n as f32 * 20., 0.), "Ala");
+            d.link(a - 1, a, 1);
+        }
+        let t = std::time::Instant::now();
+        let chains = crate::biopoly::chains(&d);
+        eprintln!("{known_end} chains {:?}", t.elapsed());
+        let _ = d.analyze();
+        let took = t.elapsed();
+        eprintln!("{known_end} analyze {took:?}");
+        assert_eq!(chains.iter().map(|c| c.len()).sum::<usize>(), if known_end { n + 1 } else { 0 });
+        assert!(crate::helm_extra::is_unknown(&d, 0) == known_end);
+        // Was 12 s; now a few hundredths.
+        assert!(took < std::time::Duration::from_secs(3), "{known_end}: {took:?}");
+        // A label next to the run changed: the answer follows.
+        if known_end {
+            d.atoms[n].e = "C".into();
+            assert!(!crate::helm_extra::is_unknown(&d, 0));
+        }
+    }
+}
+
+/// Review 14: saving a document that carries many monomers looked each
+/// carried entry's label up again for every label of the drawing: 1000
+/// entries and 1000 other labels took 4.6 s per save (and per
+/// crash-recovery snapshot).
+#[test]
+fn review14_many_document_monomers_save_quickly() {
+    use crate::monomer_libs as libs;
+    libs::reset_test_state();
+    let n = 1000;
+    let entries: Vec<libs::Entry> = (0..n)
+        .map(|k| libs::Entry {
+            name: format!("Probe {k}"),
+            polymer: "PEPTIDE".into(),
+            role: "Backbone".into(),
+            symbol: format!("Zq{k}"),
+            natural: "X".into(),
+            smiles: format!("[*:1]NC({})C(=O)[*:2]", "C".repeat(1 + k % 5)),
+            rgroups: libs::rgroups(&[(1, "H".into()), (2, "O".into())]),
+            ..Default::default()
+        })
+        .collect();
+    let json = serde_json::to_string(&entries).unwrap();
+    let mut xml = format!(r#"<CDXML BondpaperMonomers="{}"><page><fragment>"#, crate::files::escape(&json));
+    for k in 0..n {
+        xml += &format!(r#"<n id="{}" p="{} 0" NodeType="GenericNickname"><t><s>Lab{k}</s></t></n>"#, k + 1, k * 20);
+    }
+    xml += "</fragment></page></CDXML>";
+    let t = std::time::Instant::now();
+    let d = Doc::parse(&xml, "cdxml").unwrap();
+    eprintln!("read {:?} monomers {}", t.elapsed(), d.monomers.len());
+    let mut d = d;
+    for k in 0..n {
+        d.add(vec2(k as f32 * 20., 50.), &format!("Lab{k}"));
+    }
+    let t = std::time::Instant::now();
+    let out = crate::savefmt::encode(&d, "cdxml", true, "").unwrap();
+    let took = t.elapsed();
+    eprintln!("save {took:?} {}", out.len());
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    let r = Doc::parse(&String::from_utf8_lossy(&out), "cdxml").unwrap();
+    assert_eq!(r.atoms.len(), d.atoms.len());
+    libs::reset_test_state();
+}
+
+/// A user library with one peptide monomer `symbol`, switched on.
+fn review14_user_library(tag: &str, symbol: &str) -> (std::path::PathBuf, Vec<crate::monomer_libs::LibrarySetting>) {
+    use crate::monomer_libs as libs;
+    libs::reset_test_state();
+    let dir = std::env::temp_dir().join(format!("bondpaper_review14_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lib.json");
+    let e = libs::Entry {
+        name: format!("{symbol} review"),
+        polymer: "PEPTIDE".into(),
+        role: "Backbone".into(),
+        symbol: symbol.into(),
+        natural: "G".into(),
+        smiles: "[*:1]NC(CC)(CC)C(=O)[*:2]".into(),
+        rgroups: libs::rgroups(&[(1, "H".into()), (2, "O".into())]),
+        ..Default::default()
+    };
+    libs::write_file(&path, &[e]).unwrap();
+    let mut v = libs::settings();
+    let at = v.len() - 1;
+    v.insert(at, libs::LibrarySetting::new("Review user", libs::Source::User(path.clone())));
+    libs::save_settings(v.clone());
+    assert!(crate::residue_lib::monomer_of(symbol).is_some());
+    (path, libs::settings())
+}
+
+/// Review 14: switching a user library off kept the monomers of the
+/// drawing Preferences was opened from only. Another open drawing and the
+/// undo history lost their residues (formula with R), and saving the other
+/// drawing lost the definitions.
+#[test]
+fn review14_library_off_keeps_the_monomers_of_every_open_drawing() {
+    use crate::monomer_libs as libs;
+    let (_, mut v) = review14_user_library("tabs", "BpZq");
+    let mut w = crate::workspace::Workspace::new();
+    w.tabs[0].paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[BpZq].G}$$$$V2.0").unwrap();
+    let mut b = Editor::default();
+    b.paste_text(Cmd::PasteHelm, "PEPTIDE1{G.[BpZq].C}$$$$V2.0").unwrap();
+    w.insert(b);
+    let fa = w.tabs[0].doc.analyze().formula();
+    let fb = w.tabs[1].doc.analyze().formula();
+    assert!(!fa.contains('R') && !fb.contains('R'), "{fa} {fb}");
+    // Drawing A: everything deleted (the undo history keeps it).
+    let gone = w.tabs[0].doc.clone();
+    w.tabs[0].change(Doc::default());
+    // Preferences in drawing A switches the user library off.
+    let before = crate::monomers::global();
+    let u = v.iter().position(|s| s.name == "Review user").unwrap();
+    v[u].enabled = false;
+    libs::keep_used(&w.tabs[0].doc);
+    libs::save_settings(v.clone());
+    w.keep_monomers(before);
+    assert_eq!(w.tabs[1].doc.analyze().formula(), fb, "the other drawing");
+    assert_eq!(gone.analyze().formula(), fa, "the undo history");
+    w.tabs[0].history(true);
+    assert_eq!(w.tabs[0].doc.analyze().formula(), fa, "after Undo");
+    let saved = crate::savefmt::encode(&w.tabs[1].doc, "cdxml", true, "").unwrap();
+    libs::reset_test_state();
+    let r = Doc::parse(&String::from_utf8_lossy(&saved), "cdxml").unwrap();
+    assert_eq!(r.analyze().formula(), fb, "the other drawing saved and reopened without the library");
+    // Forgotten document monomers are not brought back.
+    let (_, mut v) = review14_user_library("tabs2", "BpZr");
+    let mut e = Editor::default();
+    e.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[BpZr].G}$$$$V2.0").unwrap();
+    let before = crate::monomers::global();
+    let u = v.iter().position(|s| s.name == "Review user").unwrap();
+    v.remove(u);
+    libs::save_settings(v);
+    assert!(libs::keep_lost(&[&e.doc], before));
+    assert!(crate::residue_lib::monomer_of("BpZr").is_some());
+    let before = crate::monomers::global();
+    libs::clear_documents();
+    assert!(!libs::keep_lost(&[&e.doc], before));
+    assert!(crate::residue_lib::monomer_of("BpZr").is_none());
+    libs::reset_test_state();
+}
+
+
+/// Review 14: random sessions that switch a user library on and off, undo,
+/// redo, save and reopen through every format while other drawings are open,
+/// and open documents whose carried monomers are well-formed JSON but
+/// hostile (symbols of other monomers, of labels, of nothing; SMILES with
+/// no, one or many points, huge or invalid). Nothing panics; a drawing that
+/// had a formula keeps it through every library switch; whatever reads
+/// saves and reads back with the same atoms.
+#[test]
+fn review14_library_switches_and_hostile_document_monomers() {
+    use crate::monomer_libs as libs;
+    let rounds: usize = std::env::var("FUZZ_R14_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut r = Rng(0x0014_4e71);
+    const SYMBOLS: &[&str] = &["BpQa", "A", "G", "Ala", "?", "", " ", "D-Ala", "dA", "Lab", "NH2", "Ph", "BpQa ", "Bp\u{e9}", "BpQaBpQaBpQaBpQa", "R", "Xx_1", "[x]", "Bp\"q", "Cys", "OH", "Bead"];
+    const POLYMERS: &[&str] = &["PEPTIDE", "RNA", "CHEM", "BLOB", "peptide", "", "DNA"];
+    let big = format!("[*:1]N{}C(=O)[*:2]", "C(C)".repeat(400));
+    let smiles: Vec<String> = vec![
+        "[*:1]NC(CC)(CC)C(=O)[*:2]".into(),
+        "[*:1]NCC(=O)[*:2]".into(),
+        "NCC(=O)O".into(),
+        "[*:1]NCC(=O)[*:1]".into(),
+        "[*:1]N[C@@H](CS[*:3])C(=O)[*:2]".into(),
+        "[*:1][*:2]".into(),
+        "[*:1]NC(C[*:3])(C[*:4])C(=O)[*:2]".into(),
+        "((((".into(),
+        "".into(),
+        big,
+        "[*:1]N1CCC1C(=O)[*:2]".into(),
+        "[*:9]NCC(=O)[*:2]".into(),
+    ];
+    let caps: Vec<Vec<(u8, String)>> = vec![
+        vec![(1, "H".into()), (2, "O".into())],
+        vec![(1, "H".into()), (2, "H".into())],
+        vec![(1, "H".into())],
+        vec![],
+        vec![(1, "H".into()), (2, "O".into()), (3, "H".into())],
+        vec![(1, "Xx".into()), (2, "O".into())],
+    ];
+    let hostile = |r: &mut Rng| -> Vec<libs::Entry> {
+        (0..1 + r.below(4))
+            .map(|_| libs::Entry {
+                name: "hostile".into(),
+                polymer: POLYMERS[r.below(POLYMERS.len())].into(),
+                role: ["Backbone", "Branch", "", "Undefined"][r.below(4)].into(),
+                symbol: SYMBOLS[r.below(SYMBOLS.len())].into(),
+                natural: ["G", "", "X", "Ala"][r.below(4)].into(),
+                smiles: smiles[r.below(smiles.len())].clone(),
+                rgroups: libs::rgroups(&caps[r.below(caps.len())]),
+                deprecated: [None, Some(true), Some(false)][r.below(3)],
+                ..Default::default()
+            })
+            .collect()
+    };
+    for round in 0..rounds {
+        let (_, mut v) = review14_user_library(&format!("fz{}", round % 3), "BpQa");
+        let mut w = crate::workspace::Workspace::new();
+        let helms = ["PEPTIDE1{A.[BpQa].G}$$$$V2.0", "PEPTIDE1{C.[BpQa].[dA].C}$PEPTIDE1,PEPTIDE1,1:R3-4:R3$$$V2.0", "PEPTIDE1{[BpQa].?.G}$$$$V2.0"];
+        w.tabs[0].paste_text(Cmd::PasteHelm, helms[r.below(helms.len())]).unwrap();
+        let mut b = Editor::default();
+        b.paste_text(Cmd::PasteHelm, helms[r.below(helms.len())]).unwrap();
+        w.insert(b);
+        let mut log = vec![];
+        let formulas: Vec<String> = w.tabs.iter().map(|t| t.doc.analyze().formula()).collect();
+        for step in 0..6 {
+            let t = r.below(w.tabs.len());
+            match r.below(6) {
+                0 => {
+                    let before = crate::monomers::global();
+                    let u = v.iter().position(|s| s.name == "Review user").unwrap();
+                    v[u].enabled = !v[u].enabled;
+                    log.push(format!("library {}", v[u].enabled));
+                    libs::keep_used(&w.tabs[w.current].doc);
+                    libs::save_settings(v.clone());
+                    w.keep_monomers(before);
+                }
+                1 => {
+                    log.push(format!("undo {t}"));
+                    w.tabs[t].history(true);
+                }
+                2 => {
+                    log.push(format!("redo {t}"));
+                    w.tabs[t].history(false);
+                }
+                3 => {
+                    let ext = ["cdxml", "cdx", "bond"][r.below(3)];
+                    log.push(format!("resave {t} {ext}"));
+                    let bytes = crate::savefmt::encode(&w.tabs[t].doc, ext, true, "").unwrap();
+                    let d = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), ext) };
+                    let d = d.unwrap_or_else(|e| panic!("round {round} {log:?}: {e}"));
+                    w.tabs[t].change(d);
+                }
+                4 => {
+                    // A hostile document opened in a new tab.
+                    let entries = hostile(&mut r);
+                    let json = serde_json::to_string(&entries).unwrap();
+                    let mut d = w.tabs[t].doc.clone();
+                    d.monomers = entries;
+                    let ext = ["cdxml", "cdx", "bond"][r.below(3)];
+                    log.push(format!("hostile {ext} {json}"));
+                    let bytes = crate::savefmt::encode(&d, ext, true, "").unwrap();
+                    let bytes = if ext == "cdxml" {
+                        let mut s = String::from_utf8_lossy(&bytes).into_owned();
+                        if let Some(at) = s.find(" BondpaperMonomers=\"") {
+                            let start = at + " BondpaperMonomers=\"".len();
+                            let end = start + s[start..].find('"').unwrap();
+                            s.replace_range(at..end + 1, "");
+                        }
+                        s.replacen("<CDXML", &format!(r#"<CDXML BondpaperMonomers="{}""#, crate::files::escape(&json)), 1).into_bytes()
+                    } else {
+                        bytes
+                    };
+                    let opened = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), ext) };
+                    if let Ok(d) = opened {
+                        let _ = d.analyze();
+                        let _ = crate::biopoly::chains(&d);
+                        let _ = crate::biopoly::helm_of(&d);
+                        for x in ["cdxml", "cdx", "bond"] {
+                            let out = crate::savefmt::encode(&d, x, true, "").unwrap();
+                            let back = if x == "cdx" { Doc::from_cdx(&out) } else { Doc::parse(&String::from_utf8_lossy(&out), x) };
+                            let back = back.unwrap_or_else(|e| panic!("round {round} {log:?} {x}: {e}"));
+                            assert_eq!(back.atoms.len(), d.atoms.len(), "round {round} {log:?} {x}");
+                        }
+                        w.insert(Editor { doc: d, ..Default::default() });
+                    }
+                }
+                _ => {
+                    log.push(format!("expand/contract {t}"));
+                    let e = &mut w.tabs[t];
+                    if let Some(c) = crate::biopoly::chains(&e.doc).first().cloned() {
+                        e.selection = Default::default();
+                        e.selection.atoms = vec![c.residues[0]];
+                        e.bio_expand();
+                        e.selection = Default::default();
+                        e.bio_contract();
+                    }
+                }
+            }
+            let _ = step;
+            for (k, f) in formulas.iter().enumerate() {
+                let e = &w.tabs[k];
+                if !f.contains('R') && e.undo.is_empty() && e.redo.is_empty() {
+                    assert_eq!(&e.doc.analyze().formula(), f, "round {round} {log:?}: tab {k}");
+                }
+                let _ = crate::biopoly::helm_of(&e.doc);
+                assert_consistent(e, &format!("round {round} {log:?}"));
+            }
+        }
+    }
+    libs::reset_test_state();
+}
+
+/// Review 14: HELM edge cases with `?`, repeats, BLOBs, strands and CHEM
+/// linkers either paste and copy back the same through every format, or
+/// refuse with a message; the status line names a BLOB left out of the
+/// formula (a BLOB alone said "Pasted 0 residues").
+#[test]
+fn review14_helm_edge_cases_paste_or_refuse() {
+    crate::monomer_libs::reset_test_state();
+    for (h, ok) in [
+        ("PEPTIDE1{?}$$$$V2.0", false),
+        ("PEPTIDE1{A.?}$$$$V2.0", true),
+        ("PEPTIDE1{?.A}$$$$V2.0", true),
+        ("PEPTIDE1{[ac].?.[am]}$$$$V2.0", false),
+        ("PEPTIDE1{A'3'}$$$$V2.0", true),
+        ("PEPTIDE1{(A.G)'2-4'}$$$$V2.0", false),
+        ("PEPTIDE1{(A.?)'2'}$$$$V2.0", true),
+        ("RNA1{R(?)P.R(A)}$$$$V2.0", false),
+        ("RNA1{(R(A)P)'2'.R(C)}$$$$V2.0", true),
+        ("BLOB1{Bead}$$$$V2.0", true),
+        ("PEPTIDE1{A.G}|BLOB1{Bead}$PEPTIDE1,BLOB1,1:R1-?:?|PEPTIDE1,BLOB1,2:R2-?:?$$$V2.0", true),
+        ("PEPTIDE1{C.?.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0", true),
+        ("PEPTIDE1{A.G.?}$PEPTIDE1,PEPTIDE1,1:R1-3:R2$$$V2.0", true),
+        ("PEPTIDE1{C.G.C}|CHEM1{[SMCC]}$PEPTIDE1,CHEM1,1:R3-1:R1|PEPTIDE1,CHEM1,3:R3-1:R2$$$V2.0", true),
+        ("PEPTIDE1{(A)'10000'}$$$$V2.0", false),
+    ] {
+        let mut e = Editor::default();
+        let res = e.paste_text(Cmd::PasteHelm, h);
+        assert_eq!(res.is_ok(), ok, "{h}: {res:?}");
+        if !ok {
+            assert!(e.doc.atoms.is_empty(), "{h}");
+            continue;
+        }
+        if h.contains("BLOB") {
+            assert!(e.status.contains("BLOB Bead not in the formula") && !e.status.contains("0 residues"), "{h}: {}", e.status);
+        }
+        let f = e.doc.analyze().formula();
+        let copy = e.copy_as_text(Cmd::CopyHelm).unwrap_or_else(|err| panic!("{h}: {err}"));
+        for x in ["cdxml", "cdx", "bond"] {
+            let out = crate::savefmt::encode(&e.doc, x, true, "").unwrap();
+            let back = if x == "cdx" { Doc::from_cdx(&out) } else { Doc::parse(&String::from_utf8_lossy(&out), x) }.unwrap();
+            assert_eq!(back.analyze().formula(), f, "{h} via {x}");
+            let ee = Editor { doc: back, ..Default::default() };
+            assert_eq!(ee.copy_as_text(Cmd::CopyHelm).unwrap(), copy, "{h} via {x}");
+        }
+    }
+}
+
+/// Review 14: reading the attachment points of a bridge matched the
+/// residue node's inner fragment into the residue's structure scanning
+/// every bond for every candidate atom at every step: an 80-atom inner
+/// fragment against a large document monomer took 0.86 s per node (300
+/// side-chain carbons, 1.4 s at 380), so a file of such nodes hung.
+#[test]
+fn review14_a_hostile_residue_node_reads_quickly() {
+    use crate::monomer_libs as libs;
+    libs::reset_test_state();
+    let dir = std::env::temp_dir().join(format!("bondpaper_probe14_big_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lib.json");
+    let side = "C".repeat(380);
+    let e = libs::Entry {
+        name: "big".into(),
+        polymer: "PEPTIDE".into(),
+        role: "Backbone".into(),
+        symbol: "BpBig".into(),
+        natural: "C".into(),
+        smiles: format!("[*:1]NC({side}S[*:3])C(=O)[*:2]"),
+        rgroups: libs::rgroups(&[(1, "H".into()), (2, "O".into()), (3, "H".into())]),
+        ..Default::default()
+    };
+    libs::write_file(&path, &[e]).unwrap();
+    let mut v = libs::settings();
+    let at = v.len() - 1;
+    v.insert(at, libs::LibrarySetting::new("Big", libs::Source::User(path)));
+    libs::save_settings(v);
+    let mut ed = Editor::default();
+    ed.paste_text(Cmd::PasteHelm, "PEPTIDE1{[BpBig].G.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0").unwrap();
+    let xml = ed.doc.cdxml();
+    let t = std::time::Instant::now();
+    let d0 = Doc::parse(&xml, "cdxml").unwrap();
+    eprintln!("honest read {:?} {}", t.elapsed(), d0.analyze().formula());
+    let at = xml.find(">BpBig<").unwrap();
+    let nick = xml[..at].rfind("NodeType=\"Nickname\"").unwrap();
+    let node = xml[..nick].rfind("<n id=").unwrap();
+    let fs = node + xml[node..].find("<fragment").unwrap();
+    let fe = fs + xml[fs..].find("</fragment>").unwrap() + "</fragment>".len();
+    let mut frag = String::from(r#"<fragment id="8000">"#);
+    for k in 0..80 {
+        frag += &format!(r#"<n id="{}" p="0 0"/>"#, 8001 + k);
+        if k > 0 {
+            frag += &format!(r#"<b id="{}" B="{}" E="{}"/>"#, 8200 + k, 8000 + k, 8001 + k);
+        }
+    }
+    frag += r#"<n id="8100" p="0 0" NodeType="ExternalConnectionPoint"/><b id="8300" B="8080" E="8100"/></fragment>"#;
+    let hostile = format!("{}{}{}", &xml[..fs], frag, &xml[fe..]);
+    let t = std::time::Instant::now();
+    let d = Doc::parse(&hostile, "cdxml").unwrap();
+    let took = t.elapsed();
+    eprintln!("hostile read {took:?}");
+    assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+    assert_eq!(d.atoms.len(), d0.atoms.len());
+    // The honest file's bridge still reads at its points.
+    assert_eq!(Editor { doc: d0, ..Default::default() }.copy_as_text(Cmd::CopyHelm).unwrap(), "PEPTIDE1{[BpBig].G.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0");
+    libs::reset_test_state();
+}
+
+/// Review 14: Merge Side Chains names its document monomers `Lys1`, `Lys2`
+/// … afresh in every session, so two documents made on different days both
+/// carried a `Lys1` with different structures. Opened in one session, the
+/// second read as the first one's structure (a status note only), and
+/// saving it replaced its own definition for good. The second now keeps its
+/// chemistry under a free symbol.
+#[test]
+fn review14_two_documents_with_the_same_merged_symbol_keep_their_chemistry() {
+    use crate::monomer_libs as libs;
+    // H-Ala-Lys-Gly-OH with `n` carbons drawn on the Lys side chain, merged.
+    let merged = |n: usize| -> (Doc, String, Vec<Vec<u8>>) {
+        libs::reset_test_state();
+        let mut e = Editor::default();
+        e.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.K.G}$$$$V2.0").unwrap();
+        let lys = crate::biopoly::chains(&e.doc)[0].residues[1];
+        let mut prev = lys;
+        for k in 0..n {
+            let p = e.doc.atoms[prev].p + vec2(10. * k as f32, 30.);
+            let c = e.doc.add(p, "C");
+            e.doc.link(prev, c, 1);
+            prev = c;
+        }
+        e.selection.atoms = vec![lys];
+        e.bio_merge();
+        assert!(e.error.is_none(), "{:?}", e.error);
+        let c = crate::biopoly::chains(&e.doc)[0].clone();
+        assert_eq!(e.doc.atoms[c.residues[1]].e, "Lys1");
+        let f = e.doc.analyze().formula();
+        let files = ["cdxml", "cdx", "bond"].iter().map(|x| crate::savefmt::encode(&e.doc, x, true, "").unwrap()).collect();
+        (e.doc, f, files)
+    };
+    let (_, fa, files_a) = merged(1);
+    let (_, fb, files_b) = merged(2);
+    assert_eq!((fa.as_str(), fb.as_str()), ("C12H24N4O4", "C13H26N4O4"));
+    let read = |ext: &str, bytes: &[u8]| if ext == "cdx" { Doc::from_cdx(bytes).unwrap() } else { Doc::parse(&String::from_utf8_lossy(bytes), ext).unwrap() };
+    for (k, ext) in ["cdxml", "cdx", "bond"].into_iter().enumerate() {
+        let (fa_bytes, fb_bytes) = (&files_a[k], &files_b[k]);
+        libs::reset_test_state();
+        let ra = read(ext, fa_bytes);
+        let _ = libs::take_notes();
+        let rb = read(ext, fb_bytes);
+        let notes = libs::take_notes();
+        assert_eq!(ra.analyze().formula(), fa, "{ext}: the first document");
+        assert_eq!(rb.analyze().formula(), fb, "{ext}: the second document");
+        assert!(notes.iter().any(|n| n.contains("it is Lys2 here")), "{ext}: {notes:?}");
+        let ha = Editor { doc: ra.clone(), ..Default::default() }.copy_as_text(Cmd::CopyHelm).unwrap();
+        let hb = Editor { doc: rb.clone(), ..Default::default() }.copy_as_text(Cmd::CopyHelm).unwrap();
+        assert_eq!((ha.as_str(), hb.as_str()), ("PEPTIDE1{A.[Lys1].G}$$$$V2.0", "PEPTIDE1{A.[Lys2].G}$$$$V2.0"), "{ext}");
+        // Opened again in the same session: the same symbol, no third one.
+        let rb2 = read(ext, fb_bytes);
+        assert_eq!(rb2.atoms.iter().map(|x| &x.e).collect::<Vec<_>>(), rb.atoms.iter().map(|x| &x.e).collect::<Vec<_>>(), "{ext}");
+        assert!(crate::residue_lib::monomer_of("Lys3").is_none(), "{ext}");
+        // Saved again and opened alone, the second keeps its structure.
+        let again = crate::savefmt::encode(&rb, ext, true, "").unwrap();
+        libs::reset_test_state();
+        assert_eq!(read(ext, &again).analyze().formula(), fb, "{ext}: the second document resaved");
+        // The same document twice changes nothing.
+        libs::reset_test_state();
+        let once = read(ext, fa_bytes);
+        let twice = read(ext, fa_bytes);
+        assert_eq!(once.atoms.iter().map(|x| &x.e).collect::<Vec<_>>(), twice.atoms.iter().map(|x| &x.e).collect::<Vec<_>>(), "{ext}");
+    }
+    libs::reset_test_state();
+}
+
+
+/// Review 14: a BLOB on the side chain of a chain's first or last residue
+/// read as joined at that end once the end had no terminus label: hiding
+/// the termini (a display setting) changed the formula and Copy As HELM's
+/// `R3` to `R2` or `R1`, and so did pasting such HELM into a document with
+/// the termini hidden, or placing the BLOB there with the Monomer tool.
+#[test]
+fn review14_a_side_chain_blob_on_an_end_residue_stays_on_the_side_chain() {
+    crate::monomer_libs::reset_test_state();
+    let hide = |d: &mut Doc| {
+        let old = d.display.bio.clone();
+        d.display.bio.termini = false;
+        crate::bio_display::doc_changed(d, &old);
+    };
+    for h in [
+        "PEPTIDE1{G.K}|BLOB1{Bead}$PEPTIDE1,BLOB1,2:R3-?:?$$$V2.0",
+        "PEPTIDE1{K.G}|BLOB1{Bead}$PEPTIDE1,BLOB1,1:R3-?:?$$$V2.0",
+        "PEPTIDE1{K}|BLOB1{Bead}$PEPTIDE1,BLOB1,1:R3-?:?$$$V2.0",
+        "PEPTIDE1{G.K}|BLOB1{Bead}$PEPTIDE1,BLOB1,2:R2-?:?$$$V2.0",
+    ] {
+        let mut e = Editor::default();
+        e.paste_text(Cmd::PasteHelm, h).unwrap();
+        let f = e.doc.analyze().formula();
+        assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), h);
+        hide(&mut e.doc);
+        assert_eq!(e.doc.analyze().formula(), f, "{h}: termini hidden");
+        assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), h, "{h}: termini hidden");
+        // Pasted into a document whose termini are hidden.
+        let mut e = Editor::default();
+        hide(&mut e.doc);
+        e.paste_text(Cmd::PasteHelm, h).unwrap();
+        assert_eq!(e.doc.analyze().formula(), f, "{h}: pasted with the termini hidden");
+        assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), h, "{h}: pasted with the termini hidden");
+    }
+    // The Monomer tool on the first residue's side chain, termini hidden.
+    let mut e = Editor::default();
+    e.paste_text(Cmd::PasteHelm, "PEPTIDE1{K.G}$$$$V2.0").unwrap();
+    hide(&mut e.doc);
+    let k = crate::biopoly::chains(&e.doc)[0].residues[0];
+    crate::blob::place(&mut e.doc, Some(k), V::ZERO, "Bead").unwrap();
+    assert_eq!(e.copy_as_text(Cmd::CopyHelm).unwrap(), "PEPTIDE1{K.G}|BLOB1{Bead}$PEPTIDE1,BLOB1,1:R3-?:?$$$V2.0");
 }

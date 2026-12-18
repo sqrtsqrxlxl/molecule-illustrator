@@ -117,9 +117,19 @@ impl Doc {
             // JCAMP-DX spectra and CIF crystal structures (R6-6).
             "jdx" | "dx" | "jcamp" => crate::spectrum::doc_from_jcamp(s)?,
             "cif" => crate::cif::read(s)?,
-            "bond" => serde_json::from_str(s).map_err(|e| e.to_string())?,
+            "bond" => {
+                // Label structures defined by a file it was read from (R14-0).
+                crate::nickname_read::register_from_bond(s);
+                serde_json::from_str(s).map_err(|e| e.to_string())?
+            }
             _ => return Err("Open a .bond, .cdxml or .mol file".into()),
         };
+        // The monomers a .bond document carries (R14-4; CDXML registers
+        // them before its nodes are read).
+        let mut d = d;
+        if ext == "bond" {
+            crate::monomer_libs::register_doc(&mut d);
+        }
         let mut d = d.validate()?;
         // The state a ChemDraw document was opened in (R9-R).
         if ext == "cdxml" {
@@ -257,6 +267,8 @@ impl Doc {
             .filter(|b| b.is_finite() && *b > 0.)
             .unwrap_or(30.);
         let mut d = Self::default();
+        // Monomers the document carries, before any residue node (R14-4).
+        let renames = crate::monomer_libs::read_root(root, &mut d);
         let mut map = HashMap::new();
         let colors = crate::captions::palette(root);
         let mut nested = Vec::new();
@@ -280,6 +292,11 @@ impl Doc {
             match n.tag_name().name() {
                 "n" => {
                     let mut label = crate::exchange_labels::node_label(n);
+                    // A residue whose label is unknown here is read from
+                    // the structure inside its node (R14-0).
+                    if label.is_none() {
+                        label = crate::nickname_read::label_from_inner(n);
+                    }
                     if label.is_none() && n.attribute("NodeType") == Some("Fragment") {
                         // A one-port expanded group is expanded; others (a
                         // residue joined on two sides) keep their label.
@@ -561,7 +578,11 @@ impl Doc {
                 Err(_) => crate::exchange::bond_kind(n.attribute("Order").unwrap_or(""), "", "").unwrap_or((1, false)),
             };
             if a == b || d.bonds.iter().any(|x| (x.0, x.1) == (a, b) || (x.0, x.1) == (b, a)) {
-                skipped.add("bond");
+                // A second link between two residues (R14-2) is kept on
+                // the first bond.
+                if a == b || !crate::bio_forms::duplicate_bond(n, &mut d, a, b) {
+                    skipped.add("bond");
+                }
                 continue;
             }
             if reverse {
@@ -623,7 +644,12 @@ impl Doc {
         crate::highlight_xml::read(root, &mut d, &map, &colors);
         crate::residue_labels::read(root, &mut d, &map);
         crate::biopoly::read(root, &mut d);
+        // Residues of carried monomers renamed on a clash (review 14).
+        crate::monomer_libs::relabel(&mut d, &renames);
         crate::bio_display::read(root, &mut d, &map);
+        // Bridge points and layout in the reference program's form (R14-2).
+        crate::bio_forms::read(root, &mut d, &map);
+        crate::blob::read(root, &mut d, &map);
         for &k in paired_away.iter().rev() {
             crate::groups::remove_object(&mut d, crate::groups::Kind::Figure, k)
         }

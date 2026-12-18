@@ -256,6 +256,8 @@ pub struct Editor {
     pub bio: crate::biopoly::BioState,
     /// File ▸ Biomolecule Editor (R13-7, `crate::bio_editor`).
     pub bio_editor: crate::bio_editor::BioEditor,
+    /// Monomer Manager and Preferences ▸ Monomer Libraries (R14-4).
+    pub monomer_manager: crate::monomer_manager::Manager,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -330,6 +332,7 @@ impl Default for Editor {
             preview3d: Default::default(),
             bio: Default::default(),
             bio_editor: Default::default(),
+            monomer_manager: Default::default(),
         }
     }
 }

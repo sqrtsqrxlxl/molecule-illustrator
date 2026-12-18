@@ -127,12 +127,18 @@ pub fn residue_kind(label: &str) -> Option<PolymerType> {
 
 /// True when atom `i` of `d` is drawn as one monomer.
 pub fn is_residue(d: &Doc, i: usize) -> bool {
-    d.atoms.get(i).and_then(|a| residue_kind(&a.e)).is_some()
+    d.atoms.get(i).and_then(|a| residue_kind(&a.e)).is_some() || crate::helm_extra::is_unknown(d, i)
 }
 
 /// Labels Bondpaper writes at the ends of a sequence; the first is the N
 /// (or 5') end, the rest close the other end.
-const TERMINI: &[&str] = &["H", "OH", "NH2", "OMe", "OEt", "NH-NH2"];
+const TERMINI: &[&str] = &["H", "OH", "NH2", "OMe", "OEt", "NH-NH2", "Ac"];
+
+/// True for a terminus label that closes the N (or 5') end: the free amine's
+/// H, or an N-acetyl cap ("Ac", HELM `[ac]`, R14-0).
+pub(crate) fn n_end_label(e: &str) -> bool {
+    e == "H" || e == "Ac"
+}
 
 fn is_terminus(d: &Doc, i: usize) -> bool {
     TERMINI.contains(&d.atoms[i].e.as_str()) && degree(d, i) == 1
@@ -182,7 +188,7 @@ impl Chain {
 /// bonds. Side-chain cross-links (a disulfide between two residues that
 /// are not neighbours in the chain) are not followed.
 pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
-    let kind = residue_kind(&d.atoms.get(start)?.e)?;
+    let kind = residue_kind(&d.atoms.get(start)?.e).or_else(|| crate::helm_extra::unknown_kind(d, start))?;
     // Backbone neighbours: residues of the same kind, nearest first; a
     // residue with more than two residue neighbours keeps the two whose
     // bond is the chain (the cross-link is the extra one).
@@ -262,8 +268,8 @@ pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
             res[1..].reverse()
         }
     } else {
-        let head = end_term(res[0]).map(|t| d.atoms[t].e.as_str() == "H");
-        let tail = end_term(*res.last().unwrap()).map(|t| d.atoms[t].e.as_str() == "H");
+        let head = end_term(res[0]).map(|t| n_end_label(&d.atoms[t].e));
+        let tail = end_term(*res.last().unwrap()).map(|t| n_end_label(&d.atoms[t].e));
         // A strand says its direction by its residue forms or by a
         // 5'-phosphate's OH cap (R13-0), not by the peptide rule below.
         let strand = (kind == PolymerType::Rna).then(|| crate::strand_forms::direction(d, &res, head, tail)).flatten();
@@ -277,7 +283,14 @@ pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
             (_, Some(true)) => true,
             (Some(false), None) => true,
             (None, Some(false)) => false,
-            _ => res[0] > *res.last().unwrap(),
+            // No termini (hidden): the backbone bonds' direction when they
+            // all agree (every bond the editor makes runs N-side to C-side,
+            // so a residue prepended to such a chain, which has the highest
+            // atom index, still reads first), else the lower atom index.
+            _ => match unanimous(d, &res) {
+                Some(forward) => !forward,
+                None => res[0] > *res.last().unwrap(),
+            },
         };
         if flip {
             res.reverse()
@@ -288,7 +301,7 @@ pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
     } else if res.len() == 1 {
         // Both termini hang off the one residue: the "H" is the N end.
         let ts: Vec<usize> = neighbors(d, res[0]).into_iter().filter(|&j| is_terminus(d, j)).collect();
-        let n = ts.iter().copied().find(|&j| d.atoms[j].e == "H");
+        let n = ts.iter().copied().find(|&j| n_end_label(&d.atoms[j].e));
         let c = ts.iter().copied().find(|&j| Some(j) != n);
         (n, c)
     } else {
@@ -301,6 +314,15 @@ pub fn chain_at(d: &Doc, start: usize) -> Option<Chain> {
         cyclic,
         kind,
     })
+}
+
+/// `Some(true)` when every backbone bond of the open chain `res` is stored
+/// from the earlier residue to the later one, `Some(false)` when every one
+/// runs the other way, `None` otherwise (or for one residue).
+fn unanimous(d: &Doc, res: &[usize]) -> Option<bool> {
+    let mut dirs = res.windows(2).map(|w| d.bonds.iter().find(|x| (x.0 == w[0] && x.1 == w[1]) || (x.0 == w[1] && x.1 == w[0])).map(|x| x.0 == w[0]));
+    let first = dirs.next()??;
+    dirs.all(|x| x == Some(first)).then_some(first)
 }
 
 /// Every biopolymer chain of `d`, in drawing order.
@@ -345,6 +367,7 @@ pub fn layout(d: &mut Doc, chain: &Chain) {
     if !chain.cyclic || disp.linear {
         // Rows, line breaks (Alt+Enter), blocks and Linear Peptide (R13-4).
         crate::bio_display::layout_rows(d, chain, &disp, s, origin);
+        crate::blob_ends::follow(d, chain);
         return;
     }
     // A ring of residues, so a head-to-tail link does not cross it.
@@ -451,13 +474,20 @@ pub fn build(labels: &[String], at: V, display: &BioDisplay) -> Result<Doc> {
     if labels.len() > 2000 {
         return Err("At most 2000 residues".into());
     }
-    residue_kind(&labels[0]).ok_or_else(|| format!("No residue structure for {}", labels[0]))?;
+    // An unknown monomer (`?`, R14-3) is a residue with no structure; a
+    // sequence needs at least one known residue to say its kind.
+    let known = labels.iter().find(|l| !crate::helm_extra::is_unknown_label(l)).ok_or("A sequence needs at least one known residue")?;
+    residue_kind(known).ok_or_else(|| format!("No residue structure for {known}"))?;
     let mut d = Doc::default();
     d.display.bio = display.clone();
     let mut ids = vec![];
     for l in labels {
-        residue_kind(l).ok_or_else(|| format!("No residue structure for {l}"))?;
         let i = d.add(at, l);
+        if crate::helm_extra::is_unknown_label(l) {
+            crate::helm_extra::mark_unknown(&mut d, i);
+        } else {
+            residue_kind(l).ok_or_else(|| format!("No residue structure for {l}"))?;
+        }
         ids.push(i)
     }
     // Bonds in chain order, the N-side bond of each residue first (see
@@ -475,7 +505,7 @@ pub fn build(labels: &[String], at: V, display: &BioDisplay) -> Result<Doc> {
         d.link(*ids.last().unwrap(), b, 1);
     }
     // A strand's later nucleotides carry their 5'-phosphate (R13-0).
-    let kind = residue_kind(&labels[0]).unwrap_or(PolymerType::Peptide);
+    let kind = residue_kind(known).unwrap_or(PolymerType::Peptide);
     crate::strand_forms::normalize(&mut d, &Chain { residues: ids.clone(), n_term: head, c_term: tail, cyclic: false, kind });
     let chain = chain_at(&d, ids[0]).ok_or("Could not build the sequence")?;
     layout(&mut d, &chain);
@@ -502,7 +532,7 @@ pub fn insert(d: &mut Doc, chain: &Chain, pos: usize, label: &str) -> Result<usi
     // Those two joined by a cross-link: inserting between them would take
     // that bond away (review-12).
     if let (Some(a), Some(b)) = (before, after) {
-        if d.find(a, b).is_some_and(|k| d.meta(k).bridged) {
+        if d.find(a, b).is_some_and(|k| d.meta(k).bridged || d.meta(k).also.is_some()) {
             return Err("Those residues are cross-linked to each other; remove the cross-link first".into());
         }
     }
@@ -539,6 +569,8 @@ pub fn insert(d: &mut Doc, chain: &Chain, pos: usize, label: &str) -> Result<usi
         }
         (None, None) => return Err("Empty sequence".into()),
     }
+    // A BLOB on the end the residue went past moves to it.
+    crate::blob_ends::after_insert(d, chain, pos, new);
     // In the order the chain had, with the new residue at `pos` (R13-0).
     let mut ordered = chain.clone();
     ordered.residues.insert(pos, new);
@@ -575,7 +607,7 @@ pub fn delete(d: &mut Doc, i: usize) -> Result<()> {
     if let (Some(a), Some(b)) = (before, after) {
         // Joining two residues a cross-link already joins would replace
         // that bond, and the drawing would lose the disulfide (review-12).
-        if d.find(a, b).is_some_and(|k| d.meta(k).bridged) {
+        if d.find(a, b).is_some_and(|k| d.meta(k).bridged || d.meta(k).also.is_some()) {
             return Err("Those residues are cross-linked to each other; remove the cross-link first".into());
         }
         d.link(a, b, 1);
@@ -863,6 +895,10 @@ pub fn site(label: &str, r: u8) -> Option<Site> {
 /// acyl or phosphoryl point (a peptide's C terminus, a 5'-phosphate),
 /// otherwise H.
 pub(crate) fn point_cap(label: &str, r: u8) -> &'static str {
+    // An unknown monomer ends a peptide like any residue (R14-3).
+    if crate::helm_extra::is_unknown_label(label) {
+        return if r == 2 { "OH" } else { "H" };
+    }
     let Some(s) = site(label, r) else { return "H" };
     let acyl = match crate::labels::nickname_places(label) {
         Some((d, places)) => places
@@ -894,6 +930,7 @@ pub fn attachment_points(d: &Doc, i: usize) -> Vec<Point> {
     let mut out = vec![];
     let used = |r: u8| {
         (0..d.bonds.len()).any(|k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k) && bridge_points(d, k).map(|p| if d.bonds[k].0 == i { p.0 } else { p.1 }) == Some(r))
+            || crate::helm_extra::also_uses(d, i, r)
     };
     let mut add = |r: u8, drops: Option<usize>| {
         if let Some(s) = site(&label, r).filter(|_| !used(r)) {
@@ -968,6 +1005,11 @@ pub struct Plan {
     /// hidden, that bond took the N attachment point and the chain came
     /// out as an N–N bond with one amide too few).
     tails: std::collections::HashMap<usize, usize>,
+    /// Residue atom → the bond id on its N side, for a chain end with
+    /// nothing drawn on its C (or 3') side whose other bonds are side-chain
+    /// bridges (verify-14: with the termini hidden, a C-terminal Cys in a
+    /// disulfide was read with the bridge on its C point and lost its OH).
+    open_c: std::collections::HashMap<usize, usize>,
     /// Bond id → its index now.
     slot: Vec<usize>,
 }
@@ -975,6 +1017,7 @@ impl Plan {
     pub fn new(d: &Doc) -> Self {
         let mut sides = std::collections::HashMap::new();
         let mut tails = std::collections::HashMap::new();
+        let mut open_c = std::collections::HashMap::new();
         let bond_of = |a: usize, b: usize| d.bonds.iter().position(|x| (x.0 == a && x.1 == b) || (x.0 == b && x.1 == a));
         for c in chains(d) {
             for (pos, &i) in c.residues.iter().enumerate() {
@@ -1008,10 +1051,16 @@ impl Plan {
                     // N-side point and the bridge takes the other one.
                     (Some(p), None) => {
                         let bridge = (0..d.bonds.len()).find(|&k| (d.bonds[k].0 == i || d.bonds[k].1 == i) && is_cross_link(d, k) && bridge_points(d, k).is_some_and(|x| if d.bonds[k].0 == i { x.0 } else { x.1 } == 2));
-                        if let (Some(a), Some(b)) = (bond_of(i, p), bridge) {
-                            if a != b {
+                        match (bond_of(i, p), bridge) {
+                            (Some(a), Some(b)) if a != b => {
                                 sides.insert(i, (a, b));
                             }
+                            // Only bridges besides the backbone: a BLOB or a
+                            // drawn atom on the end takes its C point.
+                            (Some(a), None) if (0..d.bonds.len()).all(|k| k == a || (d.bonds[k].0 != i && d.bonds[k].1 != i) || is_cross_link(d, k)) => {
+                                open_c.insert(i, a);
+                            }
+                            _ => {}
                         }
                     }
                     _ => {}
@@ -1021,6 +1070,7 @@ impl Plan {
         Plan {
             sides,
             tails,
+            open_c,
             slot: (0..d.bonds.len()).collect(),
         }
     }
@@ -1043,9 +1093,20 @@ impl Plan {
             self.rank(d, i, 1, c);
             return false;
         }
+        if let Some(&n) = self.open_c.get(&i) {
+            self.rank(d, i, 0, n);
+            return false;
+        }
         let Some(&(n, c)) = self.sides.get(&i) else { return false };
         self.rank2(d, i, n, c);
         false
+    }
+    /// True when residue `i` is a chain end with its C (or 3') point open
+    /// and side-chain bridges besides its backbone bond: it is read as
+    /// bonded once, so the open end keeps its OH, and the bridges move to
+    /// their side-chain atoms afterwards (`reattach`).
+    pub fn open_c_end(&self, i: usize) -> bool {
+        self.open_c.contains_key(&i)
     }
     fn rank2(&mut self, d: &mut Doc, i: usize, n: usize, c: usize) {
         for (rank, id) in [(0, n), (1, c)] {
@@ -1085,7 +1146,12 @@ pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
         .filter(|&k| is_cross_link(doc, k))
         .filter_map(|k| bridge_points(doc, k).map(|p| (doc.bonds[k].0, doc.bonds[k].1, p)))
         .collect();
-    if bridges.is_empty() {
+    // A second link a backbone bond also stands for (R14-3): a new bond.
+    let alsos: Vec<(usize, usize, (u8, u8))> = (0..doc.bonds.len())
+        .filter_map(|k| doc.meta(k).also.map(|p| (doc.bonds[k].0, doc.bonds[k].1, p)))
+        .filter(|&(a, b, _)| is_residue(doc, a) && is_residue(doc, b))
+        .collect();
+    if bridges.is_empty() && alsos.is_empty() {
         return;
     }
     // The atoms a residue expanded into, in the order Expand Label appends
@@ -1118,6 +1184,31 @@ pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
             }
         }
     }
+    for (a, b, (ra, rb)) in alsos {
+        let (Some(sa), Some(sb)) = (site(&doc.atoms[a].e, ra), site(&doc.atoms[b].e, rb)) else { continue };
+        let (xa, xb) = (added(d, a), added(d, b));
+        let place = |res: usize, list: &[usize], p: usize| if p == 0 { Some(res) } else { list.get(p - 1).copied() };
+        let (Some(pa), Some(pb)) = (place(a, &xa, sa.at), place(b, &xb, sb.at)) else { continue };
+        if pa != pb && d.find(pa, pb).is_none() {
+            d.link(pa, pb, 1);
+        }
+        // A free C-terminal point expanded as an acid: its hydroxyl leaves.
+        for (res, r, p) in [(a, ra, pa), (b, rb, pb)] {
+            if r != 2 {
+                continue;
+            }
+            let oh = d.bonds.iter().find_map(|x| {
+                let o = if x.0 == p { x.1 } else if x.1 == p { x.0 } else { return None };
+                (x.2 == 1 && d.atoms[o].e == "O" && origin.get(o) == Some(&res) && degree(d, o) == 1).then_some(o)
+            });
+            gone.extend(oh)
+        }
+        for (res, list, s) in [(a, &xa, &sa), (b, &xb, &sb)] {
+            if let Some(l) = s.leaves.and_then(|p| place(res, list, p)) {
+                gone.push(l)
+            }
+        }
+    }
     gone.retain(|&i| i < d.atoms.len());
     gone.sort_unstable();
     gone.dedup();
@@ -1135,6 +1226,10 @@ pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
 /// Expand: replaces every residue of `chain` with its atoms, the same way
 /// Expand Label does for one label.
 pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
+    // An unknown monomer has no atoms to show (R14-3).
+    if let Some(&u) = chain.residues.iter().find(|&&i| crate::helm_extra::is_unknown(d, i)) {
+        return Err(format!("{} is an unknown monomer with no structure: replace it before expanding", d.atoms[u].e));
+    }
     // Library residues are built from their monomers, stereo included
     // (R13-3); other residues are expanded label by label.
     if let Some(r) = crate::residue_lib::expand_chain(d, chain) {
@@ -1204,21 +1299,20 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     // HELM position (1-based) → residue of the contracted chain: a
     // nucleotide is one residue written as three HELM monomers (R13-5).
     let mut spots: Vec<Vec<usize>> = vec![];
-    // Chains that end in a C-terminal amide.
+    // Chains that end in a C-terminal amide, and chains that start with an
+    // N-acetyl cap.
     let mut amides: Vec<usize> = vec![];
+    let mut acetyls: Vec<usize> = vec![];
     for p in &h.polymers {
-        let mut flat: Vec<(String, bool)> = vec![];
-        for u in &p.units {
-            let crate::helm::Unit::Plain(elems, repeat) = u else {
-                return Err("Contract Residues cannot read a repeated group".into());
-            };
-            if repeat.is_some() {
-                return Err("Contract Residues cannot read a repeat count".into());
-            }
-            for e in elems {
-                flat.push((e.id.clone(), e.branch))
-            }
-        }
+        // Repeats (`(A.G)'3'`) are written out, as HELM positions count
+        // them (R14-3); a range (`'2-4'`) has no single structure.
+        let flat: Vec<(String, bool)> = p
+            .expanded(crate::helm_build::MAX_MONOMERS)
+            .map_err(|e| format!("Contract Residues cannot read this polymer: {e}"))?
+            .into_iter()
+            .map(|e| (e.id, e.branch))
+            .collect();
+        let mut flat = flat;
         let (labels, spot) = if p.kind == PolymerType::Rna {
             nucleotide_labels(&flat)?
         } else {
@@ -1232,13 +1326,28 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
                 flat.pop();
                 amides.push(chains.len());
             }
+            // An N-terminal acetyl cap (`[ac]`) is the chain's "Ac"
+            // terminus (R14-0; such a chain pasted as atoms). Its HELM
+            // position 1 has no residue, so a connection to it is refused.
+            let ac = flat.len() > 1 && flat.first().is_some_and(|(id, _)| id == "ac");
+            if ac {
+                flat.remove(0);
+                acetyls.push(chains.len());
+            }
             // The monomer library's residue first, so a peptide `dA` is
             // D-Ala and not the nucleotide label (R13-3).
+            // `?` is an unknown monomer: a residue with no structure (R14-3).
             let labels = flat
                 .iter()
-                .map(|(id, _)| crate::residue_lib::peptide_label(id).map_or_else(|| residue_label(id), Ok))
+                .map(|(id, _)| {
+                    if crate::helm_extra::is_unknown_label(id) {
+                        return Ok(id.clone());
+                    }
+                    crate::residue_lib::peptide_label(id).map_or_else(|| residue_label(id), Ok)
+                })
                 .collect::<Result<Vec<String>>>()?;
-            (labels, (0..flat.len()).collect())
+            let spot = if ac { std::iter::once(usize::MAX).chain(0..flat.len()).collect() } else { (0..flat.len()).collect() };
+            (labels, spot)
         };
         chains.push(labels);
         spots.push(spot);
@@ -1249,7 +1358,7 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     let place = |id: &str, pos: &str| -> Result<(usize, usize)> {
         let k = h.polymers.iter().position(|p| p.id == id).ok_or("Contract Residues cannot read a connection")?;
         let n: usize = pos.parse().map_err(|_| "Contract Residues cannot read a connection position")?;
-        let r = spots[k].get(n.wrapping_sub(1)).copied().ok_or("Contract Residues cannot read a connection position")?;
+        let r = spots[k].get(n.wrapping_sub(1)).copied().filter(|&r| r != usize::MAX).ok_or("Contract Residues cannot read a connection position")?;
         Ok((k, r))
     };
     let number = |r: &str| -> Result<u8> {
@@ -1266,7 +1375,10 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
         let ends = |x: (usize, usize), r: u8, y: (usize, usize), s: u8| {
             (r, s) == (2, 1) && x.0 == y.0 && x.1 + 1 == chains[x.0].len() && y.1 == 0
         };
-        if ends(a, ra, b, rb) || ends(b, rb, a, ra) {
+        // A ring of two residues (a cyclic dipeptide) has no ring closure
+        // of its own: its two residues are already bonded, so it is drawn
+        // as a second link on that bond (R14-3).
+        if (ends(a, ra, b, rb) || ends(b, rb, a, ra)) && chains[a.0].len() >= 3 {
             if std::mem::replace(&mut cyclic[a.0], true) {
                 return Err("Contract Residues cannot read a connection".into());
             }
@@ -1291,6 +1403,22 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
             let t = c.c_term.filter(|_| !cyclic[k]).ok_or("Contract Residues cannot draw this C-terminal amide")?;
             one.atoms[t].e = "NH2".into();
         }
+        if acetyls.contains(&k) {
+            if cyclic[k] {
+                return Err("Contract Residues cannot draw an acetyl cap on a ring".into());
+            }
+            // The cap is chemistry: drawn even when the termini are hidden.
+            let c = chain_at(&one, 0).ok_or("Could not read the chain")?;
+            match c.n_term {
+                Some(t) => one.atoms[t].e = "Ac".into(),
+                None => {
+                    let first = c.residues[0];
+                    let t = one.add(one.atoms[first].p - vec2(step, 0.), "Ac");
+                    one.link(t, first, 1);
+                }
+            }
+        }
+        let c = chain_at(&one, 0).ok_or("Could not read the chain")?;
         if k == 0 {
             residues.push(c.residues);
             built = one;
@@ -1312,7 +1440,12 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
             .collect();
         drops.sort_unstable();
         drops.dedup();
-        cross_link_at(&mut built, a, ra, b, rb)?;
+        match built.find(a, b) {
+            // Already bonded (neighbours, or the two ends of a ring): the
+            // bond carries this link too (R14-3).
+            Some(_) => crate::helm_extra::add_also(&mut built, a, ra, b, rb, &drops)?,
+            None => cross_link_at(&mut built, a, ra, b, rb)?,
+        }
         for v in residues.iter_mut() {
             for x in v.iter_mut() {
                 *x -= drops.iter().filter(|&&g| g < *x).count()
@@ -1352,7 +1485,15 @@ fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>
             continue;
         }
         if let Some(&(_, plain, with_p)) = SUGARS.iter().find(|s| s.0 == id.as_str()) {
-            labels.push(if pending.is_some() { with_p.into() } else { plain.into() });
+            // A phosphorothioate (`sP`) before the sugar is the residue's
+            // `s` form (`sRNAC`, `sDNAT`, `sOMeRNAG`), as the Monomer tool
+            // draws it (verify-14: Paste Special ▸ HELM drew such strands as
+            // atoms, so a typed strand did not paste back as residues).
+            labels.push(match pending {
+                Some(p) if flat[p].0 == "sP" => format!("s{with_p}"),
+                Some(_) => with_p.into(),
+                None => plain.into(),
+            });
             bases.push(None);
             five_p.push(pending.is_some());
             let cur = labels.len() - 1;
@@ -1362,7 +1503,7 @@ fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>
             spot[k] = cur;
             continue;
         }
-        if id == "P" {
+        if id == "P" || id == "sP" {
             if pending.is_some() {
                 return Err("Contract Residues cannot read two phosphates in a row".into());
             }
@@ -1471,6 +1612,49 @@ pub fn sync(d: &mut Doc) {
     }
 }
 
+/// The terminus atoms of chain `c` that hiding the termini removes: those
+/// the residues imply anyway (H and OH for a peptide; every terminus of a
+/// strand). A peptide cap that is chemistry of its own (an N-acetyl "Ac",
+/// a C-terminal amide "NH2") stays drawn, so hiding the termini does not
+/// change the molecule (R14-0). Nor does a terminus on an end residue that
+/// carries a BLOB on its side chain: without it the BLOB would read as
+/// joined at that end (review 14: hiding the termini of `G.K` with a Bead on
+/// the Lys side chain changed the formula and Copy As HELM's `R3` to `R2`).
+pub fn hideable_termini(d: &Doc, c: &Chain) -> Vec<usize> {
+    let blob_on = |r: usize| d.bonds.iter().any(|b| (b.0 == r || b.1 == r) && crate::blob::is_blob(d, b.0 + b.1 - r));
+    let (Some(&first), Some(&last)) = (c.residues.first(), c.residues.last()) else { return vec![] };
+    let n_term = c.n_term.filter(|_| !blob_on(first));
+    let c_term = c.c_term.filter(|_| !blob_on(last));
+    if c.kind != PolymerType::Peptide {
+        return n_term.into_iter().chain(c_term).collect();
+    }
+    let labels: Vec<String> = c.residues.iter().map(|&i| d.atoms[i].e.clone()).collect();
+    let (n, cterm) = chain_termini(&labels);
+    let n_term = n_term.filter(|&t| d.atoms[t].e == n);
+    let c_term = c_term.filter(|&t| d.atoms[t].e == cterm);
+    n_term.into_iter().chain(c_term).collect()
+}
+
+/// Draws the missing N (5') or C (3') terminus label of chain `c` (`last`
+/// for the C end), as Show Terminal Groups draws it.
+pub fn add_terminus(d: &mut Doc, c: &Chain, last: bool) {
+    if c.cyclic || c.residues.is_empty() || (if last { c.c_term.is_some() } else { c.n_term.is_some() }) {
+        return;
+    }
+    let labels: Vec<String> = c.residues.iter().map(|&i| d.atoms[i].e.clone()).collect();
+    let (n, cterm) = chain_termini(&labels);
+    let s = step(d);
+    if last {
+        let r = *c.residues.last().unwrap();
+        let t = d.add(d.atoms[r].p + vec2(s, 0.), cterm);
+        d.link(r, t, 1);
+    } else {
+        let r = c.residues[0];
+        let t = d.add(d.atoms[r].p - vec2(s, 0.), n);
+        d.link(t, r, 1);
+    }
+}
+
 /// Show/hide the terminus labels of every chain.
 pub fn set_termini(d: &mut Doc, on: bool) {
     d.display.bio.termini = on;
@@ -1481,7 +1665,7 @@ pub fn set_termini(d: &mut Doc, on: bool) {
         if crate::bio_display::of_chain(d, &c).termini {
             chain_termini_shown(d, &c, true)
         } else {
-            gone.extend(c.n_term.into_iter().chain(c.c_term))
+            gone.extend(hideable_termini(d, &c))
         }
     }
     gone.sort_unstable();
@@ -1505,13 +1689,14 @@ pub fn chain_termini_shown(d: &mut Doc, c: &Chain, on: bool) {
             let (n, cterm) = chain_termini(&labels);
             let first = c.residues[0];
             let last = *c.residues.last().unwrap();
-            if c.n_term.is_none() {
+            // Not at an end a BLOB takes.
+            if c.n_term.is_none() && crate::blob_ends::end_blob(d, c, false).is_none() {
                 let s = step(d);
                 let p = d.atoms[first].p - vec2(s, 0.);
                 let t = d.add(p, n);
                 d.link(t, first, 1);
             }
-            if c.c_term.is_none() {
+            if c.c_term.is_none() && crate::blob_ends::end_blob(d, c, true).is_none() {
                 let s = step(d);
                 let p = d.atoms[last].p + vec2(s, 0.);
                 let t = d.add(p, cterm);
@@ -1519,7 +1704,7 @@ pub fn chain_termini_shown(d: &mut Doc, c: &Chain, on: bool) {
             }
         }
     } else {
-        let mut gone: Vec<usize> = cs.iter().flat_map(|c| c.n_term.into_iter().chain(c.c_term)).collect();
+        let mut gone: Vec<usize> = cs.iter().flat_map(|c| hideable_termini(d, c)).collect();
         gone.sort_unstable();
         gone.dedup();
         if !gone.is_empty() {
@@ -1590,10 +1775,14 @@ fn sequence_type(d: &Doc, chain: &Chain, b: &BioDisplay) -> String {
 
 /// Node attributes of a residue or terminus of a Bondpaper biopolymer.
 pub fn node_attrs(d: &Doc, i: usize) -> String {
-    // A line break after a residue (Alt+Enter, R13-4), on any document.
-    let brk = crate::bio_display::node_attr(d, i);
+    // A BLOB (R14-5), on any document.
+    if crate::blob::is_blob(d, i) {
+        return crate::blob::node_attr(d, i).into();
+    }
+    // A line break after a residue (Alt+Enter, R13-4) is kept in the
+    // layout alone since R14-2 (`crate::bio_forms`).
     if d.source.is_some() {
-        return brk.into();
+        return String::new();
     }
     if is_terminus(d, i) && neighbors(d, i).iter().any(|&j| is_residue(d, j)) {
         return r#" ExternalConnectionType="Terminus""#.into();
@@ -1612,7 +1801,7 @@ pub fn node_attrs(d: &Doc, i: usize) -> String {
         PolymerType::Rna => "Nucleotide",
         _ => "Peptide",
     };
-    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}"{brk}"#)
+    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}""#)
 }
 
 /// `Connectivity` of a bond of a Bondpaper biopolymer.
@@ -1626,26 +1815,28 @@ pub fn bond_attrs(d: &Doc, k: usize) -> String {
     }
     if d.meta(k).bridged {
         // `Connectivity="Bridged"` is already written (`crate::visual_fix`).
-        // The attachment points the bridge joins have no name in the
-        // reference program's vocabulary (its own residues carry a third
-        // attachment point in the nickname instead), so Bondpaper keeps
-        // them in a private attribute of its own documents only (R13-5).
-        return match d.meta(k).points {
-            Some((a, b)) if (a, b) != (3, 3) => format!(r#" BondpaperBridgePoints="{a},{b}""#),
-            _ => String::new(),
-        };
+        // The attachment points the bridge joins are written as the
+        // reference program writes them, by the residue nodes' connection
+        // points and `BondOrdering` (R14-2, `crate::bio_forms`); the
+        // private `BondpaperBridgePoints` of older files is still read.
+        return String::new();
     }
     let Some(chain) = chain_at(d, a) else { return String::new() };
-    match (chain.index_of(a), chain.index_of(b)) {
-        (Some(x), Some(y)) if chain.cyclic && (x.abs_diff(y) + 1 == chain.len()) => r#" Connectivity="Cyclic""#.into(),
-        (Some(x), Some(y)) if x.abs_diff(y) == 1 => r#" Connectivity="Staggered""#.into(),
-        _ => String::new(),
-    }
+    let conn = match (chain.index_of(a), chain.index_of(b)) {
+        (Some(x), Some(y)) if chain.cyclic && (x.abs_diff(y) + 1 == chain.len()) => r#" Connectivity="Cyclic""#,
+        (Some(x), Some(y)) if x.abs_diff(y) == 1 => r#" Connectivity="Staggered""#,
+        _ => "",
+    };
+    // A second link on the bond (R14-3) is a second bond since R14-2
+    // (`crate::bio_forms::second_link_xml`); older files' private
+    // `BondpaperAlsoPoints` is still read.
+    conn.to_string()
 }
 
 /// Reads the attachment points of a bridge from Bondpaper's own CDXML
 /// (`crate::visual_fix::read_bond` calls this for each bond).
 pub fn read_bond(n: roxmltree::Node, d: &mut Doc, k: usize) {
+    crate::helm_extra::read_also(n, d, k);
     let Some(v) = n.attribute("BondpaperBridgePoints") else { return };
     let r: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse().ok()).filter(|&x| (1..=3).contains(&x)).collect();
     if let [a, b] = r[..] {
@@ -1764,13 +1955,15 @@ pub fn search<'a>(lib: &'a Library, kind: PolymerType, text: &str, limit: usize)
 }
 
 /// Monomer classes of the palette, with their one-letter input kind.
-pub fn palette_kinds() -> [(PolymerType, crate::sequence::Kind, &'static str); 4] {
+pub fn palette_kinds() -> [(PolymerType, crate::sequence::Kind, &'static str); 5] {
     use crate::sequence::Kind;
     [
         (PolymerType::Peptide, Kind::Peptide, "Peptide"),
         (PolymerType::Rna, Kind::Rna, "RNA"),
         (PolymerType::Rna, Kind::Dna, "DNA"),
         (PolymerType::Chem, Kind::Peptide, "Chem"),
+        // R14-5.
+        (PolymerType::Blob, Kind::Peptide, "BLOB"),
     ]
 }
 
@@ -1782,6 +1975,10 @@ pub fn drawable(m: &crate::monomers::Monomer) -> bool {
     match m.polymer {
         // Any library peptide with R1 and R2 (R13-3).
         PolymerType::Peptide => crate::residue_lib::peptide_label(&m.symbol).is_some(),
+        // A BLOB is a labelled box; a nucleotide part is drawable when the
+        // nucleotide it makes with the defaults has a residue (R14-5).
+        PolymerType::Blob => crate::blob::valid_symbol(&m.symbol),
+        PolymerType::Rna if crate::monomer_window::part_of(m).is_some() => crate::monomer_window::Defaults::default().rna.with(m).valid() || crate::monomer_window::Defaults::default().dna.with(m).valid(),
         kind => residue_kind(&m.symbol) == Some(kind),
     }
 }
@@ -1805,16 +2002,39 @@ pub struct BioState {
     pub attach: std::cell::Cell<Option<(usize, usize)>>,
     /// The attachment points chosen in that dialog.
     pub attach_points: std::cell::Cell<(u8, u8)>,
+    /// The Peptide tab's L/D and backbone filters (R14-5).
+    pub stereo_filter: crate::monomer_window::StereoFilter,
+    pub backbone_filter: crate::monomer_window::BackboneFilter,
+    /// The default nucleotide of the RNA and DNA tabs (R14-5).
+    pub nucleotide: crate::monomer_window::Defaults,
 }
 impl BioState {
     pub fn kind(&self) -> crate::sequence::Kind {
-        palette_kinds()[self.set.min(3)].1
+        palette_kinds()[self.set.min(4)].1
     }
     pub fn polymer(&self) -> PolymerType {
-        palette_kinds()[self.set.min(3)].0
+        palette_kinds()[self.set.min(4)].0
     }
     /// The monomer the tool places, as a residue label.
     pub fn label(&self) -> Option<String> {
+        self.label_for(true)
+    }
+    /// The residue label the tool places as the first residue of a chain
+    /// (`first`) or after another one: a nucleotide is its nucleoside or its
+    /// 5'-phosphate form (R14-5). `None` for a BLOB, which is no residue.
+    pub fn label_for(&self, first: bool) -> Option<String> {
+        match self.polymer() {
+            PolymerType::Blob => return None,
+            PolymerType::Rna => {
+                let parts = self.nucleotide.of(self.kind());
+                let lib = crate::monomers::global();
+                let picked = lib.monomers.iter().find(|m| m.polymer == PolymerType::Rna && m.symbol == self.monomer && crate::monomer_window::part_of(m).is_some());
+                if picked.is_some() || residue_kind(&self.monomer) != Some(PolymerType::Rna) {
+                    return picked.map_or_else(|| parts.clone(), |m| parts.with(m)).label(first).ok();
+                }
+            }
+            _ => {}
+        }
         let m = if self.monomer.is_empty() { "Gly" } else { &self.monomer };
         // A peptide symbol is the library's residue (`dA` is D-Ala there).
         if self.polymer() == PolymerType::Peptide {
@@ -1835,11 +2055,27 @@ use crate::editor::{Editor, Tool};
 /// click on a residue moves the insertion point there, and Alt+click
 /// replaces that residue with the chosen monomer.
 pub fn gesture(ed: &Editor, d: &mut Doc, q: V) {
-    let Some(label) = ed.bio.label() else { return };
     let cursor = ed.bio.cursor.get().filter(|&i| i < d.atoms.len() && is_residue(d, i));
+    // A BLOB (R14-5): at the end of the chain at the insertion point, on
+    // its free side chain, or alone.
+    if ed.bio.polymer() == PolymerType::Blob {
+        if let Some(i) = crate::bonds::pick_atom(d, q, ed.zoom).filter(|&i| is_residue(d, i)) {
+            if !ed.arrow_tool.alt {
+                ed.bio.cursor.set(Some(i))
+            }
+            return;
+        }
+        let placed = crate::blob::place(d, cursor, q, &ed.bio.monomer).or_else(|_| crate::blob::place(d, None, q, &ed.bio.monomer));
+        if placed.is_ok() {
+            ed.bio.cursor.set(None)
+        }
+        return;
+    }
+    let Some(label) = ed.bio.label() else { return };
     if let Some(i) = crate::bonds::pick_atom(d, q, ed.zoom).filter(|&i| is_residue(d, i)) {
         if ed.arrow_tool.alt {
-            let _ = replace(d, i, &label);
+            let first = chain_at(d, i).is_some_and(|c| c.index_of(i) == Some(0));
+            let _ = replace(d, i, &ed.bio.label_for(first).unwrap_or(label));
         } else {
             ed.bio.cursor.set(Some(i))
         }
@@ -1848,6 +2084,7 @@ pub fn gesture(ed: &Editor, d: &mut Doc, q: V) {
     // Extend the chain at the insertion point, else start a new one.
     if let Some(c) = cursor.and_then(|i| chain_at(d, i)) {
         let pos = cursor.and_then(|i| c.index_of(i)).map(|k| k + 1).unwrap_or(c.len());
+        let label = ed.bio.label_for(pos == 0).unwrap_or(label);
         if let Ok(j) = insert(d, &c, pos, &label) {
             ed.bio.cursor.set(Some(j))
         }
@@ -1889,16 +2126,23 @@ pub fn typed(ed: &mut Editor, c: char) -> bool {
     if ed.tool != Tool::Monomer || !c.is_ascii_alphabetic() {
         return false;
     }
+    if ed.bio.polymer() == PolymerType::Blob {
+        ed.error = Some("Click the drawing to place a BLOB; it has no one-letter code".into());
+        return true;
+    }
     let kind = ed.bio.kind();
-    let label = match code_label(c, kind) {
+    let mut d = ed.doc.clone();
+    let cursor = ed.bio.cursor.get().filter(|&i| i < d.atoms.len() && is_residue(&d, i));
+    // The tab's default sugar and phosphate for a nucleotide (R14-5): the
+    // nucleoside form starts a strand, the 5'-phosphate form extends one.
+    let first = cursor.and_then(|i| chain_at(&d, i)).is_none();
+    let label = match crate::monomer_window::typed_label(&ed.bio.nucleotide, c, kind, first) {
         Ok(l) => l,
         Err(e) => {
             ed.error = Some(e);
             return true;
         }
     };
-    let mut d = ed.doc.clone();
-    let cursor = ed.bio.cursor.get().filter(|&i| i < d.atoms.len() && is_residue(&d, i));
     let at = cursor
         .map(|i| d.atoms[i].p + vec2(step(&d), 0.))
         .unwrap_or_else(|| ed.hotspot.unwrap_or(V::ZERO));
@@ -2120,7 +2364,13 @@ impl Editor {
         }
         sync(&mut d);
         self.cmds.action = Some("Sequence Display".into());
-        self.change(d)
+        // Showing or hiding terminal groups adds or removes atoms, so the
+        // atom numbers of a selection no longer mean the same atoms.
+        let renumbered = d.atoms.len() != self.doc.atoms.len();
+        self.change(d);
+        if renumbered {
+            self.selection = Default::default()
+        }
     }
     /// The monomer palette window (Structure ▸ Biopolymer ▸ Monomers…).
     pub fn bio_ui(&mut self, ctx: &eframe::egui::Context) {
@@ -2131,8 +2381,11 @@ impl Editor {
         let mut open = true;
         let lib = crate::monomers::global();
         let mut pick: Option<String> = None;
+        // Shift+click on a nucleotide part: the new default (R14-5).
+        let mut default_pick: Option<String> = None;
         let mut place = false;
         let mut swap = false;
+        let mut manage = false;
         let can_swap = self.enabled(crate::commands::Cmd::BioReplaceMonomer);
         Window::new("Monomers")
             .open(&mut open)
@@ -2150,29 +2403,70 @@ impl Editor {
                     ui.label("Search");
                     ui.add(TextEdit::singleline(&mut self.bio.search).desired_width(180.).hint_text("symbol or name"));
                 });
-                ui.small(match self.bio.kind() {
-                    crate::sequence::Kind::Peptide => "Click a monomer, then click the drawing or type one-letter codes (A, C, D …).",
-                    crate::sequence::Kind::Dna => "Click a monomer, then click the drawing or type A, C, G, T.",
-                    crate::sequence::Kind::Rna => "Click a monomer, then click the drawing or type A, C, G, U.",
+                let polymer = self.bio.polymer();
+                let kind = self.bio.kind();
+                ui.small(match (polymer, kind) {
+                    (PolymerType::Blob, _) => "Click a BLOB, then click the drawing: it goes at the end of the chain at the insertion point, or on its own.",
+                    (_, crate::sequence::Kind::Peptide) => "Click a monomer, then click the drawing or type one-letter codes (A, C, D …).",
+                    (_, crate::sequence::Kind::Dna) => "Click a monomer, then click the drawing or type A, C, G, T. Shift+click a sugar, base or phosphate to make it the default.",
+                    (_, crate::sequence::Kind::Rna) => "Click a monomer, then click the drawing or type A, C, G, U. Shift+click a sugar, base or phosphate to make it the default.",
                 });
+                // The Peptide tab's filters and the nucleotide defaults (R14-5).
+                if polymer == PolymerType::Peptide {
+                    use crate::monomer_window::{BackboneFilter, StereoFilter};
+                    ui.horizontal(|ui| {
+                        ui.label("Stereo");
+                        for f in StereoFilter::ALL {
+                            ui.selectable_value(&mut self.bio.stereo_filter, f, f.name());
+                        }
+                        ui.separator();
+                        ui.label("Backbone");
+                        for f in BackboneFilter::ALL {
+                            ui.selectable_value(&mut self.bio.backbone_filter, f, f.name());
+                        }
+                    });
+                }
+                if polymer == PolymerType::Rna {
+                    let p = self.bio.nucleotide.of(kind);
+                    ui.horizontal(|ui| {
+                        ui.label("Default");
+                        ui.strong(format!("sugar {}  ·  base {}  ·  phosphate {}", p.sugar, p.base, p.phosphate));
+                    });
+                }
                 ui.separator();
-                let found = search(lib, self.bio.polymer(), &self.bio.search, 400);
+                let found = crate::monomer_window::palette(lib, polymer, &self.bio.search, self.bio.stereo_filter, self.bio.backbone_filter, 400);
                 ui.label(format!("{} monomers", found.len()));
+                let shift = ui.input(|i| i.modifiers.shift);
                 ScrollArea::vertical().max_height(260.).show(ui, |ui| {
                     for m in found {
-                        let drawn = drawable(m);
-                        let text = if m.name.is_empty() || m.name == m.symbol {
+                        let part = crate::monomer_window::part_of(m);
+                        let drawn = match part {
+                            Some(_) => self.bio.nucleotide.of(kind).with(m).valid(),
+                            None => drawable(m),
+                        };
+                        let mut text = if m.name.is_empty() || m.name == m.symbol {
                             m.symbol.clone()
                         } else {
                             format!("{}  ·  {}", m.symbol, m.name)
                         };
+                        if let Some(p) = part {
+                            text += &format!("  ({})", p.name())
+                        }
                         let on = self.bio.monomer == m.symbol;
                         let r = ui.add_enabled(drawn, SelectableLabel::new(on, text));
                         if r.clicked() {
-                            pick = Some(m.symbol.clone())
+                            if shift && part.is_some() {
+                                default_pick = Some(m.symbol.clone())
+                            } else {
+                                pick = Some(m.symbol.clone())
+                            }
                         }
                         if !drawn {
-                            r.on_hover_text("Bondpaper has no residue structure for this monomer yet; paste it as HELM instead");
+                            r.on_hover_text(if part.is_some() {
+                                "Bondpaper has no residue for the nucleotide this makes with the defaults"
+                            } else {
+                                "Bondpaper has no residue structure for this monomer yet; paste it as HELM instead"
+                            });
                         }
                     }
                 });
@@ -2182,6 +2476,10 @@ impl Editor {
                     ui.strong(if self.bio.monomer.is_empty() { "—" } else { &self.bio.monomer });
                     if ui.button("Use the Monomer tool").clicked() {
                         place = true
+                    }
+                    // R14-4: browse, make and edit monomers.
+                    if ui.button("Manager…").on_hover_text("Monomer Manager: browse the libraries, make a monomer from a drawn structure").clicked() {
+                        manage = true
                     }
                     // Replace Current Monomer (R13-3).
                     if ui
@@ -2205,6 +2503,9 @@ impl Editor {
                     let sub = d.subset(&c.atoms());
                     let a = sub.analyze();
                     ui.label(format!("Formula {}   ·   {:.2} g/mol", a.formula(), a.mass));
+                    if let Some(note) = crate::blob::formula_note(d) {
+                        ui.small(note);
+                    }
                     let links = (0..sub.bonds.len()).filter(|&k| is_cross_link(&sub, k)).count();
                     if links > 0 {
                         ui.label(format!("{links} cross-link{}", if links == 1 { "" } else { "s" }));
@@ -2224,11 +2525,23 @@ impl Editor {
             self.bio.monomer = s;
             self.tool = Tool::Monomer;
         }
+        if let Some(s) = default_pick {
+            let kind = self.bio.kind();
+            let m = lib.monomers.iter().find(|m| m.polymer == PolymerType::Rna && m.symbol == s);
+            match m.map(|m| self.bio.nucleotide.set(kind, m)) {
+                Some(Ok(msg)) => self.status = msg,
+                Some(Err(e)) => self.error = Some(e),
+                None => {}
+            }
+        }
         if place {
             self.tool = Tool::Monomer
         }
         if swap {
             self.bio_replace()
+        }
+        if manage {
+            self.monomer_manager_open()
         }
         self.bio.open = open;
     }

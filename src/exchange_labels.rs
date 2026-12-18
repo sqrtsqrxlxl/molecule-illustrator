@@ -11,6 +11,11 @@ use emath::Vec2 as V;
 pub struct Labels<'a> {
     doc: &'a Doc,
     exp: Option<(Doc, Vec<usize>)>,
+    /// Biopolymer chains, made once when a residue node needs them.
+    chains: std::cell::OnceCell<Vec<crate::biopoly::Chain>>,
+    /// For each written residue node, the drawing's bond at each of its
+    /// connection points, for its `BondOrdering` (R14-2).
+    orders: std::cell::RefCell<std::collections::HashMap<usize, Vec<Option<usize>>>>,
 }
 
 impl<'a> Labels<'a> {
@@ -18,6 +23,18 @@ impl<'a> Labels<'a> {
         Self {
             doc,
             exp: expand_all(doc),
+            chains: Default::default(),
+            orders: Default::default(),
+        }
+    }
+    /// ` BondOrdering="…"` for residue node `j` once its outer bonds have
+    /// ids (`id_of` gives the id of the bond between two atoms), or nothing
+    /// (R14-2: the reference program's form for which attachment point
+    /// each bond uses, `crate::bio_forms`).
+    pub fn bond_ordering(&self, j: usize, id_of: &dyn Fn(usize, usize) -> Option<usize>, second_of: &dyn Fn(usize) -> Option<usize>) -> String {
+        match self.orders.borrow().get(&j) {
+            Some(v) => crate::bio_forms::bond_ordering(v, self.doc, id_of, second_of),
+            None => String::new(),
         }
     }
     /// Atoms of the expansion of label atom `j` (the attachment atom first).
@@ -96,13 +113,16 @@ impl<'a> Labels<'a> {
             );
             *next += 1
         }
-        // One external connection point per outer bond, in bond order.
-        for b in &e.bonds {
-            let (inside, outside) = match (ids.get(&b.0), ids.get(&b.1)) {
-                (Some(&i), None) => (i, b.1),
-                (None, Some(&i)) => (i, b.0),
-                _ => continue,
-            };
+        // One external connection point per outer bond, in bond order (a
+        // residue's in R order, with its `BondOrdering`, R14-2).
+        let (_, origin) = self.exp.as_ref()?;
+        let chains = || self.chains.get_or_init(|| crate::biopoly::chains(self.doc)).clone();
+        let ports = crate::bio_forms::ports(self.doc, e, origin, j, &members, &chains);
+        if self.doc.source.is_none() && crate::biopoly::is_residue(self.doc, j) {
+            self.orders.borrow_mut().insert(j, ports.iter().map(|p| p.bond).collect());
+        }
+        for p in &ports {
+            let (Some(&inside), outside) = (ids.get(&p.inside), p.outside) else { continue };
             let port = *next;
             s += &format!(
                 r#"<n id="{port}" p="{}" NodeType="ExternalConnectionPoint"/><b id="{}" B="{inside}" E="{port}"/>"#,

@@ -702,7 +702,12 @@ fn build(units: &[Unit], ext: i32, charge: i32) -> Option<(Doc, f32)> {
 // Parsing
 // ---------------------------------------------------------------------------
 
-type ParseCache = Mutex<HashMap<(String, usize, i32), Parsed>>;
+/// Keyed by the monomer library in use as well as the label: a residue
+/// label means what the library says (document and user monomers), and
+/// under `cfg(test)` each test thread has its own library (verify-14: a
+/// parse cached under another thread's document monomer of the same name
+/// gave the fuzz the wrong formula).
+type ParseCache = Mutex<HashMap<(String, usize, i32, usize), Parsed>>;
 fn cache() -> &'static ParseCache {
     static CACHE: OnceLock<ParseCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -719,7 +724,7 @@ pub fn parse(label: &str) -> Parsed {
 
 /// Parses label text for an atom with `bonds` bonds whose orders sum to `ext`.
 pub fn parse_ctx(label: &str, bonds: usize, ext: i32) -> Parsed {
-    let key = (label.to_string(), bonds, ext);
+    let key = (label.to_string(), bonds, ext, crate::monomers::library_key(crate::monomers::global()));
     if let Some(p) = cache().lock().unwrap().get(&key) {
         return p.clone();
     }
@@ -991,6 +996,7 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
     let mut origin: Vec<usize> = (0..doc.atoms.len()).collect();
     // A biopolymer residue is expanded through its backbone (R12-H2).
     let mut plan = crate::biopoly::Plan::new(doc);
+    let mut chains: Option<Vec<crate::biopoly::Chain>> = None;
     for i in ids {
         // A chain end with no terminus drawn has one bond, which belongs on
         // the label's second attachment point (review-12).
@@ -1004,6 +1010,7 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
         let bonds = match (ext, degree(doc, i)) {
             (Some(_), _) => 2,
             (None, 0) if crate::biopoly::is_residue(doc, i) => 1,
+            (None, n) if n >= 2 && plan.open_c_end(i) => 1,
             (None, n) => n,
         };
         let p = parse_ctx(&doc.atoms[i].e, bonds, vals[i]);
@@ -1022,7 +1029,20 @@ pub fn expand_all(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
                 }
                 origin.extend(added.iter().map(|_| i))
             }
-            None => d.atoms[i].e = "R".into(),
+            None => {
+                // An unknown monomer (`?`) stays out of the formula (R14-3).
+                if crate::helm_extra::is_unknown(doc, i) {
+                    crate::helm_extra::mark_unknown(&mut d, i);
+                    let p = d.atoms[i].p;
+                    let chains = chains.get_or_insert_with(|| crate::biopoly::chains(doc));
+                    for cap in crate::helm_extra::hidden_end_caps_in(doc, i, chains) {
+                        let a = d.add(p, cap);
+                        d.link(i, a, 1);
+                        origin.push(i);
+                    }
+                }
+                d.atoms[i].e = "R".into()
+            }
         }
     }
     // A disulfide drawn between two residues ends on their sulfurs (R12-H2).

@@ -118,6 +118,12 @@ pub fn check(h: &Helm) -> Result<Doc> {
             return Err(format!("{} has no monomers", p.id));
         }
     }
+    if crate::helm_extra::has_unknown(h) {
+        // `?` has no structure (R14-3): the residues Paste Special draws,
+        // whose formula leaves it out (verify-14: the editor refused a
+        // chain with an unknown monomer as "not a biopolymer").
+        return crate::residue_lib::paste(&text, &Doc::default()).map(|x| x.0);
+    }
     crate::helm_build::to_doc(h, lib())
 }
 

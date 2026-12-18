@@ -203,6 +203,11 @@ pub struct Prefs {
     /// `crate::pagedef_user`).
     #[serde(default)]
     pub page_user_def: Option<crate::pagedef_user::UserDef>,
+    // ------------------------------------------------ R14-4
+    /// Monomer Libraries: the libraries in search order, each on or off
+    /// (`crate::monomer_libs`; empty: the default list).
+    #[serde(default)]
+    pub monomer_libraries: Vec<crate::monomer_libs::LibrarySetting>,
 }
 /// Save formats offered by Open/Save ▸ default save format.
 pub const SAVE_FORMATS: [(&str, &str); 3] = [
@@ -287,6 +292,7 @@ impl Default for Prefs {
             systematic_names: false,
             office_notice_off: false,
             page_user_def: None,
+            monomer_libraries: vec![],
         }
     }
 }
@@ -561,6 +567,10 @@ pub struct Snapshot {
     pub path: Option<PathBuf>,
     pub source: Option<PathBuf>,
     pub doc: Doc,
+    /// Structures of labels a read file defined (R14-0), registered again
+    /// on recovery as a `.bond` file's are.
+    #[serde(default)]
+    pub label_structures: std::collections::BTreeMap<String, String>,
 }
 fn snapshot_file(dir: &Path, pid: u32, slot: u64) -> PathBuf {
     dir.join(format!("{pid}-{slot}.bondrec"))
@@ -578,10 +588,13 @@ pub fn claim_instance(dir: &Path, pid: u32) -> Option<File> {
 }
 pub fn write_snapshot(dir: &Path, pid: u32, slot: u64, e: &Editor) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // The document monomers it uses travel with it, as in a `.bond` file
+    // (R14-4), so a recovered drawing still reads its residues.
     let snap = Snapshot {
         path: e.path.clone(),
         source: e.source.clone(),
-        doc: e.doc.clone(),
+        doc: crate::monomer_libs::for_bond(&e.doc).unwrap_or_else(|| e.doc.clone()),
+        label_structures: crate::nickname_read::defs(&e.doc),
     };
     let json = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
     let target = snapshot_file(dir, pid, slot);
@@ -633,7 +646,9 @@ pub fn recover_from(dir: &Path, own: u32) -> Vec<Editor> {
             .ok()
             .and_then(|s| serde_json::from_str::<Snapshot>(&s).ok());
         let _ = std::fs::remove_file(&p);
-        let Some(snap) = snap else { continue };
+        let Some(mut snap) = snap else { continue };
+        crate::nickname_read::register_defs(&snap.label_structures);
+        crate::monomer_libs::register_doc(&mut snap.doc);
         let Ok(doc) = snap.doc.validate() else {
             continue;
         };
@@ -824,6 +839,8 @@ pub enum Page {
     Directories,
     Warnings,
     Nmr,
+    /// Monomer Libraries (R14-4).
+    Monomers,
 }
 /// A folder field of the Directories page: path text, Browse and Default.
 fn folder_row(ui: &mut Ui, label: &str, value: &mut Option<PathBuf>, default: Option<PathBuf>) {
@@ -859,6 +876,8 @@ impl Editor {
         let mut open = true;
         let mut p = get();
         let mut doc_prefs = crate::docstyle::prefs();
+        let mut forget_docs = false;
+        let libraries_before = crate::monomer_libs::settings();
         Window::new("Preferences")
             .open(&mut open)
             .collapsible(false)
@@ -872,6 +891,7 @@ impl Editor {
                         (Page::Directories, "Directories"),
                         (Page::Warnings, "Warnings"),
                         (Page::Nmr, "ChemNMR"),
+                        (Page::Monomers, "Monomer Libraries"),
                     ] {
                         ui.selectable_value(&mut self.cmds.prefs_page, page, name);
                     }
@@ -1030,6 +1050,12 @@ impl Editor {
                         });
                         ui.small("Used in the NMR prediction window and its copied peak lists.");
                     }
+                    Page::Monomers => {
+                        let st = &mut self.monomer_manager.prefs;
+                        if crate::monomer_manager::prefs_page(ui, &mut p.monomer_libraries, st) == crate::monomer_manager::PrefsAction::ClearDocuments {
+                            forget_docs = true
+                        }
+                    }
                 }
                 ui.separator();
                 if ui.button("Restore defaults").clicked() {
@@ -1042,7 +1068,20 @@ impl Editor {
         if doc_prefs.print_background != crate::docstyle::prefs().print_background {
             crate::docstyle::set_print_background(doc_prefs.print_background)
         }
+        if p.monomer_libraries != get().monomer_libraries {
+            // The drawing keeps the monomers it uses (verify-14).
+            crate::monomer_libs::keep_used(&self.doc);
+        }
         set(|old| *old = p);
+        // Monomer Libraries (R14-4): a changed list or order rebuilds the
+        // editor's library.
+        if forget_docs {
+            crate::monomer_libs::clear_documents();
+            self.monomer_manager.invalidate();
+        } else if crate::monomer_libs::settings() != libraries_before {
+            crate::monomer_libs::reload();
+            self.monomer_manager.invalidate();
+        }
         self.cmds.prefs_open = open;
     }
 }

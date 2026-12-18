@@ -15,6 +15,10 @@ pub struct Analysis {
 }
 impl Doc {
     pub fn analyze(&self) -> Analysis {
+        // BLOBs: the residues they are joined to lose that cap (R14-5).
+        if let Some(a) = crate::blob::analyze(self) {
+            return a;
+        }
         // Labels with Interpret Chemically off add nothing (WP-B).
         if let Some((d, keep)) = crate::textfmt::strip_plain(self) {
             let mut a = d.analyze();
@@ -27,6 +31,9 @@ impl Doc {
             let mut a = d.analyze();
             for w in &mut a.warnings {
                 w.0 = origin[w.0];
+                if w.1 == crate::helm_extra::UNKNOWN_WARNING {
+                    continue;
+                }
                 if let Some(msg) = crate::labels::warning(self, w.0) {
                     w.1 = msg
                 }
@@ -42,6 +49,11 @@ impl Doc {
                 continue;
             }
             let atom = &self.atoms[i];
+            // An unknown monomer has no structure (R14-3).
+            if crate::helm_extra::is_unknown_atom(atom) {
+                a.warnings.push((i, crate::helm_extra::UNKNOWN_WARNING.into()));
+                continue;
+            }
             let h = self.hydrogens(i, v);
             if special(&atom.e) {
                 a.warnings.push((i, "Query atom — verify manually".into()))
@@ -220,6 +232,10 @@ impl Editor {
         };
         let a = d.analyze();
         ui.label(RichText::new(a.formula()).strong().size(20.).color(BLUE));
+        // BLOBs have no structure (R14-5).
+        if let Some(note) = crate::blob::formula_note(&d) {
+            ui.small(note);
+        }
         if groups.contains(&ids) || groups.len() == 1 {
             match crate::names::name_of(&d).map(|n| crate::prefs::style_name(&n)) {
                 Some(n) => {

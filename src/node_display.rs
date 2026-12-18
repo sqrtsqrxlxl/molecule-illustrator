@@ -78,6 +78,10 @@ pub struct AtomExtra {
     /// `crate::bio_display`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bio: Option<Box<crate::bio_display::ResidueExtra>>,
+    /// The atom is a BLOB monomer (R14-5, `crate::blob`): a labelled box
+    /// with no structure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blob: bool,
 }
 impl AtomExtra {
     pub fn is_default(&self) -> bool {

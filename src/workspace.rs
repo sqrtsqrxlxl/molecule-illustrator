@@ -152,6 +152,31 @@ impl Editor {
 }
 impl eframe::App for Workspace {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let library = crate::monomers::global();
+        self.frame(ctx);
+        self.keep_monomers(library);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.exit()
+    }
+}
+impl Workspace {
+    /// After the editor's library changed from `before` (Preferences ▸
+    /// Monomer Libraries, the Monomer Manager): every open drawing, its undo
+    /// history and its last saved state keep the user monomers they use
+    /// (review 14; `crate::monomer_libs::keep_lost`).
+    pub(crate) fn keep_monomers(&self, before: &'static crate::monomers::Library) {
+        if std::ptr::eq(before, crate::monomers::global()) {
+            return;
+        }
+        let docs: Vec<&crate::model::Doc> = self
+            .tabs
+            .iter()
+            .flat_map(|t| std::iter::once(&t.doc).chain(t.undo.iter()).chain(t.redo.iter()).chain(std::iter::once(&t.saved)))
+            .collect();
+        crate::monomer_libs::keep_lost(&docs, before);
+    }
+    fn frame(&mut self, ctx: &Context) {
         crate::first_window::fit_to_monitor(ctx);
         self.ole_frame(ctx);
         if ctx.input(|i| i.viewport().close_requested())
@@ -251,7 +276,7 @@ impl eframe::App for Workspace {
             self.activate(i)
         }
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn exit(&mut self) {
         self.ole_exit();
         // A normal exit leaves no recovery files behind.
         for t in &mut self.tabs {

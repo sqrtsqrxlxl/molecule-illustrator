@@ -284,7 +284,9 @@ fn linear_peptide_opens_a_ring_into_a_row() {
         assert_eq!(formula(&r), f, "{how}");
     }
     let xml = e.doc.cdxml();
-    assert!(xml.contains(r#"BondpaperLinearPeptide="yes""#));
+    // Kept as the layout since R14-2 (the reference program has no
+    // attribute for it); the reopened documents above read it back.
+    assert!(!xml.contains("BondpaperLinearPeptide"));
     // And back to a ring.
     e.exec(Cmd::BioLinearPeptide, &Default::default());
     let c = biopoly::chains(&e.doc)[0].clone();

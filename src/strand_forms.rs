@@ -13,8 +13,9 @@ use crate::model::Doc;
 use crate::monomers::PolymerType;
 
 /// The nucleoside and 5'-phosphate label prefixes of the plain DNA and RNA
-/// residues of Bondpaper's nickname table.
-const PAIRS: [(&str, &str); 2] = [("d", "DNA"), ("r", "RNA")];
+/// residues of Bondpaper's nickname table (and, R14-5, of 2'-O-methyl RNA,
+/// the sugar the Monomers window can make the default).
+const PAIRS: [(&str, &str); 3] = [("d", "DNA"), ("r", "RNA"), ("m", "OMeRNA")];
 
 fn known(label: &str) -> bool {
     crate::nicknames::nickname(label).is_some()

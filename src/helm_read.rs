@@ -237,6 +237,10 @@ impl Index {
     pub fn new(lib: &Library) -> Self {
         let mut ix = Index { variants: vec![], by_hash: HashMap::new(), failed: vec![] };
         for (mi, m) in lib.monomers.iter().enumerate() {
+            // A BLOB has no structure to find (R14-5).
+            if m.polymer == crate::monomers::PolymerType::Blob {
+                continue;
+            }
             let built = match m.build() {
                 Ok(b) => b,
                 Err(e) => {
@@ -315,22 +319,52 @@ fn induced(g: &Graph, keep: &[usize], open: Vec<Vec<u8>>, cip: &[Option<char>]) 
 }
 
 /// The index of the editor's library, built on first use.
+#[cfg(test)]
 pub fn global_index() -> &'static Index {
-    static IX: OnceLock<Index> = OnceLock::new();
-    IX.get_or_init(|| Index::new(crate::monomers::global()))
+    index_for(crate::monomers::global())
+}
+
+/// The index of `lib`, built once per library (R14-4: the editor's library
+/// can be replaced; an index holds positions in its own library only).
+pub fn index_for(lib: &'static Library) -> &'static Index {
+    type Cache = std::sync::RwLock<HashMap<usize, &'static Index>>;
+    static IX: OnceLock<Cache> = OnceLock::new();
+    let key = crate::monomers::library_key(lib);
+    let ix = IX.get_or_init(Default::default);
+    if let Some(i) = ix.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return i;
+    }
+    let made: &'static Index = Box::leak(Box::new(Index::new(lib)));
+    ix.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(made)
 }
 
 /// The HELM of every biopolymer in `d` with the editor's library.
 pub fn helm_of(d: &Doc) -> Result<String> {
-    Ok(recognize(d, crate::monomers::global(), global_index())?.write())
+    // BLOBs are written as BLOB polymers around the rest (R14-5).
+    if let Some(h) = crate::blob::helm(d, helm_of) {
+        return h;
+    }
+    // Residues with unknown monomers (`?`) are read from their labels: they
+    // have no structure to recognise (R14-3).
+    if let Some(t) = crate::helm_extra::unknown_helm(d, false) {
+        return Ok(t);
+    }
+    let lib = crate::monomers::global();
+    Ok(recognize(d, lib, index_for(lib))?.write())
 }
 
 /// Copy As HELM (Natural Analog) with the library: every recognised
 /// monomer is written as its natural analog (X for peptides and N for
 /// bases without one; sugars R, linkers P).
 pub fn natural_analog_of(d: &Doc) -> Result<String> {
+    if let Some(t) = crate::helm_extra::unknown_helm(d, true) {
+        return Ok(t);
+    }
+    if let Some(h) = crate::blob::helm(d, natural_analog_of) {
+        return h;
+    }
     let lib = crate::monomers::global();
-    let mut h = recognize(d, lib, global_index())?;
+    let mut h = recognize(d, lib, index_for(lib))?;
     to_natural(&mut h, lib);
     Ok(h.write())
 }
@@ -411,7 +445,10 @@ fn in_ring_without(g: &Graph, a: usize, b: usize, max: usize, skip: &dyn Fn(usiz
 }
 
 /// Cut candidates: (primary, secondary) bond indices into `bonds`.
-fn cut_bonds(g: &Graph, bonds: &[(usize, usize, u8)]) -> (Vec<usize>, Vec<usize>) {
+/// `relaxed` (the second reading, R14-3) also cuts an amide in a small ring
+/// that another amide not touching it closes: the ring of a cyclic
+/// dipeptide (diketopiperazine) is two peptide bonds, not one monomer.
+fn cut_bonds(g: &Graph, bonds: &[(usize, usize, u8)], relaxed: bool) -> (Vec<usize>, Vec<usize>) {
     let double_o = |c: usize| bonds.iter().any(|&(x, y, k)| (x == c || y == c) && crate::model::bond_order(k) == 2. && g.elem[x + y - c] == "O");
     let heavy_deg = |i: usize| g.adj[i].len();
     let (mut primary, mut secondary) = (vec![], vec![]);
@@ -447,7 +484,13 @@ fn cut_bonds(g: &Graph, bonds: &[(usize, usize, u8)]) -> (Vec<usize>, Vec<usize>
         // to seven atoms, and a ring that runs through S–S does not keep
         // another bond whole.
         let ss = |p: usize, q: usize| g.elem[p] == "S" && g.elem[q] == "S";
-        let small = if ss(x, y) { in_ring_without(g, x, y, 7, &|_, _| false) } else { in_ring_without(g, x, y, 8, &ss) };
+        let other_amide = |p: usize, q: usize| {
+            relaxed && class == 1 && ![p, q].iter().any(|e| *e == x || *e == y) && {
+                let pair = if g.elem[p] == "C" && g.elem[q] == "N" { Some(p) } else if g.elem[q] == "C" && g.elem[p] == "N" { Some(q) } else { None };
+                pair.is_some_and(double_o)
+            }
+        };
+        let small = if ss(x, y) { in_ring_without(g, x, y, 7, &|_, _| false) } else { in_ring_without(g, x, y, 8, &|p, q| ss(p, q) || other_amide(p, q)) };
         if class == 0 || small {
             continue;
         }
@@ -610,6 +653,16 @@ struct Res<'a> {
 
 /// Recognises the biopolymers of `d`.
 pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
+    let first = recognize_with(d, lib, ix, false);
+    if first.is_ok() {
+        return first;
+    }
+    // A second reading (R14-3): the ring of a cyclic dipeptide is cut, and
+    // a thioether bridge between residues is cut out as a CHEM linker.
+    recognize_with(d, lib, ix, true).or(first)
+}
+
+fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<Helm> {
     let not = || "Not a biopolymer".to_string();
     // Contracted library residues are built from their monomers, so their
     // stereo (D-Ala) is read back (R13-3).
@@ -620,7 +673,7 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
     }
     let (g, heavy) = doc_graph(&d);
     let bonds = heavy_bonds(&d, &heavy);
-    let (primary, secondary) = cut_bonds(&g, &bonds);
+    let (primary, secondary) = cut_bonds(&g, &bonds, relaxed);
     let mut cut = vec![false; bonds.len()];
     for &k in &primary {
         cut[k] = true
@@ -635,7 +688,7 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
     let uncut = vec![false; bonds.len()];
     let whole_parts = pieces(g.elem.len(), &bonds, &uncut);
     let whole: Option<Vec<Match>> = whole_parts.iter().map(|p| m.find(p, &uncut)).collect();
-    if let Some(matches) = whole {
+    if let Some(matches) = whole.filter(|_| !relaxed) {
         let res: Vec<Res> = whole_parts
             .iter()
             .zip(&matches)
@@ -647,6 +700,9 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
         return assemble_helm(&res, &[], true);
     }
     let mut rounds = 0;
+    // Thioether bonds cut out of a bridge (R14-3): a piece joined only by
+    // them that matches no monomer is a CHEM linker.
+    let mut thio = vec![false; bonds.len()];
     let (parts, matches) = loop {
         rounds += 1;
         if rounds > 4 * bonds.len() + 10 {
@@ -654,8 +710,8 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
         }
         let parts = pieces(g.elem.len(), &bonds, &cut);
         let matches: Vec<Option<Match>> = parts.iter().map(|p| m.find(p, &cut)).collect();
-        let Some(bad) = matches.iter().position(Option::is_none) else {
-            break (parts, matches.into_iter().map(Option::unwrap).collect::<Vec<_>>());
+        let Some(bad) = (0..parts.len()).find(|&i| matches[i].is_none() && !is_linker(&parts[i], &bonds, &cut, &thio)) else {
+            break (parts, matches);
         };
         let piece = &parts[bad];
         let inside = |k: usize| piece.binary_search(&bonds[k].0).is_ok() && piece.binary_search(&bonds[k].1).is_ok();
@@ -680,7 +736,7 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
         }
         // Merge with a neighbour across a cut.
         let touching: Vec<usize> = (0..bonds.len())
-            .filter(|&k| cut[k] && (piece.binary_search(&bonds[k].0).is_ok() != piece.binary_search(&bonds[k].1).is_ok() || inside(k)))
+            .filter(|&k| cut[k] && !thio[k] && (piece.binary_search(&bonds[k].0).is_ok() != piece.binary_search(&bonds[k].1).is_ok() || inside(k)))
             .collect();
         for &k in &touching {
             cut[k] = false;
@@ -692,10 +748,22 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
             }
             cut[k] = true
         }
+        if !fixed && relaxed {
+            fixed = thioether_cuts(&g, &bonds, piece, &mut cut, &mut thio, &mut m, lib, ix);
+        }
         if !fixed {
             return Err(not());
         }
     };
+    // Each linker piece is an inline CHEM monomer, its cut atoms R1, R2…
+    let linkers: Vec<Option<(Monomer, Vec<Vec<u8>>)>> = parts
+        .iter()
+        .zip(&matches)
+        .map(|(atoms, mt)| if mt.is_some() { None } else { Some(linker_monomer(&d, &heavy, &bonds, &cut, atoms)) })
+        .collect();
+    if linkers.iter().flatten().any(|(m, _)| m.smiles.is_empty()) {
+        return Err(not());
+    }
     // Piece of each heavy atom.
     let mut piece_of = vec![0; g.elem.len()];
     for (p, atoms) in parts.iter().enumerate() {
@@ -708,9 +776,14 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
     let mut pool: Vec<Vec<Vec<u8>>> = parts
         .iter()
         .zip(&matches)
-        .map(|(atoms, mt)| {
-            let v = &ix.variants[mt.variant];
-            (0..atoms.len()).map(|k| v.open[mt.map[k]].clone()).collect()
+        .zip(&linkers)
+        .map(|((atoms, mt), lk)| match (mt, lk) {
+            (Some(mt), _) => {
+                let v = &ix.variants[mt.variant];
+                (0..atoms.len()).map(|k| v.open[mt.map[k]].clone()).collect()
+            }
+            (None, Some((_, open))) => open.clone(),
+            (None, None) => vec![vec![]; atoms.len()],
         })
         .collect();
     let mut pending: Vec<usize> = (0..bonds.len()).filter(|&k| cut[k]).collect();
@@ -756,12 +829,114 @@ pub fn recognize(d: &Doc, lib: &Library, ix: &Index) -> Result<Helm> {
     let res: Vec<Res> = parts
         .iter()
         .zip(&matches)
-        .map(|(atoms, mt)| Res {
-            monomer: &lib.monomers[ix.variants[mt.variant].monomer],
+        .zip(&linkers)
+        .map(|((atoms, mt), lk)| Res {
+            monomer: match (mt, lk) {
+                (Some(mt), _) => &lib.monomers[ix.variants[mt.variant].monomer],
+                (None, Some((m, _))) => m,
+                (None, None) => unreachable!("every piece is a monomer or a linker"),
+            },
             first: atoms.iter().map(|&a| heavy[a]).min().unwrap_or(0),
         })
         .collect();
     assemble_helm(&res, &links, false)
+}
+
+/// True for a piece that is joined to the rest only by cut-out thioether
+/// bonds, at least two of them (a bridge, not a cap).
+fn is_linker(piece: &[usize], bonds: &[(usize, usize, u8)], cut: &[bool], thio: &[bool]) -> bool {
+    let mut n = 0;
+    for (k, &(x, y, _)) in bonds.iter().enumerate() {
+        let (a, b) = (piece.binary_search(&x).is_ok(), piece.binary_search(&y).is_ok());
+        if cut[k] && (a || b) {
+            if !thio[k] || (a && b) {
+                return false;
+            }
+            n += 1
+        }
+    }
+    n >= 2
+}
+
+/// Cuts thioether bonds C–S inside `piece` where one side then matches a
+/// peptide monomer by itself (the cysteine whose sulfur carries a bridge):
+/// first cuts that leave the sulfur with that monomer, then any. True when
+/// a cut was kept.
+#[allow(clippy::too_many_arguments)] // the recogniser's state
+fn thioether_cuts(g: &Graph, bonds: &[(usize, usize, u8)], piece: &[usize], cut: &mut [bool], thio: &mut [bool], m: &mut Matcher, lib: &Library, ix: &Index) -> bool {
+    let inside = |k: usize| piece.binary_search(&bonds[k].0).is_ok() && piece.binary_search(&bonds[k].1).is_ok();
+    let candidates: Vec<usize> = (0..bonds.len())
+        .filter(|&k| {
+            let (x, y, kind) = bonds[k];
+            let s = if g.elem[x] == "S" { x } else { y };
+            !cut[k]
+                && inside(k)
+                && kind == 1
+                && g.elem[x + y - s] == "C"
+                && g.elem[s] == "S"
+                && g.q[s] == 0
+                && g.adj[s].len() == 2
+                && g.adj[s].iter().all(|&c| g.elem[c] == "C")
+                && !in_small_ring(g, x, y, 8)
+        })
+        .collect();
+    let mut kept = false;
+    for keep_sulfur in [true, false] {
+        for &k in &candidates {
+            if cut[k] {
+                continue;
+            }
+            let (x, y, _) = bonds[k];
+            let s = if g.elem[x] == "S" { x } else { y };
+            cut[k] = true;
+            let parts = pieces(g.elem.len(), bonds, cut);
+            let peptide = |p: &[usize], m: &mut Matcher| m.find(p, cut).is_some_and(|mt| lib.monomers[ix.variants[mt.variant].monomer].polymer == PolymerType::Peptide);
+            let ok = parts
+                .iter()
+                .filter(|p| p.binary_search(&x).is_ok() || p.binary_search(&y).is_ok())
+                .any(|p| (!keep_sulfur || p.binary_search(&s).is_ok()) && peptide(p, m));
+            if ok {
+                thio[k] = true;
+                kept = true;
+            } else {
+                cut[k] = false
+            }
+        }
+        if kept {
+            break;
+        }
+    }
+    kept
+}
+
+/// The inline CHEM monomer of a linker piece: its SMILES with `[*:n]` at
+/// each cut-out bond (numbered in bond order), and the R numbers per piece
+/// atom.
+fn linker_monomer(d: &Doc, heavy: &[usize], bonds: &[(usize, usize, u8)], cut: &[bool], atoms: &[usize]) -> (Monomer, Vec<Vec<u8>>) {
+    let mut open = vec![vec![]; atoms.len()];
+    let mut doc = d.subset(&atoms.iter().map(|&a| heavy[a]).collect::<Vec<_>>());
+    let mut r = 0u8;
+    for (k, &(x, y, _)) in bonds.iter().enumerate() {
+        if !cut[k] {
+            continue;
+        }
+        let at = match (atoms.binary_search(&x), atoms.binary_search(&y)) {
+            (Ok(a), Err(_)) | (Err(_), Ok(a)) => a,
+            _ => continue,
+        };
+        r += 1;
+        open[at].push(r);
+        let star = doc.add(doc.atoms[at].p, "*");
+        doc.atoms[star].map = r as u16;
+        doc.link(at, star, 1);
+    }
+    // Hydrogens drawn on the piece stay implicit in the SMILES.
+    for a in &mut doc.atoms {
+        a.fixed_h = None
+    }
+    let smiles = doc.smiles().unwrap_or_default();
+    let caps: Vec<(u8, &str)> = (1..=r).map(|n| (n, "H")).collect();
+    (Monomer::new(&smiles, "inline", PolymerType::Chem, Role::Backbone, "", &smiles, &caps), open)
 }
 
 fn chain_type(m: &Monomer) -> bool {

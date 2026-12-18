@@ -45,7 +45,7 @@ impl Polymer {
         match self {
             Polymer::Aa1 => &[],
             Polymer::Dna => &["d", "DNA", "sDNA"],
-            Polymer::Rna => &["r", "m", "RNA", "sRNA"],
+            Polymer::Rna => &["r", "m", "RNA", "sRNA", "OMeRNA", "sOMeRNA"],
         }
     }
 }

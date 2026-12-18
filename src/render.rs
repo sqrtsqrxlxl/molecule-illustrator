@@ -327,6 +327,7 @@ impl Doc {
         }
         // Show Unlinked Branches: free attachment points of residues (R13-5).
         items.extend(crate::biopoly::unlinked_marks(self));
+        items.extend(crate::blob::marks(self));
         items.extend(crate::stoich::marks(self));
         // Shaded fills as flat bands, the same in every renderer (R8-F).
         crate::fills::expand(&mut items);

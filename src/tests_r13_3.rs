@@ -107,12 +107,15 @@ fn cyclic_and_cross_linked_helm_paste_as_residues() {
         }
         assert_eq!(formula(&x), formula(&full), "{helm}");
     }
-    for helm in ["RNA1{R(A)P.R(C)}$$$$", "CHEM1{[PEG2]}$$$$"] {
-        let mut e = Editor::default();
-        e.paste_text(Cmd::PasteHelm, helm).unwrap();
-        assert!(biopoly::chains(&e.doc).is_empty(), "{helm}");
-        assert!(!crate::labels::has_custom(&e.doc), "{helm}: atoms");
-    }
+    // A strand pastes as residues too since R14-3 (one switch,
+    // `helm_extra::STRANDS_AS_RESIDUES`); a CHEM polymer stays atoms.
+    let mut e = Editor::default();
+    e.paste_text(Cmd::PasteHelm, "RNA1{R(A)P.R(C)}$$$$").unwrap();
+    assert_eq!(biopoly::chains(&e.doc).is_empty(), !crate::helm_extra::STRANDS_AS_RESIDUES);
+    let mut e = Editor::default();
+    e.paste_text(Cmd::PasteHelm, "CHEM1{[PEG2]}$$$$").unwrap();
+    assert!(biopoly::chains(&e.doc).is_empty());
+    assert!(!crate::labels::has_custom(&e.doc), "CHEM: atoms");
 }
 
 /// Library monomers as residues: the label of each, the monomer of each

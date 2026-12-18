@@ -822,7 +822,8 @@ pub fn nickname(name: &str) -> Option<&'static str> {
         return Some(s);
     }
     // Residues of the monomer library (R13-3: D-Ala, library symbols).
-    builtin(name).or_else(|| crate::residue_lib::nickname(name))
+    // Then labels a read document defined (R14-0).
+    builtin(name).or_else(|| crate::residue_lib::nickname(name)).or_else(|| crate::nickname_read::lookup(name))
 }
 
 /// True for a user definition (Define Nickname or an import).

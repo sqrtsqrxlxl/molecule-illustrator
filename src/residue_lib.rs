@@ -133,9 +133,22 @@ struct Index {
     by_symbol: HashMap<String, &'static Monomer>,
 }
 
+/// The index of the editor's current library, built once per library
+/// (R14-4: the library can be replaced; libraries are never freed, so the
+/// `&'static` monomers of an index stay valid).
 fn index() -> &'static Index {
-    static IX: OnceLock<Index> = OnceLock::new();
-    IX.get_or_init(|| index_of(crate::monomers::global()))
+    index_in(crate::monomers::global())
+}
+
+fn index_in(lib: &'static Library) -> &'static Index {
+    static IX: OnceLock<RwLock<HashMap<usize, &'static Index>>> = OnceLock::new();
+    let key = crate::monomers::library_key(lib);
+    let ix = IX.get_or_init(Default::default);
+    if let Some(i) = ix.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return i;
+    }
+    let made: &'static Index = Box::leak(Box::new(index_of(lib)));
+    ix.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(made)
 }
 
 fn index_of(lib: &'static Library) -> Index {
@@ -159,6 +172,15 @@ pub fn monomer_of(label: &str) -> Option<&'static Monomer> {
     index().by_label.get(label).copied()
 }
 
+/// The monomer a residue label stands for in library `lib` (one the editor
+/// used before, `crate::monomer_libs::keep_lost`).
+pub fn monomer_in(label: &str, lib: &'static Library) -> Option<&'static Monomer> {
+    if !plausible(label) {
+        return None;
+    }
+    index_in(lib).by_label.get(label).copied()
+}
+
 /// The residue label of the peptide monomer with HELM symbol `symbol`.
 pub fn peptide_label(symbol: &str) -> Option<String> {
     let m = index().by_symbol.get(symbol)?;
@@ -180,17 +202,21 @@ pub fn nickname(label: &str) -> Option<&'static str> {
     if !plausible(label) || crate::model::element(label).is_some() {
         return None;
     }
-    static CACHE: OnceLock<RwLock<HashMap<String, Option<&'static str>>>> = OnceLock::new();
+    // Per library (R14-4): a label can stand for another monomer, or for
+    // none, once the library changes.
+    type Cache = RwLock<HashMap<(usize, String), Option<&'static str>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(v) = cache.read().unwrap().get(label) {
+    let key = (crate::monomers::library_key(crate::monomers::global()), label.to_string());
+    if let Some(v) = cache.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return *v;
     }
     let made = monomer_of(label)
         .and_then(nickname_smiles)
         .map(|s| &*Box::leak(s.into_boxed_str()));
-    let mut w = cache.write().unwrap();
+    let mut w = cache.write().unwrap_or_else(|e| e.into_inner());
     if w.len() < 100_000 {
-        w.insert(label.to_string(), made);
+        w.insert(key, made);
     }
     made
 }
@@ -369,12 +395,17 @@ pub fn component_helm(d: &Doc, atoms: &[usize]) -> Option<String> {
     // no stereo, and copied as the L peptide (review R13).
     let amide = crate::monomers::global().find(PolymerType::Peptide, "am").filter(|m| m.has_r(1) && !m.has_r(2));
     let mut amides = vec![false; chains.len()];
+    // An N-terminal "Ac" is the library's `ac` cap monomer (R14-0).
+    let acetyl = crate::monomers::global().find(PolymerType::Peptide, "ac").filter(|m| m.has_r(2) && !m.has_r(1));
+    let mut acetyls = vec![false; chains.len()];
     for (k, c) in chains.iter().enumerate() {
         for (n, &r) in c.residues.iter().enumerate() {
             place.insert(r, (k, n));
         }
-        if c.n_term.is_some_and(|t| d.atoms[t].e != "H") {
-            return None;
+        match c.n_term.map(|t| d.atoms[t].e.as_str()) {
+            None | Some("H") => {}
+            Some("Ac") if acetyl.is_some() => acetyls[k] = true,
+            _ => return None,
         }
         match c.c_term.map(|t| d.atoms[t].e.as_str()) {
             None | Some("OH") => {}
@@ -387,9 +418,15 @@ pub fn component_helm(d: &Doc, atoms: &[usize]) -> Option<String> {
     if atoms.len() != place.len() + termini.len() || atoms.iter().any(|a| !place.contains_key(a) && !termini.contains(a)) {
         return None;
     }
-    let mono: Vec<Vec<&Monomer>> = chains
+    // `None` stands for an unknown monomer, written `?` (R14-3).
+    let mono: Vec<Vec<Option<&Monomer>>> = chains
         .iter()
-        .map(|c| c.residues.iter().map(|&r| monomer_of(&d.atoms[r].e)).collect::<Option<Vec<_>>>())
+        .map(|c| {
+            c.residues
+                .iter()
+                .map(|&r| if crate::helm_extra::is_unknown(d, r) { Some(None) } else { monomer_of(&d.atoms[r].e).map(Some) })
+                .collect::<Option<Vec<_>>>()
+        })
         .collect::<Option<Vec<_>>>()?;
     let mut links = vec![];
     for (k, b) in d.bonds.iter().enumerate() {
@@ -408,7 +445,16 @@ pub fn component_helm(d: &Doc, atoms: &[usize]) -> Option<String> {
         // recorded (R13-5; a side-chain pair when none were kept), even
         // between neighbours; any other bond is the backbone.
         let bridge = biopoly::bridge_points(d, k);
+        // Both monomers need the attachment points a link uses.
+        let has = |k: usize, n: usize, r: u8| mono[k][n].is_some_and(|m| m.has_r(r));
         if bridge.is_none() {
+            // A second link on a backbone bond (R14-3).
+            if let Some((ra, rb)) = d.meta(k).also {
+                if !has(ka, na, ra) || !has(kb, nb, rb) {
+                    return None;
+                }
+                links.push(format!("PEPTIDE{},PEPTIDE{},{}:R{ra}-{}:R{rb}", ka + 1, kb + 1, na + 1 + acetyls[ka] as usize, nb + 1 + acetyls[kb] as usize));
+            }
             if ka == kb && na.abs_diff(nb) == 1 {
                 continue;
             }
@@ -418,11 +464,12 @@ pub fn component_helm(d: &Doc, atoms: &[usize]) -> Option<String> {
             }
         }
         let (ra, rb) = bridge.unwrap_or((3, 3));
-        // Both monomers need the attachment points the link uses.
-        if !mono[ka][na].has_r(ra) || !mono[kb][nb].has_r(rb) {
+        if !has(ka, na, ra) || !has(kb, nb, rb) {
             return None;
         }
-        links.push(format!("PEPTIDE{},PEPTIDE{},{}:R{ra}-{}:R{rb}", ka + 1, kb + 1, na + 1, nb + 1));
+        // HELM positions count the acetyl cap.
+        let (pa, pb) = (na + 1 + acetyls[ka] as usize, nb + 1 + acetyls[kb] as usize);
+        links.push(format!("PEPTIDE{},PEPTIDE{},{pa}:R{ra}-{pb}:R{rb}", ka + 1, kb + 1));
     }
     let mut conns = vec![];
     for (k, c) in chains.iter().enumerate() {
@@ -435,7 +482,8 @@ pub fn component_helm(d: &Doc, atoms: &[usize]) -> Option<String> {
         .iter()
         .enumerate()
         .map(|(k, ms)| {
-            let mut ids: Vec<String> = ms.iter().map(|m| m.helm_id()).collect();
+            let mut ids: Vec<String> = acetyl.filter(|_| acetyls[k]).map(|m| m.helm_id()).into_iter().collect();
+            ids.extend(ms.iter().map(|m| m.map_or_else(|| "?".into(), |m| m.helm_id())));
             if amides[k] {
                 ids.extend(amide.map(|m| m.helm_id()));
             }
@@ -520,19 +568,36 @@ pub fn expand_chain(d: &mut Doc, chain: &Chain) -> Option<Result<()>> {
 /// structure (false). The HELM is built first either way, so its errors
 /// (unknown monomer, a point linked twice, too large) are the same.
 pub fn paste(text: &str, target: &Doc) -> Result<(Doc, bool)> {
+    // BLOB polymers are drawn as boxes on the rest (R14-5).
+    if let Some(r) = crate::blob::paste(text, target) {
+        return r;
+    }
     let lib = crate::monomers::global();
     let h = crate::helm::Helm::parse(text)?;
-    let full = crate::helm_build::to_doc(&h, lib)?;
+    // A HELM with unknown monomers (`?`) has no full structure: it can only
+    // be drawn as residues (R14-3).
+    let unknown = crate::helm_extra::has_unknown(&h);
+    let full = match crate::helm_build::to_doc(&h, lib) {
+        Ok(f) => Some(f),
+        Err(_) if unknown => None,
+        Err(e) => return Err(e),
+    };
     let step = (target.bond_length() * 0.52).max(12.);
-    // Peptides only: strands are drawn atom by atom (R13-3).
-    let peptides = h.polymers.iter().all(|p| p.kind == PolymerType::Peptide);
-    if let Some(Ok(d)) = peptides.then(|| biopoly::contracted(&h, V::ZERO, &target.display.bio, step)) {
-        // The residues must be the same molecule as the full build.
-        if d.analyze().formula() == full.analyze().formula() {
-            return Ok((d, true));
+    // Peptides, and DNA/RNA strands while `helm_extra::STRANDS_AS_RESIDUES`
+    // says so (R14-3; R13-3 drew strands atom by atom).
+    if crate::helm_extra::pastes_as_residues(&h) {
+        match biopoly::contracted(&h, V::ZERO, &target.display.bio, step) {
+            // The residues must be the same molecule as the full build.
+            Ok(d) => match &full {
+                Some(f) if d.analyze().formula() == f.analyze().formula() => return Ok((d, true)),
+                None => return Ok((d, true)),
+                _ => {}
+            },
+            Err(e) if full.is_none() => return Err(e),
+            Err(_) => {}
         }
     }
-    Ok((full, false))
+    full.map(|f| (f, false)).ok_or_else(|| "This HELM has unknown monomers (?) and cannot be drawn as residues".into())
 }
 
 // ------------------------------------------------------------- commands
@@ -619,6 +684,11 @@ impl Editor {
                 self.error = Some(format!("{} is not the same kind of monomer as {label}", d.atoms[i].e));
                 return;
             }
+            // A nucleotide takes the form of its place with the tab's
+            // defaults (a phosphorothioate default stays one in the middle
+            // of a strand), as Alt+click with the Monomer tool does.
+            let first = biopoly::chain_at(&d, i).is_some_and(|c| c.index_of(i) == Some(0));
+            let label = self.bio.label_for(first).unwrap_or_else(|| label.clone());
             if let Err(e) = biopoly::replace(&mut d, i, &label) {
                 self.error = Some(e);
                 return;
