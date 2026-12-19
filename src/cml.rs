@@ -86,7 +86,7 @@ pub fn read(s: &str) -> Result<Doc> {
 /// Writes structures as CML (labels expanded; bond kinds MOL cannot keep
 /// are written as their nearest order, like MOL export).
 pub fn write(doc: &Doc) -> Result<String> {
-    let d = crate::labels::expanded(doc);
+    let d = crate::labels::expanded(&*crate::residue_export::prepared(doc)?);
     if !d.notes.is_empty() || !d.figures.is_empty() || !d.arrows.is_empty() || d.atoms.is_empty() {
         return Err("CML export requires structures without annotations".into());
     }

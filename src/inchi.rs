@@ -260,15 +260,16 @@ pub(crate) fn is_metal(e: &str) -> bool {
 }
 
 /// The drawing with nicknames expanded and whole bond orders.
-fn prepared(d: &Doc) -> Doc {
+fn prepared(d: &Doc) -> Res<Doc> {
     let expanded;
     let d = if crate::labels::has_custom(d) {
-        expanded = crate::labels::expanded(d);
+        // A residue left over full is no molecule (R19-P).
+        expanded = crate::labels::expanded(&*crate::residue_export::prepared(d)?);
         &expanded
     } else {
         d
     };
-    crate::aromatic::whole_orders(d).into_owned()
+    Ok(crate::aromatic::whole_orders(d).into_owned())
 }
 
 /// Heavy-atom graphs of the connected components of a drawing whose labels
@@ -802,6 +803,35 @@ struct Canon {
     equivalent: Vec<Vec<usize>>,
     /// False when the search stopped before it saw every equivalent numbering.
     complete: bool,
+    /// Terminal twins: for each atom, the smallest atom it can swap with
+    /// (itself when none). Numberings that differ only by such swaps are
+    /// not listed in `equivalent` (verify-19).
+    twin: Vec<usize>,
+}
+
+/// Terminal twins: atoms with one neighbour, outside every mobile-H group,
+/// bonded to the same atom by the same order and alike in element, charge,
+/// hydrogens and isotopes (the methyls of a tBu or an isopropyl). Swapping
+/// two of them is a symmetry that changes nothing but the order of their
+/// common neighbour's ligands, so the canonical search tries one of each
+/// set (verify-19: a protected peptide with four tBu groups, a Trt and a
+/// Leu has some 250 000 symmetries, the search stopped after 4000 and the
+/// methyls it had not swapped made the tBu and isopropyl carbons look like
+/// undefined stereocentres, `/t46?,…,68?`).
+fn terminal_twins(m: &Mol, groups: &[Vec<usize>]) -> Vec<usize> {
+    let n = m.n();
+    let mut twin: Vec<usize> = (0..n).collect();
+    let key = |i: usize| (m.nb[i][0], &m.el[i], m.q[i], m.h[i], m.iso[i], m.hiso[i]);
+    let leaf: Vec<bool> = (0..n).map(|i| m.nb[i].len() == 1 && !groups.iter().any(|g| g.contains(&i))).collect();
+    for i in 0..n {
+        if !leaf[i] {
+            continue;
+        }
+        if let Some(j) = (0..i).find(|&j| leaf[j] && key(j) == key(i)) {
+            twin[i] = twin[j]
+        }
+    }
+    twin
 }
 
 /// Simultaneous refinement: new rank from (old rank, sorted neighbour ranks).
@@ -910,6 +940,8 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
     };
     let mut best: Option<(Key, Vec<Vec<usize>>)> = None;
     let mut budget = 4000u32;
+    let twin = terminal_twins(m, groups);
+    #[allow(clippy::too_many_arguments)]
     fn search(
         r: Vec<u32>,
         n: usize,
@@ -917,6 +949,7 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
         key_of: &dyn Fn(&[usize]) -> Key,
         best: &mut Option<(Key, Vec<Vec<usize>>)>,
         budget: &mut u32,
+        twin: &[usize],
     ) {
         if *budget == 0 {
             return;
@@ -943,7 +976,14 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
         };
         let members: Vec<usize> = (0..n).filter(|&j| r[j] == c).collect();
         let size = members.len() as u32;
+        let mut tried: Vec<usize> = vec![];
         for &a in &members {
+            // A twin of a member already tried gives the same numberings
+            // with the two swapped.
+            if tried.contains(&twin[a]) {
+                continue;
+            }
+            tried.push(twin[a]);
             let mut r2 = r.clone();
             for &b in &members {
                 if b != a {
@@ -956,21 +996,23 @@ fn canonicalize(m: &Mol, groups: &[Vec<usize>]) -> Canon {
             let keys: Vec<u32> = r2.clone();
             let mut r3 = ranks_of(&keys);
             refine(nb2, &mut r3);
-            search(r3, n, nb2, key_of, best, budget);
+            search(r3, n, nb2, key_of, best, budget, twin);
         }
     }
-    search(r2, n, &nb2, &key_of, &mut best, &mut budget);
+    search(r2, n, &nb2, &key_of, &mut best, &mut budget, &twin);
     let (_, mut list) = best.expect("at least one numbering");
     let order = list.remove(0);
     Canon {
         order,
         equivalent: list,
         complete: budget > 0,
+        twin,
     }
 }
 
-/// Orbit of every atom under the symmetries found by [`canonicalize`].
-fn orbits(n: usize, all: &[Vec<usize>]) -> Vec<usize> {
+/// Orbit of every atom under the symmetries found by [`canonicalize`],
+/// terminal twins included.
+fn orbits(n: usize, all: &[Vec<usize>], twin: &[usize]) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], x: usize) -> usize {
         let mut r = x;
@@ -979,6 +1021,12 @@ fn orbits(n: usize, all: &[Vec<usize>]) -> Vec<usize> {
         }
         p[x] = r;
         r
+    }
+    for (i, &t) in twin.iter().enumerate() {
+        let (a, b) = (find(&mut parent, i), find(&mut parent, t));
+        if a != b {
+            parent[a] = b
+        }
     }
     for o in &all[1..] {
         // The atom numbered k by `o` plays the role of the atom numbered k
@@ -1411,7 +1459,7 @@ fn parity_key(p: &Parities) -> Vec<u8> {
 /// constitutionally different neighbours (or with a wedge, to be checked
 /// for pseudo-asymmetry), and double bonds outside rings of fewer than
 /// eight atoms whose ends carry different substituents.
-fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], notes: &mut Vec<String>) -> StereoSet {
+fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twin: &[usize], notes: &mut Vec<String>) -> StereoSet {
     let n = m.n();
     let mut st = StereoSet::default();
     let kind_at = |a: usize, b: usize| {
@@ -1444,6 +1492,14 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], not
             continue;
         }
         let wedged = d.bonds.iter().any(|b| b.0 == s && matches!(b.2, 4 | 5 | 15 | 16));
+        // Two terminal twins: swapping them inverts this centre and nothing
+        // else, so it is never stereogenic (the numberings that would show
+        // it are not listed, see `terminal_twins`).
+        let mut tw: Vec<usize> = m.nb[k].iter().map(|e| twin[e.0]).collect();
+        tw.sort_unstable();
+        if tw.windows(2).any(|w| w[0] == w[1]) {
+            continue;
+        }
         let mut seen: Vec<usize> = m.nb[k].iter().map(|e| orbit[e.0]).collect();
         seen.sort_unstable();
         seen.dedup();
@@ -1581,8 +1637,8 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     all.extend(canon.equivalent.iter().cloned());
     let nums: Vec<Vec<u32>> = all.iter().map(|o| numbering(o)).collect();
     let num = nums[0].clone();
-    let orbit = orbits(n, &all);
-    let mut st = stereo_elements(d, &m, &groups, &orbit, notes);
+    let orbit = orbits(n, &all, &canon.twin);
+    let mut st = stereo_elements(d, &m, &groups, &orbit, &canon.twin, notes);
     prune_stereo(d, &m, &nums, &mut st);
     for c in st.centres.iter_mut() {
         if c.1 == TRIAL {
@@ -1713,7 +1769,7 @@ pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
     // Components, stereo and coordinates all come from the same expanded
     // drawing: a nickname ("OMe", "Ph") adds atoms, so indices into the
     // drawn structure would be out of step.
-    let d = &prepared(d);
+    let d = &prepared(d)?;
     let (comps, free_protons) = components(d, &mut notes)?;
     let mut protons = free_protons;
     if free_protons > 0 {

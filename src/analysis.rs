@@ -27,6 +27,20 @@ impl Doc {
             }
             return a;
         }
+        // A group replacing the drawn H terminus on a residue's nitrogen
+        // (R19-P): the molecule every export writes.
+        if let Ok(gone) = crate::residue_export::replaced_termini(self, None) {
+            if !gone.is_empty() {
+                let keep: Vec<usize> = (0..self.atoms.len()).filter(|i| !gone.contains(i)).collect();
+                let mut d = self.clone();
+                d.remove(gone);
+                let mut a = d.analyze();
+                for w in &mut a.warnings {
+                    w.0 = keep.get(w.0).copied().unwrap_or(w.0)
+                }
+                return a;
+            }
+        }
         if let Some((d, origin)) = crate::labels::expand_all(self) {
             let mut a = d.analyze();
             for w in &mut a.warnings {

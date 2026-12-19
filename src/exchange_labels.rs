@@ -2,7 +2,7 @@
 //! an inner fragment, and MDL superatom (SUP) S-groups.
 use crate::{
     files::{atom_attributes, bond_attributes, escape, Result},
-    labels::{expand_all, is_label, storable},
+    labels::{is_label, storable},
     model::*,
 };
 use emath::Vec2 as V;
@@ -25,7 +25,8 @@ impl<'a> Labels<'a> {
     pub fn new(doc: &'a Doc) -> Self {
         Self {
             doc,
-            exp: expand_all(doc),
+            // With the residues' configuration (R19-P), same atom order.
+            exp: crate::residue_export::configured(doc),
             chains: Default::default(),
             orders: Default::default(),
             carried: Default::default(),
@@ -226,16 +227,16 @@ fn latin_nickname(s: String) -> String {
 /// atom order of `labels::expand_all` (which `to_mol` writes).
 pub fn mol_sgroups(doc: &Doc) -> String {
     let labels = Labels::new(doc);
-    let Some((e, _)) = labels.exp.as_ref() else {
+    let Some((e, origin)) = labels.exp.as_ref() else {
         return String::new();
     };
+    let owner = |x: usize| if x < doc.atoms.len() { x } else { origin[x] };
     let mut out = String::new();
     let mut n = 0;
     for j in 0..doc.atoms.len() {
         let Some(members) = labels.members(j) else {
             continue;
         };
-        n += 1;
         let crossing: Vec<usize> = e
             .bonds
             .iter()
@@ -243,6 +244,24 @@ pub fn mol_sgroups(doc: &Doc) -> String {
             .filter(|(_, b)| members.contains(&b.0) != members.contains(&b.1))
             .map(|(k, _)| k + 1)
             .collect();
+        // Two bonds to the same other label (a two-residue ring, a lactam
+        // between neighbours): ChemDraw's molfile reader keeps one bond
+        // between two superatoms and fills the other ends with hydrogens
+        // (verify-19, ChemScript: cyclic dinucleotides read with two more
+        // H). Such labels are written as their atoms only.
+        let mut others: Vec<usize> = crossing
+            .iter()
+            .map(|&k| {
+                let b = &e.bonds[k - 1];
+                owner(if members.contains(&b.0) { b.1 } else { b.0 })
+            })
+            .filter(|&o| o != j && labels.members(o).is_some())
+            .collect();
+        others.sort_unstable();
+        if others.windows(2).any(|w| w[0] == w[1]) {
+            continue;
+        }
+        n += 1;
         out += &format!("M  STY  1 {n:3} SUP\n");
         for chunk in members.chunks(15) {
             out += &format!("M  SAL {n:3}{:3}", chunk.len());

@@ -1228,12 +1228,38 @@ pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
 /// Expand: replaces every residue of `chain` with its atoms, the same way
 /// Expand Label does for one label.
 pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
+    let old: std::collections::HashSet<(u32, u32)> = d.atoms.iter().map(|a| (a.p.x.to_bits(), a.p.y.to_bits())).collect();
+    let r = expand_residues(d, chain);
+    // A second link of two residues (R14-3, `BondMeta::also`) is a bond of
+    // its own once they are atoms; left on the backbone bond it was written
+    // as a second, `Bridged` bond between the same two atoms (verify-19:
+    // the expanded A-K-E-F with a K-E lactam did not load in ChemScript).
+    for k in 0..d.bonds.len() {
+        let Bond(a, b, _) = d.bonds[k];
+        if d.meta(k).also.is_some() && !(is_residue(d, a) && is_residue(d, b)) {
+            d.meta_mut(k).also = None
+        }
+    }
+    if r.is_ok() {
+        // Atoms the expansion placed (a drawn atom keeps its place).
+        let new: Vec<bool> = d.atoms.iter().map(|a| !old.contains(&(a.p.x.to_bits(), a.p.y.to_bits()))).collect();
+        crate::residue_export::tidy_small_rings(d, &new);
+    }
+    r
+}
+
+fn expand_residues(d: &mut Doc, chain: &Chain) -> Result<()> {
     // An unknown monomer has no atoms to show (R14-3).
     if let Some(&u) = chain.residues.iter().find(|&&i| crate::helm_extra::is_unknown(d, i)) {
         return Err(format!("{} is an unknown monomer with no structure: replace it before expanding", d.atoms[u].e));
     }
     // Library residues are built from their monomers, stereo included
     // (R13-3); other residues are expanded label by label.
+    // A group on a residue's nitrogen replaces the drawn H terminus there;
+    // a residue left over full is refused (R19-P), as by every export.
+    if let Some(c) = crate::residue_export::prepare_chain(d, chain)? {
+        return expand(d, &c);
+    }
     if let Some(r) = crate::residue_lib::expand_chain(d, chain) {
         return r;
     }
@@ -1271,7 +1297,7 @@ pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
     // (review-17: part of an expanded chain read as a HELM with inline
     // residues, and its bonds to the atoms left out were dropped).
     let before = d.clone();
-    let formula = |d: &Doc| crate::labels::expanded(d).analyze().formula();
+    let formula = |d: &Doc| crate::labels::expanded_plain(d).analyze().formula();
     contract_selected(d, ids)?;
     if formula(d) != formula(&before) {
         *d = before;

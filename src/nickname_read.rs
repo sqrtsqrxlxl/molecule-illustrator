@@ -108,6 +108,13 @@ fn inner_smiles(frag: roxmltree::Node) -> Option<String> {
     };
     let (r1, r2) = if swap { (stars[1], stars[0]) } else { (stars[0], stars[1]) };
     let mut m = d.clone();
+    // A nickname structure has no stereo (R19-P: Bondpaper's own label
+    // fragments carry the residue's wedges now).
+    for b in &mut m.bonds {
+        if matches!(b.2, 4 | 5 | 15 | 16) {
+            b.2 = 1
+        }
+    }
     m.atoms[r1].map = 1;
     m.atoms[r2].map = 2;
     // Written from the first point, so its `*` comes first in the text.

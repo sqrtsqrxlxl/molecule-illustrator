@@ -194,6 +194,7 @@ mod monomer_form;
 // R16-1: chains written in ChemDraw 23's monomer-node form.
 mod monomer_write;
 mod inline_chain;
+mod inline_node;
 mod ring_strand;
 mod bioshapes;
 mod plasmid;
@@ -210,6 +211,9 @@ mod residue_expand;
 // A group drawn on a residue goes on its side chain; side-chain
 // protecting groups read as one inline residue (R18-1).
 mod side_groups;
+// The export expansion keeps residue configuration; a group replaces the
+// drawn H terminus on its nitrogen, over-full residues are refused (R19-P).
+mod residue_export;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
@@ -868,4 +872,12 @@ mod tests_r18_1;
 #[cfg(test)]
 mod tests_r18_2;
 #[cfg(test)]
+mod tests_r19_1;
+#[cfg(test)]
 mod tests_verify18;
+// Export expansion keeps residue configuration; over-full nitrogens (R19-P).
+#[cfg(test)]
+mod tests_r19_p;
+// Verify-19: a peptide/oligo chemist's session with every export checked.
+#[cfg(test)]
+mod tests_verify19;

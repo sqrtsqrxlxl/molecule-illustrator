@@ -890,9 +890,12 @@ impl Doc {
             return crate::attach::without_nodes(self).to_mol();
         }
         if crate::labels::has_custom(self) {
-            let mut s = crate::labels::expanded(self).to_mol()?;
+            // The S-groups number the atoms of the same prepared drawing
+            // (R19-P: a group may replace a drawn H terminus).
+            let p = crate::residue_export::prepared(self)?;
+            let mut s = crate::labels::expanded(&p).to_mol()?;
             s.truncate(s.len() - "M  END\n".len());
-            return Ok(s + &crate::exchange_labels::mol_sgroups(self) + "M  END\n");
+            return Ok(s + &crate::exchange_labels::mol_sgroups(&p) + "M  END\n");
         }
         if self.atoms.iter().any(|a| a.map > 999) {
             return Err("V2000 map numbers must be below 1000".into());

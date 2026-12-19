@@ -1061,8 +1061,16 @@ pub fn is_label(doc: &Doc, i: usize) -> bool {
     custom(e) || plain_element(e) && crate::nicknames::nickname(e).is_some() && degree(doc, i) == 1
 }
 
-/// Drawing with all labels expanded, for exchange formats that need atoms.
+/// Drawing with all labels expanded, for exchange formats that need atoms:
+/// residues keep their monomers' configuration and a group replaces the
+/// drawn H terminus on its nitrogen (R19-P, `residue_export`).
 pub fn expanded(doc: &Doc) -> Doc {
+    crate::residue_export::expanded(doc)
+}
+
+/// [`expanded`] without the residues' configuration: for formula and
+/// skeleton comparisons.
+pub fn expanded_plain(doc: &Doc) -> Doc {
     expand_all(doc).map_or_else(|| doc.clone(), |x| x.0)
 }
 

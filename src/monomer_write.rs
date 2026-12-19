@@ -377,7 +377,7 @@ fn blob_point(d: &Doc, c: &Chain, r: usize) -> Option<u8> {
 
 // ---------------------------------------------------------------- writing
 
-fn tags(longs: &[(&str, u32)], strings: &[(String, String)], next: &mut usize) -> String {
+pub(crate) fn tags(longs: &[(&str, u32)], strings: &[(String, String)], next: &mut usize) -> String {
     let mut s = String::new();
     for (name, v) in longs {
         s += &format!(r#"<objecttag id="{}" TagType="Long" Visible="no" Name="{name}" Value="{v}"/>"#, *next);
@@ -465,18 +465,19 @@ pub fn monomer_formula(m: &Monomer) -> Option<String> {
 
 /// The small CDXML document of a cap (`monomerAttachmentStructure_Rn`):
 /// the connection point and the cap atom.
-fn cap_structure(r: u8, cap: &str) -> String {
+pub(crate) fn cap_structure(r: u8, cap: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" ?><CDXML BondLength="30"><page id="2"><fragment id="3"><n id="4" p="60 30" NodeType="ExternalConnectionPoint" ExternalConnectionType="Diamond" ExternalConnectionNum="{r}"/><n id="5" p="30 30" Element="{}"/><b id="6" B="4" E="5"/></fragment></page></CDXML>"#,
         atomic_number(cap)
     )
 }
 
-/// The monomer node of unit `u`: its structure centred on the node with a
-/// numbered connection point per attachment point, `ports` (R, bond id) in
-/// R order as `ConnectionOrder` / `BondOrdering`, the label and the tags.
-fn monomer_node(u: &Unit, id: usize, ports: &[(u8, usize)], annotated: bool, show_id: Option<bool>, pos: &dyn Fn(V) -> String, next: &mut usize) -> Option<String> {
-    let m = u.m.as_ref()?;
+/// The inner `<fragment>` of a monomer node for monomer `m` (R19-1: also
+/// an inline residue's): its structure centred on `at`, with a numbered
+/// `ExternalConnectionPoint` per attachment point. Returns the fragment's
+/// id, its children and the node id of each R point; the fragment id comes
+/// first from `next`, then the atoms, the points and the bonds.
+pub(crate) fn node_structure(m: &Monomer, at: V, pos: &dyn Fn(V) -> String, next: &mut usize) -> Option<(usize, String, HashMap<u8, usize>)> {
     let built = m.build().ok()?;
     let x = &built.doc;
     let caps: Vec<usize> = built.attach.iter().map(|a| a.1).collect();
@@ -485,7 +486,7 @@ fn monomer_node(u: &Unit, id: usize, ports: &[(u8, usize)], annotated: bool, sho
         return None;
     }
     let c = body.iter().map(|&i| x.atoms[i].p).fold(V::ZERO, |s, p| s + p) / body.len() as f32;
-    let shift = u.p - c;
+    let shift = at - c;
     let frag = *next;
     *next += 1;
     let mut ids: HashMap<usize, usize> = HashMap::new();
@@ -514,6 +515,15 @@ fn monomer_node(u: &Unit, id: usize, ports: &[(u8, usize)], annotated: bool, sho
             *next += 1
         }
     }
+    Some((frag, inner, point_ids))
+}
+
+/// The monomer node of unit `u`: its structure centred on the node with a
+/// numbered connection point per attachment point, `ports` (R, bond id) in
+/// R order as `ConnectionOrder` / `BondOrdering`, the label and the tags.
+fn monomer_node(u: &Unit, id: usize, ports: &[(u8, usize)], annotated: bool, show_id: Option<bool>, pos: &dyn Fn(V) -> String, next: &mut usize) -> Option<String> {
+    let m = u.m.as_ref()?;
+    let (frag, inner, point_ids) = node_structure(m, u.p, pos, next)?;
     let ect = if m.polymer == PolymerType::Rna { "RNA" } else { "Peptide" };
     let residue = u.residue.map(|n| format!(r#" ResidueID="{n}""#)).unwrap_or_default();
     let (mut co, mut bo) = (String::new(), String::new());
@@ -636,10 +646,13 @@ fn write(d: &Doc, group: &[usize], plan: &Plan, frag: usize, next: &mut usize, p
     let attrs = crate::biopoly::fragment_attrs(d, group);
     let attrs = strip_attr(&attrs, "SequenceType");
     let mut s = format!(r#"<fragment id="{frag}" SequenceType="Biopolymer"{attrs}>"#);
+    // R19-1: generated document-monomer symbols, one per SMILES.
+    let mut generated: HashMap<&str, String> = HashMap::new();
     for (k, u) in plan.units.iter().enumerate() {
         if let Some(smiles) = &u.smiles {
             let annotated = u.atom.is_some_and(|j| d.annotations_of(crate::annotate::Subject::Atom(j)).iter().any(|(k, _)| k == "Residue"));
-            s += &crate::inline_chain::inline_node(smiles, unit_ids[k], &ports[k], u.residue, annotated, u.p, pos, next);
+            let symbol = crate::inline_node::document_form().then(|| generated.entry(smiles.as_str()).or_insert_with(|| crate::inline_node::generated_symbol(d, unit_ids[k])).clone());
+            s += &crate::inline_node::node(smiles, symbol.as_deref(), unit_ids[k], &ports[k], u.residue, annotated, u.p, pos, next)?;
             continue;
         }
         if u.m.is_none() {

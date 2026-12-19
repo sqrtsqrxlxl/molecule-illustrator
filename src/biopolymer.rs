@@ -363,6 +363,10 @@ pub fn recognize(d: &Doc) -> Option<(Vec<char>, Kind)> {
 /// (`crate::helm_read`, R12-H1); the standard-residue recogniser stays as
 /// a fallback.
 pub fn helm_text(d: &Doc) -> Result<String> {
+    // The drawing every export expands (R19-P): a group that replaces a
+    // drawn H terminus reads as on the drawing without that H, and a
+    // residue left over full by its groups is refused with one message.
+    let d = &*crate::residue_export::prepared(d)?;
     crate::helm_read::helm_of(d).or_else(|e| helm_with(d, recognize).map_err(|_| e))
 }
 /// Copy As HELM (Natural Analog): modified residues as their natural

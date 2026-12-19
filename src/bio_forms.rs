@@ -152,6 +152,11 @@ pub fn second_link_xml(d: &Doc, k: usize, id: usize, z: &str) -> Option<String> 
     // monomer form and then changed keeps its second links, fixture 41c.)
     let (ra, rb) = d.meta(k).also?;
     let Bond(a, b, _) = d.bonds[k];
+    // Only between two residue nodes: between atoms it would be a second
+    // bond of the same pair (verify-19).
+    if !biopoly::is_residue(d, a) || !biopoly::is_residue(d, b) {
+        return None;
+    }
     let conn = if ra == 3 || rb == 3 { "Bridged" } else { "Cyclic" };
     Some(format!(r#"<b id="{id}" Z="{z}" B="{}" E="{}" Connectivity="{conn}"/>"#, a + 2, b + 2))
 }

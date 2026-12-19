@@ -37,14 +37,26 @@ pub fn methyl_on_ile() -> Doc {
 /// The skeleton lines (R16-1's) of the inline monomer nodes of `xml`, with
 /// the SMILES in canonical text and without the chain's own marks (a
 /// `BondOrdering` and a residue number: ChemDraw split its inline node off
-/// the chain, so it has neither).
+/// the chain, so it has neither). R19-1: also without what Bondpaper's node
+/// adds to fixture 41h's for ChemDraw's engine (the formula, the
+/// attachments and their cap structures: ChemDraw flags 41h's empty node
+/// "can't interpret" and ChemScript leaves it out of the formula, X6f);
+/// [`inline_filled`] checks those.
 pub fn inline_skeleton(xml: &str) -> Vec<String> {
     crate::tests_r16_1::skeleton(xml)
         .into_iter()
         .filter(|l| l.starts_with("node Monomer") && l.contains("[*:"))
         .map(|l| {
             let l = l.replace(" order=true", " order=false").replace(" residue=true", " residue=false");
+            let blank = |l: &str, key: &str| -> String {
+                let Some(i) = l.find(key) else { return l.to_string() };
+                let rest = &l[i + key.len()..];
+                let end = rest.find(" monomer").unwrap_or(rest.len());
+                format!("{}{}", &l[..i + key.len()], &rest[end..])
+            };
+            let l = blank(&blank(&l, "monomerAttachments="), "monomerFormula=");
             l.split(' ')
+                .filter(|w| !w.starts_with("monomerAttachmentStructure_"))
                 .map(|w| match w.strip_prefix("monomerSymbol=") {
                     Some(s) => format!("monomerSymbol={}", crate::inline_chain::canonical(s).unwrap_or_else(|| s.to_string())),
                     None => w.to_string(),
@@ -53,6 +65,24 @@ pub fn inline_skeleton(xml: &str) -> Vec<String> {
                 .join(" ")
         })
         .collect()
+}
+
+/// R19-1: every inline monomer node of `xml` holds the residue's
+/// structure (an inner fragment with a connection point per `[*:n]`) and a
+/// filled formula and attachment list, and no node carries `Warning`.
+pub fn inline_filled(xml: &str) -> bool {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let nodes: Vec<_> = doc.descendants().filter(|n| crate::monomer_form::is_monomer_node(*n) && crate::monomer_form::tag(*n, "monomerSymbol").is_some_and(|s| s.contains("[*:"))).collect();
+    !nodes.is_empty()
+        && !xml.contains("Warning=")
+        && nodes.iter().all(|n| {
+            let smiles = crate::monomer_form::tag(*n, "monomerSymbol").unwrap();
+            let Some(f) = n.children().find(|c| c.has_tag_name("fragment")) else { return false };
+            let points = f.children().filter(|c| c.attribute("NodeType") == Some("ExternalConnectionPoint")).count();
+            points == crate::inline_chain::marks(smiles).len()
+                && crate::monomer_form::tag(*n, "monomerFormula").is_some_and(|v| v.contains("(20F)") || v.contains("(21F)") || v.starts_with("20F") || v.starts_with("21F"))
+                && crate::monomer_form::tag(*n, "monomerAttachments").is_some_and(|v| v.starts_with('R'))
+        })
 }
 
 fn round_trip(d: &Doc) -> Vec<(&'static str, Doc)> {
@@ -94,6 +124,7 @@ fn pasted_41h_is_written_with_chemdraws_inline_node() {
     let theirs = inline_skeleton(&fixture);
     assert_eq!(theirs.len(), 1, "{theirs:?}");
     assert_eq!(inline_skeleton(&xml), theirs);
+    assert!(inline_filled(&xml), "{xml}");
     // The library monomers are ChemDraw's A and G nodes.
     let lines = crate::tests_r16_1::skeleton(&xml);
     for s in ["monomerSymbol=A ", "monomerSymbol=G "] {

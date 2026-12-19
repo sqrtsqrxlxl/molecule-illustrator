@@ -578,7 +578,7 @@ fn strand_part(d: &Doc, chain: &Chain, atoms: &[usize]) -> Option<Doc> {
     let part = d.subset(atoms);
     let helm = crate::helm_read::helm_of(&part).ok()?;
     let mut built = crate::helm_build::structure(&helm, crate::monomers::global()).ok()?;
-    if built.analyze().formula() != crate::labels::expanded(&part).analyze().formula() {
+    if built.analyze().formula() != crate::labels::expanded_plain(&part).analyze().formula() {
         return None;
     }
     let k = d.bond_length() / crate::model::L;
@@ -609,7 +609,7 @@ fn inline_part(d: &Doc, atoms: &[usize]) -> Option<Doc> {
         return None;
     }
     let mut built = crate::helm_build::structure(&helm, crate::monomers::global()).ok()?;
-    if built.analyze().formula() != crate::labels::expanded(&part).analyze().formula() {
+    if built.analyze().formula() != crate::labels::expanded_plain(&part).analyze().formula() {
         return None;
     }
     let k = d.bond_length() / crate::model::L;

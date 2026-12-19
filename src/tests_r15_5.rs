@@ -89,7 +89,8 @@ fn configure_like_copies_both_handednesses() {
     // the library structure, L or D.
     for (lib, want) in [("N[C@@H](CCCCN)C(=O)O", 'S'), ("N[C@H](CCCCN)C(=O)O", 'R'), ("N[C@@H](CS)C(=O)O", 'R')] {
         let lib = Doc::from_smiles(lib).unwrap();
-        let plain = lib.smiles().unwrap_or_else(|_| {
+        // Without the wedges (since verify-19 `Doc::smiles` writes them).
+        let plain = {
             let mut f = lib.clone();
             for b in &mut f.bonds {
                 if matches!(b.2, 4 | 5) {
@@ -97,7 +98,7 @@ fn configure_like_copies_both_handednesses() {
                 }
             }
             f.smiles().unwrap()
-        });
+        };
         let mut nd = Doc::from_smiles(&plain).unwrap();
         assert!(cip(&nd).is_empty());
         assert_eq!(crate::monomer_stereo::configure_like(&mut nd, &lib, &[]), 1);

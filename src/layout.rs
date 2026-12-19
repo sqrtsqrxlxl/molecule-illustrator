@@ -786,6 +786,31 @@ fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
 impl Doc {
     /// Clean Up Structure. With an empty selection every molecule is cleaned.
     pub fn cleanup(&mut self, selection: &[usize]) -> Result<()> {
+        let wedged = self.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16));
+        let before = if wedged { self.stereo().centres } else { vec![] };
+        let r = self.cleanup_layout(selection);
+        // A ring drawn as a zig-zag closed by a long bond cannot keep every
+        // atom's cyclic order as a polygon, so a wedged centre on it could
+        // come out inverted (verify-19: cyclo(Gly-D-Ala) became L). Such a
+        // centre gets its wedges turned over.
+        if !before.is_empty() {
+            let after = self.stereo().centres;
+            for &(i, c) in &before {
+                let Some(c) = c else { continue };
+                if after.iter().any(|&(j, x)| j == i && x.is_some_and(|x| x != c)) {
+                    for b in self.bonds.iter_mut().filter(|b| b.0 == i) {
+                        b.2 = match b.2 {
+                            4 | 15 | 16 => 5,
+                            5 => 4,
+                            k => k,
+                        }
+                    }
+                }
+            }
+        }
+        r
+    }
+    pub(crate) fn cleanup_layout(&mut self, selection: &[usize]) -> Result<()> {
         let len = if self.bond_length() > 1. {
             self.bond_length()
         } else {

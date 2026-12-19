@@ -2,6 +2,24 @@
 use crate::{files::Result, model::*};
 use emath::{vec2, Vec2};
 use std::collections::HashMap;
+/// `monomer_manager::stereo_smiles` of a wedged drawing, refused when the
+/// SMILES does not keep the drawing's stereo (review-19: it writes `@`/`@@`
+/// only for centres with an R/S descriptor, so the ring cis/trans of
+/// trans-1,4-dimethylcyclohexane or of an inositol was dropped without a
+/// word; before verify-19 every wedged drawing was refused). The InChI of
+/// the SMILES read back must equal the drawing's.
+fn stereo_checked(d: &Doc) -> Result<String> {
+    let out = crate::monomer_manager::stereo_smiles(d)?;
+    let Ok(want) = crate::inchi::inchi(d) else { return Ok(out) };
+    if want.split('/').any(|l| l.starts_with('t') || l.starts_with('b')) {
+        let got = Doc::from_smiles(&out).ok().and_then(|b| crate::inchi::inchi(&b).ok());
+        if got.as_deref() != Some(want.as_str()) {
+            return Err("SMILES export cannot keep this drawing's stereo (a centre with no R/S, such as ring cis/trans): use Copy As InChI, MOL or CDXML".into());
+        }
+    }
+    Ok(out)
+}
+
 impl Doc {
     pub fn from_smiles(input: &str) -> Result<Self> {
         let input = input.trim();
@@ -281,7 +299,9 @@ impl Doc {
     }
     pub fn smiles(&self) -> Result<String> {
         if crate::labels::has_custom(self) {
-            return crate::labels::expanded(self).smiles();
+            // Residues expand with their configuration, written as `@`/`@@`
+            // (R19-P), as are wedges drawn on the atoms around them.
+            return stereo_checked(&crate::labels::expanded(&*crate::residue_export::prepared(self)?));
         }
         if !self.arrows.is_empty() {
             let (groups, left) = self.exchange_groups()?;
@@ -291,6 +311,13 @@ impl Doc {
                 return Err("Reaction exceeds SMILES size limit".into());
             }
             return Ok(out);
+        }
+        // Wedged centres are written as `@`/`@@` (verify-19: Copy As SMILES
+        // of any wedged drawing, an expanded peptide included, refused with
+        // "…without annotations or stereo bonds"). `stereo_smiles` writes
+        // the drawing without its wedges, so this does not recurse.
+        if self.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16)) {
+            return stereo_checked(self);
         }
         if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());

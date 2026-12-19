@@ -129,6 +129,14 @@ fn plate_xml(p: &Plate, id: &mut usize, k: f32, at: &dyn Fn(V) -> V, colors: &mu
 
 /// The drawing as CDXML.
 pub fn write(d: &Doc) -> String {
+    // A group that replaces a drawn H terminus on a residue's nitrogen
+    // (R19-P, `residue_export::prepared`): the drawing without that H, as
+    // the monomer form and every other export write it. Written as drawn,
+    // the label's inner fragment had an over-full nitrogen (review-19:
+    // Ac on H-Pro written in the text-label form).
+    if let Ok(std::borrow::Cow::Owned(p)) = crate::residue_export::prepared(d) {
+        return write(&p);
+    }
     crate::kept_runs::reset();
     let st = d.style;
     let k = st.scale;

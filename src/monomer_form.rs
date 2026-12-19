@@ -184,7 +184,13 @@ fn bonds_of<'a>(f: N<'a>, id: &str) -> Vec<&'a str> {
 fn unit<'a>(f: N<'a>, n: N<'a>) -> Option<Unit<'a>> {
     let id = n.attribute("id")?;
     let kind = kind_of(n)?;
-    let symbol = tag(n, "monomerSymbol").map(str::to_string).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| label_text(n));
+    // An inline residue's SMILES (R19-1: from its inner fragment when that
+    // holds another structure, or from the private tag of the
+    // document-monomer form).
+    let symbol = match crate::inline_node::read_symbol(n) {
+        Some(s) => s,
+        None => tag(n, "monomerSymbol").map(str::to_string).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| label_text(n)),
+    };
     if symbol.trim().is_empty() || symbol.len() > 400 {
         return None;
     }
@@ -465,6 +471,10 @@ pub fn definition(n: N) -> Option<crate::monomer_libs::Entry> {
         return None;
     }
     let symbol = tag(n, "monomerSymbol")?.trim().to_string();
+    // An inline residue's structure is no document monomer (R19-1).
+    if crate::inline_node::declared(n).is_some() {
+        return None;
+    }
     let f = inner(n)?;
     let text = &f.document().input_text()[f.range()];
     if text.len() > 200_000 {

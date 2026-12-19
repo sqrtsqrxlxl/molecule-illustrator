@@ -40,17 +40,42 @@ use std::collections::HashMap;
 /// stereocentres set.
 pub fn configure(d: &mut Doc, before: &Doc, origin: &[usize], residues: &[usize]) -> usize {
     let mut done = 0;
+    // Nucleotides built once per label (a strand repeats a few of them).
+    let mut nucleotides: HashMap<String, Option<Doc>> = HashMap::new();
     for &i in residues {
         let Some(a) = before.atoms.get(i) else { continue };
-        let Some(m) = crate::residue_lib::monomer_of(&a.e).filter(|m| m.polymer == PolymerType::Peptide) else { continue };
-        let Ok(lib) = m.build() else { continue };
+        let peptide = crate::residue_lib::monomer_of(&a.e).filter(|m| m.polymer == PolymerType::Peptide).and_then(|m| m.build().ok());
+        let lib: &Doc = match peptide {
+            Some(b) => &b.doc,
+            // A nucleotide residue (R19-P): the structure of its sugar, base
+            // and phosphate as its HELM builds them, so a strand expanded
+            // label by label (and the export expansion) keeps each sugar's
+            // configuration as Expand Residues' strand build does.
+            None => match nucleotides.entry(a.e.clone()).or_insert_with(|| nucleotide(&a.e)) {
+                Some(doc) => doc,
+                None => continue,
+            },
+        };
         let own: Vec<usize> = (0..d.atoms.len()).filter(|&x| origin.get(x) == Some(&i)).collect();
         if own.len() < 2 || own.len() > 200 {
             continue;
         }
-        done += stamp(d, &own, &lib.doc);
+        done += stamp(d, &own, lib);
     }
     done
+}
+
+/// The built structure of nucleotide residue `label` (its 5' phosphate, if
+/// any, sugar and base), caps included.
+fn nucleotide(label: &str) -> Option<Doc> {
+    let (p, sugar, base) = crate::nucleotide_parts::parts_of(label)?;
+    let id = crate::monomers::helm_id;
+    let unit = format!("{}({})", id(&sugar), id(&base));
+    let helm = match p {
+        Some(p) => format!("RNA1{{{}.{unit}}}$$$$V2.0", id(&p)),
+        None => format!("RNA1{{{unit}}}$$$$V2.0"),
+    };
+    crate::helm_build::structure(&helm, crate::monomers::global()).ok()
 }
 
 /// Wedges on the atoms `own` of `d` (one residue) copied from `lib`.
@@ -654,7 +679,7 @@ fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, m
         built.bonds.push(Bond(r, local(b.attach)?, b.order));
     }
     // Expanding the answer must give the drawing back.
-    let same = same_skeleton(&crate::labels::expanded(sub), &crate::labels::expanded(&built));
+    let same = same_skeleton(&crate::labels::expanded_plain(sub), &crate::labels::expanded_plain(&built));
     *mismatch |= !same;
     same.then_some(built)
 }

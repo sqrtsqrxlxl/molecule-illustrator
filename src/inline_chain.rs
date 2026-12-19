@@ -10,8 +10,9 @@
 //! on a residue label (a methyl on `Ile`) together with that residue as one
 //! such monomer ([`units`]), as Copy As HELM does (`helm_read`, verify-16).
 //! `crate::monomer_write` writes these chains in the monomer form with one
-//! inline node per such residue ([`inline_node`]), and `crate::monomer_form`
-//! reads the node back into the same atoms.
+//! inline node per such residue (`crate::inline_node`, since R19-1 with the
+//! residue's structure inside), and `crate::monomer_form` reads the node
+//! back into the same atoms.
 use crate::biopoly;
 use crate::helm::{Helm, Unit};
 use crate::model::Doc;
@@ -905,40 +906,6 @@ fn ring_order(plan: &mut Plan, next_of: &HashMap<usize, usize>, sub: &Doc) -> Op
         plan.links.iter_mut().find(|l| (l.a, l.ra, l.b, l.rb) == (last, 2, first, 1))?.conn = "Cyclic";
     }
     Some(())
-}
-
-/// The inline-SMILES monomer node, in the shape of fixture 41h's: no
-/// structure inside, the SMILES as label and `monomerSymbol`, empty
-/// formula, attachments, name and natural analog, polymer type 4, type 2
-/// (backbone), `monomerInline` 0. In a chain (where ChemDraw's paste split
-/// it off) it also has the chain's `ResidueID`, `BondOrdering` (its bonds
-/// in R order: the R numbers are its SMILES's `[*:n]` points in order) and
-/// residue annotation, as every monomer node of a chain has.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn inline_node(smiles: &str, id: usize, ports: &[(u8, usize)], residue: Option<usize>, annotated: bool, p: V, pos: &dyn Fn(V) -> String, next: &mut usize) -> String {
-    let text = crate::files::escape(smiles);
-    let number = residue.map(|n| format!(r#" ResidueID="{n}""#)).unwrap_or_default();
-    let order = if ports.is_empty() { String::new() } else { format!(r#" BondOrdering="{}""#, ports.iter().map(|x| x.1.to_string()).collect::<Vec<_>>().join(" ")) };
-    let mut s = format!(r#"<n id="{id}" p="{}" NodeType="Monomer" ExternalConnectionType="Peptide"{number}{order}>"#, pos(p));
-    s += &format!(r#"<t p="{}" LabelJustification="Center" Justification="Center" LabelAlignment="Center"><s font="3" size="10">{text}</s></t>"#, pos(p));
-    let mut tag = |kind: &str, name: &str, value: Option<String>| {
-        let v = value.map(|v| format!(r#" Value="{}""#, crate::files::escape(&v))).unwrap_or_default();
-        s += &format!(r#"<objecttag id="{}" TagType="{kind}" Visible="no" Name="{name}"{v}/>"#, *next);
-        *next += 1;
-    };
-    tag("String", "monomerFormula", None);
-    tag("String", "monomerAttachments", None);
-    tag("String", "monomerSymbol", Some(smiles.to_string()));
-    tag("String", "monomerCreatedDate", None);
-    tag("String", "monomerNaturalAnalog", None);
-    tag("Long", "monomerPolymerType", Some(crate::monomer_form::polymer_code(PolymerType::Peptide).to_string()));
-    tag("String", "monomerName", None);
-    tag("Long", "monomerType", Some(crate::monomer_form::role_code(Role::Backbone).to_string()));
-    tag("Long", "monomerInline", Some("0".into()));
-    if let Some(n) = residue.filter(|_| !annotated) {
-        s += &format!(r#"<annotation Keyword="Residue" Content="{n}"/>"#);
-    }
-    s + "</n>"
 }
 
 /// Whether fragment `xml` (an [`plan_with`] chain) reads back as the drawing:
