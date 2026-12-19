@@ -7361,7 +7361,10 @@ fn r16_1_monomer_form_round_trips() {
         }
         let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 };
         let doc = roxmltree::Document::parse_with_options(&xml, opts).unwrap();
-        for n in doc.descendants().filter(|n| n.is_element() && *n != doc.root_element()) {
+        // (Verify-18, `FUZZ_R16_1=300` round 211: a long strand laid out by
+        // R17-2 may outgrow the page, and `BondpaperPages` on the page is
+        // the page count, as in `r17_1_inline_residue_chains_round_trip`.)
+        for n in doc.descendants().filter(|n| n.is_element() && *n != doc.root_element() && !n.has_tag_name("page")) {
             assert!(n.attributes().all(|a| !a.name().starts_with("Bondpaper")), "{what}: {}", n.tag_name().name());
         }
         for (how, back) in [
@@ -8277,6 +8280,73 @@ fn r17_1_inline_residue_chains_round_trip() {
     assert!(with_inline > 0 && inline_form * 10 >= with_inline * 9, "only {inline_form} of {with_inline} inline chains in the monomer form");
 }
 
+/// R18-1: random chains typed with the Monomer tool, some residues D, with
+/// a side-chain protecting group drawn on one inner residue (Boc, Fmoc, Cbz
+/// or Alloc on Lys, tBu or Bn on Asp, Glu, Ser or Tyr, Trt or tBu on Cys):
+/// Copy As HELM gives one inline residue (two attachment points, the group
+/// inside it) and library residues elsewhere, the HELM's own build has the
+/// drawing's formula, the chain is written in the monomer form, CDXML and
+/// CDX reopen in a fresh session with the same HELM, and some rounds Expand
+/// and Contract give the same HELM back (`FUZZ_R18_1` rounds, default 40).
+#[test]
+fn r18_1_protected_chains_round_trip() {
+    let rounds: usize = std::env::var("FUZZ_R18_1").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let mut r = Rng(0x5eed_1801);
+    crate::monomer_libs::reset_test_state();
+    let plain = ['A', 'F', 'G', 'L', 'V', 'K', 'S'];
+    let protected: [(char, &[&str]); 6] = [('K', &["Boc", "Fmoc", "Cbz", "Alloc"]), ('D', &["tBu", "Bn"]), ('E', &["tBu", "Bn"]), ('S', &["tBu", "Bn"]), ('Y', &["tBu", "Bn"]), ('C', &["Trt", "tBu"])];
+    let copy = |d: &Doc| {
+        let e = crate::editor::Editor { doc: d.clone(), ..Default::default() };
+        e.copy_as_text(crate::commands::Cmd::CopyHelm)
+    };
+    let formula = |d: &Doc| crate::labels::expanded(d).analyze().formula();
+    let mut expanded = 0;
+    for round in 0..rounds {
+        let n = 3 + r.below(5);
+        let at = 1 + r.below(n - 2);
+        let (res, groups) = protected[r.below(protected.len())];
+        let group = groups[r.below(groups.len())];
+        let text: String = (0..n).map(|k| if k == at { res } else { plain[r.below(plain.len())] }).collect();
+        let ds: Vec<usize> = (0..n).filter(|&k| k != at && !text[k..].starts_with('G') && r.below(4) == 0).collect();
+        let what = format!("round {round}: {text} D{ds:?} {group}@{at}");
+        let d = crate::tests_r18_1::typed_with(&text, &ds, at, group);
+        let f = formula(&d);
+        let h = copy(&d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let units: Vec<String> = crate::helm::Helm::parse(&h).unwrap().polymers[0].expanded(100).unwrap().into_iter().map(|e| e.id).collect();
+        assert_eq!(units.len(), n, "{what}: {h}");
+        assert_eq!(units.iter().filter(|u| u.contains("[*:")).count(), 1, "{what}: {h}");
+        assert!(units[at].contains("[*:1]") && units[at].contains("[*:2]"), "{what}: {h}");
+        let b = crate::helm_build::structure(&h, crate::monomers::global()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(b.analyze().formula(), f, "{what}: {h}");
+        assert_eq!(b.stereo().centres.iter().filter(|c| c.1.is_none()).count(), 0, "{what}: {h}");
+        let xml = d.cdxml();
+        assert!(xml.contains("NodeType=\"Monomer\""), "{what}: not in the monomer form");
+        let cdx = d.to_cdx().unwrap();
+        for (how, back) in [("cdxml", Doc::parse(&xml, "cdxml")), ("cdx", Doc::from_cdx(&cdx))] {
+            crate::monomer_libs::reset_test_state();
+            let back = back.unwrap_or_else(|e| panic!("{what}: {how}: {e}"));
+            assert_eq!(formula(&back), f, "{what}: {how}");
+            assert_eq!(copy(&back).as_deref(), Ok(h.as_str()), "{what}: {how}");
+        }
+        if round % 4 == 0 {
+            let mut e = crate::editor::Editor { doc: d.clone(), ..Default::default() };
+            e.selection.atoms = (0..e.doc.atoms.len()).collect();
+            e.bio_expand();
+            assert!(e.error.is_none(), "{what}: expand: {:?}", e.error);
+            assert_eq!(formula(&e.doc), f, "{what}: expanded");
+            assert_eq!(copy(&e.doc).as_deref(), Ok(h.as_str()), "{what}: expanded");
+            e.selection = Default::default();
+            e.bio_contract();
+            assert!(e.error.is_none(), "{what}: contract: {:?}", e.error);
+            assert_eq!(formula(&e.doc), f, "{what}: contracted");
+            assert_eq!(copy(&e.doc).as_deref(), Ok(h.as_str()), "{what}: contracted");
+            expanded += 1;
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(rounds == 0 || expanded > 0);
+}
+
 /// R17-2: strands of random short and wide nucleotide labels, in random
 /// display settings and label sizes, lay out with no label over another
 /// (termini included), the same again on a second Clean Up, and keep
@@ -8843,6 +8913,37 @@ fn review17_edited_inline_chains_save_with_their_stereo() {
 /// that are no peptide are refused quickly. Before, the drawn-group reading
 /// compared two InChIs of the whole chain (3 s for 600 atoms) and read up to
 /// 48 times whatever the size (21 s for a 160-mer).
+/// Methylated α-nitrogens (N–Cα–C=O with a carbon drawn on them beyond
+/// Cα and the amide) whose residue's side chain holds a heteroatom (a
+/// side-chain point: Lys, Ser).
+fn nalpha_on_side_chain_residues(d: &Doc) -> usize {
+    let nb = |i: usize| -> Vec<usize> { d.bonds.iter().filter(|b| b.0 == i || b.1 == i).map(|b| b.0 + b.1 - i).collect() };
+    let carbonyl = |c: usize| d.atoms[c].e == "C" && d.bonds.iter().any(|b| b.2 == 2 && (b.0 == c || b.1 == c) && d.atoms[b.0 + b.1 - c].e == "O");
+    let mut count = 0;
+    for n in (0..d.atoms.len()).filter(|&i| d.atoms[i].e == "N") {
+        let Some(ca) = nb(n).into_iter().find(|&c| d.atoms[c].e == "C" && nb(c).iter().any(|&z| carbonyl(z))) else { continue };
+        let methyl = nb(n).iter().any(|&c| c != ca && d.atoms[c].e == "C" && nb(c).len() == 1);
+        if !methyl {
+            continue;
+        }
+        // The side chain: Cα's branch away from N and the carbonyl.
+        let mut side: Vec<usize> = nb(ca).into_iter().filter(|&x| x != n && !carbonyl(x)).collect();
+        let mut k = 0;
+        while k < side.len() {
+            for x in nb(side[k]) {
+                if x != ca && !side.contains(&x) {
+                    side.push(x)
+                }
+            }
+            k += 1
+        }
+        if side.iter().any(|&x| d.atoms[x].e != "C") {
+            count += 1
+        }
+    }
+    count
+}
+
 #[test]
 fn review17_contract_of_long_chains_with_drawn_groups_stays_quick() {
     crate::monomer_libs::reset_test_state();
@@ -8884,12 +8985,13 @@ fn review17_contract_of_long_chains_with_drawn_groups_stays_quick() {
             let residues = (0..x.atoms.len()).filter(|&i| crate::biopoly::is_residue(&x, i)).count();
             let drawn = x.atoms.iter().filter(|a| a.e == "C").count();
             eprintln!("{name}: {residues} residues, {drawn} drawn carbons");
-            // Every residue with its methyl drawn on it, as before the speed-up.
-            if name.starts_with("40-mer") {
-                assert_eq!(residues, 40, "{name}");
-            }
-            if name.starts_with("80-mer") {
-                assert_eq!(residues, 80, "{name}");
+            // Every residue with its methyl drawn on it, as before the
+            // speed-up, except an Nα-methyl on a residue with a side-chain
+            // point (Lys, Ser): since R18-1 a group drawn on such a label
+            // goes on its side chain, so that residue stays inline atoms.
+            let total: usize = name.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0);
+            if name.starts_with("40-mer") || name.starts_with("80-mer") {
+                assert_eq!(residues, total - nalpha_on_side_chain_residues(&d), "{name}");
             }
         }
     }
@@ -8934,6 +9036,614 @@ fn review17_same_skeleton_agrees_with_the_inchi() {
                 let b2 = renumbered(b, seed + y as u64);
                 assert_eq!(crate::residue_expand::same_skeleton(a, &b2), inchi, "{x} vs {y} (seed {seed})");
             }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// R18-2: random head-to-tail peptide rings with inline-SMILES residues
+/// (and sometimes a methyl drawn on a residue label) and random cyclic
+/// strands: pasted, written (CDXML and CDX) and read back with the same
+/// Copy As HELM and formula; a ring written in the monomer form has exactly
+/// one `Cyclic` bond. `FUZZ_R18_2` sets the rounds (default 40).
+#[test]
+fn r18_2_cyclic_chains_round_trip() {
+    let rounds = std::env::var("FUZZ_R18_2").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let mut r = Rng(0x5EED_1802);
+    crate::monomer_libs::reset_test_state();
+    let library = ["A", "D", "F", "G", "K", "L", "P", "S", "V", "Y"];
+    let inline = ["[C[C@H](N(C)[*:1])C([*:2])=O]", "[CC(C)C[C@@H](N(C)[*:1])C([*:2])=O]", "[CCC(CC)(N[*:1])C([*:2])=O]"];
+    let sugars = ["R", "[dR]"];
+    let bases = ["A", "C", "G", "T", "U"];
+    let cyclic_count = |xml: &str| xml.matches(r#"Connectivity="Cyclic""#).count();
+    let (mut rings, mut monomer_form) = (0, 0);
+    for round in 0..rounds {
+        let helm = if r.below(3) == 0 {
+            let n = 2 + r.below(4);
+            let units: Vec<String> = (0..n).map(|_| format!("{}({})P", sugars[r.below(2)], bases[r.below(bases.len())])).collect();
+            format!("RNA1{{{}}}$RNA1,RNA1,1:R1-{}:R2$$$V2.0", units.join("."), 3 * n)
+        } else {
+            let n = 3 + r.below(5);
+            let mut units: Vec<String> = (0..n).map(|_| library[r.below(library.len())].to_string()).collect();
+            for _ in 0..1 + r.below(2) {
+                let at = r.below(n);
+                units[at] = inline[r.below(inline.len())].to_string();
+            }
+            format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,1:R1-{n}:R2$$$V2.0", units.join("."))
+        };
+        let what = format!("round {round}: {helm}");
+        let Ok((mut d, _)) = crate::residue_lib::paste(&helm, &Doc::default()) else { continue };
+        let full = crate::helm_build::structure(&helm, crate::monomers::global()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(d.analyze().formula(), full.analyze().formula(), "{what}");
+        let residues: Vec<usize> = (0..d.atoms.len()).filter(|&i| crate::biopoly::is_residue(&d, i)).collect();
+        if residues.is_empty() {
+            continue;
+        }
+        if helm.starts_with("PEPTIDE") && r.below(3) == 0 {
+            let i = residues[r.below(residues.len())];
+            let p = d.atoms[i].p;
+            let m = d.add(p + vec2(0., -20.), "C");
+            d.link(i, m, 1);
+        }
+        let want = match crate::biopolymer::helm_text(&d) {
+            Ok(w) => w,
+            Err(e) => {
+                if std::env::var("R18_2_DUMP").is_ok() {
+                    eprintln!("NO HELM {what}: {e}");
+                }
+                continue;
+            }
+        };
+        rings += 1;
+        let f = crate::labels::expanded(&d).analyze().formula();
+        let xml = d.cdxml();
+        if xml.contains(r#"NodeType="Monomer""#) {
+            monomer_form += 1;
+            assert_eq!(cyclic_count(&xml), 1, "{what}");
+        } else if std::env::var("R18_2_DUMP").is_ok() {
+            eprintln!("TEXT FORM {what} -> {want}");
+        }
+        for (how, back) in [
+            ("cdxml", Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}"))),
+            ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"))),
+        ] {
+            let got = crate::biopolymer::helm_text(&back).unwrap_or_else(|e| panic!("{what}: {how}: {e}"));
+            assert!(crate::inline_chain::same_helm(&got, &want), "{what}: {how}: {got} vs {want}");
+            assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what}: {how}");
+            let again = back.cdxml();
+            assert_eq!(cyclic_count(&again), cyclic_count(&xml), "{what}: {how} saved again");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(rings > 0 && monomer_form * 10 >= rings * 9, "only {monomer_form} of {rings} rings in the monomer form");
+}
+
+// ------------------------------------------------------------ review 18
+
+/// The plain-InChI-with-stereo of `d` (its labels expanded).
+fn r18_inchi(d: &Doc) -> String {
+    // Expand Residues takes one chain at a time.
+    let has = |d: &Doc| (0..d.atoms.len()).any(|i| crate::biopoly::is_residue(d, i));
+    if has(d) {
+        let mut e = Editor { doc: d.clone(), ..Default::default() };
+        for _ in 0..20 {
+            if !has(&e.doc) {
+                break;
+            }
+            e.selection.atoms = (0..e.doc.atoms.len()).collect();
+            e.bio_expand();
+            assert!(e.error.is_none(), "expand: {:?}", e.error);
+        }
+        return crate::inchi::inchi(&crate::labels::expanded(&e.doc)).unwrap_or_default();
+    }
+    crate::inchi::inchi(&crate::labels::expanded(d)).unwrap_or_default()
+}
+
+/// Whether the expansion of `d` has a neutral C, N or O with more bonds
+/// than it can take (a group drawn on the nitrogen of an N-terminal residue
+/// that also has its H terminus drawn: the drawing is no molecule).
+fn r18_overfull(d: &Doc) -> bool {
+    let x = crate::labels::expanded(d);
+    let v = x.valences();
+    x.atoms.iter().enumerate().any(|(i, a)| a.q == 0 && v[i] > match a.e.as_str() { "C" => 4, "N" => 3, "O" => 2, _ => 99 })
+}
+
+/// Review of round 18: peptides with groups on side chains and backbones
+/// drawn atom by atom (depsipeptides, β-amino acids, isopeptides, β-aspartyl
+/// links, side-chain lactones, di-Boc, branches, N-terminal and C-terminal
+/// protection, a residue acylated by another protected residue): Copy As
+/// HELM builds the very molecule drawn (InChI with stereo) or refuses, and
+/// Contract Residues keeps it or changes nothing.
+#[test]
+fn review18_protected_side_chains_never_change_the_molecule() {
+    crate::monomer_libs::reset_test_state();
+    let cases = [
+        // depsipeptide: Ala-Lac ester in the backbone, then Gly
+        "N[C@@H](C)C(=O)O[C@@H](C)C(=O)NCC(=O)O",
+        // a beta-amino acid with no library monomer between residues
+        "N[C@@H](C)C(=O)N[C@@H](Cc1ccccc1)CC(=O)NCC(=O)O",
+        "N[C@@H](C)C(=O)NC[C@@H](CC(C)C)C(=O)NCC(=O)O",
+        // isopeptide branch: Gly on Lys Nε
+        "N[C@@H](C)C(=O)N[C@@H](CCCCNC(=O)CN)C(=O)NCC(=O)O",
+        // Boc-Gly on Lys Nε
+        "N[C@@H](C)C(=O)N[C@@H](CCCCNC(=O)CNC(=O)OC(C)(C)C)C(=O)NCC(=O)O",
+        // beta-aspartyl link
+        "N[C@@H](C)C(=O)N[C@@H](C(=O)O)CC(=O)NCC(=O)O",
+        // side-chain lactone Ser-O to Asp
+        "N[C@@H](C)C(=O)N[C@@H]1COC(=O)C[C@H](NC1=O)C(=O)NCC(=O)O",
+        "NCC(=O)N[C@@H](CO)C(=O)NCC(=O)N[C@@H](CC(=O)OC[C@H](N)C(=O)O)C(=O)O",
+        // di-Boc Lys
+        "N[C@@H](C)C(=O)N[C@@H](CCCCN(C(=O)OC(C)(C)C)C(=O)OC(C)(C)C)C(=O)NCC(=O)O",
+        // Boc on Nα and Nε at the N terminus, OtBu at the C end
+        "CC(C)(C)OC(=O)N[C@@H](CCCCNC(=O)OC(C)(C)C)C(=O)NCC(=O)OC(C)(C)C",
+        // Lys(Boc) with an N-methyl too
+        "N[C@@H](C)C(=O)N(C)[C@@H](CCCCNC(=O)OC(C)(C)C)C(=O)NCC(=O)O",
+        // Ser(Ac): an acyl on a side-chain oxygen, Thr(tBu), Tyr(Bn)
+        "N[C@@H](C)C(=O)N[C@@H](COC(C)=O)C(=O)N[C@@H]([C@@H](C)OC(C)(C)C)C(=O)N[C@@H](Cc1ccc(OCc2ccccc2)cc1)C(=O)O",
+        // Asp(OtBu) whose ester alcohol is a serine of the next residue
+        "N[C@@H](C)C(=O)N[C@@H](CC(=O)OC[C@H](NC(=O)C)C(=O)O)C(=O)NCC(=O)O",
+        // the protecting group is a whole amino acid ester: Lys Nε carbamate to Ser
+        "N[C@@H](C)C(=O)N[C@@H](CCCCNC(=O)OC[C@H](N)C(=O)O)C(=O)NCC(=O)O",
+        // Gln/Asn side-chain Trt amides
+        "N[C@@H](C)C(=O)N[C@@H](CCC(=O)NC(c1ccccc1)(c1ccccc1)c1ccccc1)C(=O)N[C@@H](CC(=O)NC(c1ccccc1)(c1ccccc1)c1ccccc1)C(=O)O",
+        // Arg(Pbf)-like sulfonyl; His(Trt)
+        "N[C@@H](C)C(=O)N[C@@H](CCCNC(=N)NS(=O)(=O)c1ccccc1)C(=O)N[C@@H](Cc1cn(C(c2ccccc2)(c2ccccc2)c2ccccc2)cn1)C(=O)O",
+        // Lys side chain acylated by the next residue's backbone carbonyl (branch)
+        "N[C@@H](C)C(=O)N[C@@H](CCCCNC(=O)[C@H](C)NC(=O)OC(C)(C)C)C(=O)O",
+        // two Lys(Boc) whose Boc carbonyls are one urea between them
+        "N[C@@H](C)C(=O)N[C@@H](CCCCNC(=O)NCCCC[C@H](NC(C)=O)C(=O)O)C(=O)NCC(=O)O",
+        // cyclic head-to-tail with Lys(Boc)
+        "O=C1CNC(=O)[C@H](CCCCNC(=O)OC(C)(C)C)NC(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)N1",
+        // backbone thioester
+        "N[C@@H](C)C(=O)S[C@@H](C)C(=O)NCC(=O)O",
+        // ester of the C terminus to the side chain of the same chain's Ser (lactone)
+        "N[C@@H]1COC(=O)[C@H](C)NC(=O)CNC1=O",
+    ];
+    for s in cases {
+        let d = Doc::from_smiles(s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let want = r18_inchi(&d);
+        if let Ok(h) = crate::helm_read::helm_of(&d) {
+            let b = crate::helm_build::structure(&h, crate::monomers::global()).unwrap_or_else(|e| panic!("{s}: {h}: {e}"));
+            assert_eq!(r18_inchi(&b), want, "{s}: Copy As HELM {h}");
+            // Pasted back, saved and read again.
+            if let Ok((p, _)) = crate::residue_lib::paste(&h, &Doc::default()) {
+                assert_eq!(r18_inchi(&p), want, "{s}: pasted {h}");
+                let back = Doc::parse(&p.cdxml(), "cdxml").unwrap();
+                assert_eq!(r18_inchi(&back), want, "{s}: pasted {h}, cdxml");
+                let back = Doc::from_cdx(&p.to_cdx().unwrap()).unwrap();
+                assert_eq!(r18_inchi(&back), want, "{s}: pasted {h}, cdx");
+            }
+        }
+        let mut e = Editor { doc: d.clone(), ..Default::default() };
+        e.bio_contract();
+        if e.error.is_none() {
+            assert_eq!(r18_inchi(&e.doc), want, "{s}: contracted");
+            let back = Doc::parse(&e.doc.cdxml(), "cdxml").unwrap();
+            assert_eq!(r18_inchi(&back), want, "{s}: contracted, cdxml");
+            let back = Doc::from_cdx(&e.doc.to_cdx().unwrap()).unwrap();
+            assert_eq!(r18_inchi(&back), want, "{s}: contracted, cdx");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review of round 18: long chains with every other residue protected
+/// (Lys(Boc), Asp(OtBu), Cys(Trt)) copy as HELM, and are offered and given
+/// Contract Residues (the context menu's `helm_extra::contractable`),
+/// quickly, as the same molecule. The reading built each piece's graph from
+/// every bond of the drawing and perceived the stereo twice: a 200-mer took
+/// 4.3 s to copy and 12.9 s to right-click (now 1.7 s and 5.0 s).
+#[test]
+fn review18_long_protected_chains_stay_quick() {
+    crate::monomer_libs::reset_test_state();
+    let prot = ["[CC(C)(C)OC(=O)NCCCC[C@H](N[*:1])C([*:2])=O]", "[CC(C)(C)OC(=O)C[C@H](N[*:1])C([*:2])=O]", "[C(SC[C@H](N[*:1])C([*:2])=O)(c1ccccc1)(c1ccccc1)c1ccccc1]"];
+    for protected in [false, true] {
+        for n in [10usize, 40, 120, 200] {
+            let units: Vec<String> = (0..n).map(|k| if protected && k % 2 == 1 { prot[(k / 2) % 3].to_string() } else { ["A", "K", "D", "C"][k % 4].to_string() }).collect();
+            let h0 = format!("PEPTIDE1{{{}}}$$$$V2.0", units.join("."));
+            let d = crate::helm_build::structure(&h0, crate::monomers::global()).unwrap();
+            let want = crate::inchi::inchi(&d).unwrap();
+            let t = std::time::Instant::now();
+            let h = crate::helm_read::helm_of(&d).unwrap_or_else(|e| panic!("n={n}: {e}"));
+            let th = t.elapsed().as_secs_f32();
+            let t = std::time::Instant::now();
+            let all: Vec<usize> = (0..d.atoms.len()).collect();
+            let ok = crate::helm_extra::contractable(&d, &all);
+            let tc = t.elapsed().as_secs_f32();
+            eprintln!("protected {protected} n={n}: Copy As HELM {th:.2} s, contractable {ok} {tc:.2} s");
+            assert!(ok, "n={n}");
+            let b = crate::helm_build::structure(&h, crate::monomers::global()).unwrap();
+            assert_eq!(crate::inchi::inchi(&b).unwrap(), want, "n={n}");
+            let mut e = Editor { doc: d.clone(), ..Default::default() };
+            e.bio_contract();
+            assert!(e.error.is_none(), "n={n}: {:?}", e.error);
+            assert_eq!(r18_inchi(&e.doc), want, "n={n}");
+            // (Alone, protected: 0.04 / 0.48 / 1.7 s to copy and 0.9 / 2.8 /
+            // 5.0 s for the menu at n = 40 / 120 / 200; the limits leave room
+            // for a loaded machine running the whole suite.)
+            assert!(th < 6., "n={n}: Copy As HELM {th:.2} s");
+            assert!(tc < 4. + n as f32 * 0.05, "n={n}: contractable {tc:.2} s");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review of round 18: a random group (Boc, Fmoc, tBu, Trt, an acetyl, a
+/// hydroxyl, a hydrogen, a chlorine, a phenyl, an amine…) drawn on a random
+/// residue label (any of the 20, some D, at an end or inside, in a chain or
+/// a head-to-tail ring, sometimes two groups or a group bonded to two
+/// residues): whatever Copy As HELM gives builds the molecule Expand
+/// Residues draws (InChI with stereo), CDXML and CDX reopen as that
+/// molecule with the same HELM, and Expand then Contract keeps it
+/// (`FUZZ_R18_REVIEW` rounds, default 60).
+#[test]
+fn review18_groups_on_residue_labels_keep_the_molecule() {
+    let rounds: usize = std::env::var("FUZZ_R18_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut r = Rng(0x5eed_1818);
+    crate::monomer_libs::reset_test_state();
+    let letters: Vec<char> = "ACDEFGHIKLMNPQRSTVWY".chars().collect();
+    let groups = ["C", "Boc", "Fmoc", "tBu", "Bn", "Trt", "Ac", "OH", "H", "Cl", "CF3", "Ph", "OMe", "NH2", "Cbz", "Alloc", "N", "O", "S", "Me"];
+    let (mut copied, mut contracted) = (0, 0);
+    for round in 0..rounds {
+        let n = 2 + r.below(6);
+        let text: String = (0..n).map(|_| letters[r.below(letters.len())]).collect();
+        let cyclic = n >= 3 && r.below(3) == 0;
+        let mut d = if cyclic {
+            let units: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let h = format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,1:R1-{n}:R2$$$V2.0", units.join("."));
+            match crate::residue_lib::paste(&h, &Doc::default()) {
+                Ok((d, _)) => d,
+                Err(_) => continue,
+            }
+        } else {
+            let ds: Vec<usize> = (0..n).filter(|&k| !text[k..].starts_with('G') && r.below(4) == 0).collect();
+            crate::tests_r18_1::typed_with(&text, &ds, r.below(n), groups[r.below(groups.len())])
+        };
+        let residues: Vec<usize> = (0..d.atoms.len()).filter(|&i| crate::biopoly::is_residue(&d, i)).collect();
+        if residues.is_empty() {
+            continue;
+        }
+        let extra = if cyclic { 1 + r.below(2) } else { r.below(2) };
+        for _ in 0..extra {
+            let i = residues[r.below(residues.len())];
+            let g = groups[r.below(groups.len())];
+            let p = d.atoms[i].p + vec2(r.f(-30., 30.), r.f(-30., 30.));
+            let a = d.add(p, g);
+            d.link(i, a, 1);
+            // Sometimes the group is bonded to a second residue too.
+            if r.below(8) == 0 {
+                let j = residues[r.below(residues.len())];
+                if j != i && ["C", "N", "O", "S"].contains(&g) {
+                    d.link(j, a, 1);
+                }
+            }
+        }
+        let what = format!("round {round}: {text} cyclic {cyclic}: {}", d.atoms.iter().map(|a| a.e.as_str()).collect::<Vec<_>>().join(","));
+        let res = std::panic::catch_unwind(|| {
+            let want = r18_inchi(&d);
+            // (Pre-existing: a group on the N-terminal nitrogen next to a
+            // drawn H terminus, or two groups on one backbone nitrogen, are
+            // read with that nitrogen over full; no molecule to compare.)
+            if r18_overfull(&d) {
+                return 0;
+            }
+            if let Ok(h) = crate::biopolymer::helm_text(&d) {
+                let b = crate::helm_build::structure(&h, crate::monomers::global()).unwrap_or_else(|e| panic!("{h}: {e}"));
+                assert_eq!(crate::inchi::inchi(&b).unwrap_or_default(), want, "Copy As HELM {h}");
+                for (how, back) in [("cdxml", Doc::parse(&d.cdxml(), "cdxml").unwrap()), ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap())] {
+                    assert_eq!(r18_inchi(&back), want, "{how}: {h}");
+                    let got = crate::biopolymer::helm_text(&back).unwrap_or_else(|e| panic!("{how}: {h}: {e}"));
+                    assert!(crate::inline_chain::same_helm(&got, &h), "{how}: {got} vs {h}");
+                }
+                1
+            } else {
+                0
+            }
+        });
+        let one = res.unwrap_or_else(|_| panic!("{what}"));
+        copied += one;
+        if round % 3 == 0 {
+            let mut e = Editor { doc: d.clone(), ..Default::default() };
+            e.selection.atoms = (0..e.doc.atoms.len()).collect();
+            e.bio_expand();
+            if e.error.is_none() {
+                let want = crate::inchi::inchi(&crate::labels::expanded(&e.doc)).unwrap_or_default();
+                e.selection = Default::default();
+                e.bio_contract();
+                if e.error.is_none() {
+                    contracted += 1;
+                    assert_eq!(r18_inchi(&e.doc), want, "{what}: contracted");
+                }
+            }
+        }
+    }
+    eprintln!("{copied} of {rounds} copied as HELM, {contracted} contracted");
+    crate::monomer_libs::reset_test_state();
+    assert!(rounds < 20 || copied * 2 > rounds);
+}
+
+/// Review of round 18: the files of protected chains, head-to-tail rings
+/// with inline residues and cyclic strands, damaged at random (an attribute
+/// dropped or changed, `Cyclic` and `BondOrdering` moved, a node or a bond
+/// removed or doubled, bytes changed, the file cut short), read, copy as
+/// HELM, save, expand and contract without a panic and quickly
+/// (`FUZZ_R18_DAMAGE` rounds, default 150).
+#[test]
+fn review18_damaged_ring_and_protected_files_never_panic() {
+    let rounds: usize = std::env::var("FUZZ_R18_DAMAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let mut r = Rng(0x5eed_18da);
+    crate::monomer_libs::reset_test_state();
+    let mut sources: Vec<Doc> = vec![];
+    for h in [
+        "PEPTIDE1{G.[CC(C)C[C@H](N(C)[*:1])C([*:2])=O].A.F.L}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0",
+        "PEPTIDE1{G.[CC(C)(C)OC(=O)NCCCC[C@H](N[*:1])C([*:2])=O].[dF].[C[C@H](N(C)[*:1])C([*:2])=O].L}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0",
+        "RNA1{R(A)P.R(C)P}$RNA1,RNA1,1:R1-6:R2$$$V2.0",
+        "RNA1{[dR](A)P.[dR](C)P.[dR](G)P.[dR](T)P}$RNA1,RNA1,1:R1-12:R2$$$V2.0",
+        "PEPTIDE1{[CC(C)(C)OC(=O)N[C@@H](C)C([*:2])=O].[CC(C)(C)OC(=O)NCCCC[C@H](N[*:1])C([*:2])=O].[dF].[C(SC[C@H](N[*:1])C([*:2])=O)(c1ccccc1)(c1ccccc1)c1ccccc1].[CC(C)(C)OC(=O)[C@H](C)N[*:1]]}$$$$V2.0",
+    ] {
+        sources.push(crate::residue_lib::paste(h, &Doc::default()).unwrap().0);
+    }
+    sources.push(crate::tests_r18_1::typed_with("FKLKA", &[1], 3, "Boc"));
+    sources.push(crate::tests_r18_1::typed_with("ACA", &[], 1, "Trt"));
+    let xmls: Vec<String> = sources.iter().map(|d| d.cdxml()).collect();
+    let cdxs: Vec<Vec<u8>> = sources.iter().map(|d| d.to_cdx().unwrap()).collect();
+    let attr = r18_attributes;
+    let mut slowest = 0f32;
+    for round in 0..rounds {
+        let k = r.below(sources.len());
+        let t = std::time::Instant::now();
+        let what;
+        let parsed = if r.below(3) > 0 {
+            let mut x = xmls[k].clone();
+            for _ in 0..1 + r.below(3) {
+                let spans = attr(&x);
+                if spans.is_empty() {
+                    break;
+                }
+                let (a, b, name) = spans[r.below(spans.len())].clone();
+                match r.below(9) {
+                    0 => x.replace_range(a..b, ""),
+                    1 => x.replace_range(a..b, &format!(" {name}=\"{}\"", ["", "0", "-1", "99999", "Cyclic", "1 2 3", "nan", "Monomer", "Peptide"][r.below(9)])),
+                    2 => x = x.replacen("Connectivity=\"Cyclic\"", "", 1),
+                    3 => x = x.replacen("BondOrdering=\"", "BondOrdering=\"7 ", 1),
+                    4 => {
+                        if let Some(p) = x.find("<b ") {
+                            let e = p + x[p..].find("/>").unwrap_or(0) + 2;
+                            let dup = x[p..e].to_string();
+                            x.insert_str(p, &dup);
+                        }
+                    }
+                    5 => {
+                        let ns: Vec<usize> = x.match_indices("<n ").map(|m| m.0).collect();
+                        if !ns.is_empty() {
+                            let p = ns[r.below(ns.len())];
+                            if let Some(e) = x[p..].find('>') {
+                                x.insert_str(p + e, " Connectivity=\"Cyclic\" ResidueID=\"1\"");
+                            }
+                        }
+                    }
+                    6 => {
+                        let cut = r.below(x.len());
+                        x.truncate(x.floor_char_boundary(cut));
+                    }
+                    7 => x = x.replacen("ExternalConnectionType=\"Peptide\"", "ExternalConnectionType=\"Nucleotide\"", 1 + r.below(3)),
+                    _ => x = x.replacen("NodeType=\"Monomer\"", "NodeType=\"Fragment\"", 1),
+                }
+            }
+            what = format!("round {round}: cdxml {k}");
+            Doc::parse(&x, "cdxml")
+        } else {
+            let mut c = cdxs[k].clone();
+            for _ in 0..1 + r.below(6) {
+                let at = r.below(c.len());
+                match r.below(3) {
+                    0 => c[at] = (r.next() & 0xff) as u8,
+                    1 => c.truncate(at.max(8)),
+                    _ => {
+                        let b = (at + 1 + r.below(16)).min(c.len());
+                        c.drain(at..b);
+                    }
+                }
+            }
+            what = format!("round {round}: cdx {k}");
+            Doc::from_cdx(&c)
+        };
+        let res = std::panic::catch_unwind(|| {
+            if let Ok(back) = parsed {
+                let _ = crate::biopolymer::helm_text(&back);
+                let again = back.cdxml();
+                let _ = Doc::parse(&again, "cdxml");
+                let _ = back.to_cdx().map(|c| Doc::from_cdx(&c));
+                let mut e = Editor { doc: back, ..Default::default() };
+                e.selection.atoms = (0..e.doc.atoms.len()).collect();
+                e.bio_expand();
+                e.selection = Default::default();
+                e.bio_contract();
+                let _ = e.doc.cdxml();
+            }
+        });
+        assert!(res.is_ok(), "{what}: panicked");
+        let took = t.elapsed().as_secs_f32();
+        slowest = slowest.max(took);
+        assert!(took < 15., "{what}: {took:.1} s");
+    }
+    eprintln!("slowest {slowest:.2} s");
+    crate::monomer_libs::reset_test_state();
+}
+
+/// The (start, end, name) of every attribute ` name="…"` of `x`.
+fn r18_attributes(x: &str) -> Vec<(usize, usize, String)> {
+    let b = x.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while let Some(q) = x[i..].find("=\"") {
+        let eq = i + q;
+        let mut s = eq;
+        while s > 0 && (b[s - 1].is_ascii_alphanumeric() || b[s - 1] == b'_') {
+            s -= 1;
+        }
+        let Some(close) = x[eq + 2..].find('"') else { break };
+        let end = eq + 2 + close + 1;
+        if s > 0 && b[s - 1] == b' ' && s < eq {
+            out.push((s - 1, end, x[s..eq].to_string()));
+        }
+        i = end;
+    }
+    out
+}
+
+/// Review of round 18: edge rings and strands (a two-residue ring with an
+/// inline residue, a ring of inline residues only, a one-nucleotide ring, a
+/// closure written backwards, a ring with a disulfide or a second
+/// connection, a 5'-phosphate strand, a strand closing through a sugar, a
+/// ring with a protected residue at the closure) paste, copy, save and read
+/// back as the molecule the HELM builds, or are refused; never another one.
+#[test]
+fn review18_edge_rings_and_strands_keep_the_molecule() {
+    crate::monomer_libs::reset_test_state();
+    let nme = "[C[C@H](N(C)[*:1])C([*:2])=O]";
+    let boc = "[CC(C)(C)OC(=O)NCCCC[C@H](N[*:1])C([*:2])=O]";
+    let cases = vec![
+        format!("PEPTIDE1{{{nme}.G}}$PEPTIDE1,PEPTIDE1,1:R1-2:R2$$$V2.0"),
+        format!("PEPTIDE1{{{nme}.{boc}}}$PEPTIDE1,PEPTIDE1,1:R1-2:R2$$$V2.0"),
+        format!("PEPTIDE1{{{nme}.{boc}.{nme}}}$PEPTIDE1,PEPTIDE1,1:R1-3:R2$$$V2.0"),
+        format!("PEPTIDE1{{{boc}.A.F.G}}$PEPTIDE1,PEPTIDE1,4:R2-1:R1$$$V2.0"),
+        format!("PEPTIDE1{{C.{nme}.C.A.G}}$PEPTIDE1,PEPTIDE1,1:R1-5:R2|PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0"),
+        format!("PEPTIDE1{{K.{nme}.E.A.G}}$PEPTIDE1,PEPTIDE1,1:R1-5:R2|PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0"),
+        format!("PEPTIDE1{{A.{nme}.G}}|PEPTIDE2{{G.{boc}.L}}$PEPTIDE1,PEPTIDE1,1:R1-3:R2|PEPTIDE2,PEPTIDE2,1:R1-3:R2$$$V2.0"),
+        "RNA1{R(A)P}$RNA1,RNA1,1:R1-3:R2$$$V2.0".into(),
+        "RNA1{R(A)P.R(C)P}$RNA1,RNA1,6:R2-1:R1$$$V2.0".into(),
+        "RNA1{P.R(A)P.R(C)}$$$$V2.0".into(),
+        "RNA1{P.[dR](A)P.[dR](C)P.[dR](G)}$$$$V2.0".into(),
+        "RNA1{R(A)P.R(C)}$RNA1,RNA1,1:R1-5:R2$$$V2.0".into(),
+        "RNA1{R(A)P.R(C)P.R(G)P}$RNA1,RNA1,1:R1-9:R2|RNA1,RNA1,2:R1-4:R3$$$V2.0".into(),
+        "RNA1{R(A)P.R(C)P}|RNA2{R(G)P.R(U)P}$RNA1,RNA1,1:R1-6:R2|RNA2,RNA2,1:R1-6:R2$$$V2.0".into(),
+        "RNA1{R(A)P.R(C)P}|PEPTIDE1{A.G.F}$RNA1,RNA1,1:R1-6:R2|PEPTIDE1,PEPTIDE1,1:R1-3:R2$$$V2.0".into(),
+        "RNA1{R(A)sP.R(C)sP.R(G)sP}$RNA1,RNA1,1:R1-9:R2$$$V2.0".into(),
+        "RNA1{[LR](A)P.[MOE](C)P.R(U)P}$RNA1,RNA1,1:R1-9:R2$$$V2.0".into(),
+    ];
+    for h in cases {
+        let Ok(full) = crate::helm_build::structure(&h, crate::monomers::global()) else { continue };
+        let want = crate::inchi::inchi(&full).unwrap();
+        if let Ok(back) = crate::helm_read::helm_of(&full) {
+            let b = crate::helm_build::structure(&back, crate::monomers::global()).unwrap_or_else(|e| panic!("{h}: {back}: {e}"));
+            assert_eq!(crate::inchi::inchi(&b).unwrap(), want, "{h}: atoms copy as {back}");
+        }
+        let Ok((d, _)) = crate::residue_lib::paste(&h, &Doc::default()) else { continue };
+        assert_eq!(r18_inchi(&d), want, "{h}: pasted");
+        if let Ok(c) = crate::biopolymer::helm_text(&d) {
+            let b = crate::helm_build::structure(&c, crate::monomers::global()).unwrap_or_else(|e| panic!("{h}: {c}: {e}"));
+            assert_eq!(crate::inchi::inchi(&b).unwrap(), want, "{h}: pasted copies as {c}");
+        }
+        for (how, back) in [("cdxml", Doc::parse(&d.cdxml(), "cdxml").unwrap()), ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap())] {
+            assert_eq!(r18_inchi(&back), want, "{h}: {how}");
+            let again = back.cdxml();
+            assert_eq!(r18_inchi(&Doc::parse(&again, "cdxml").unwrap()), want, "{h}: {how} saved again");
+        }
+        let mut e = Editor { doc: d.clone(), ..Default::default() };
+        e.selection.atoms = (0..e.doc.atoms.len()).collect();
+        e.bio_expand();
+        if e.error.is_none() {
+            e.selection = Default::default();
+            e.bio_contract();
+            if e.error.is_none() {
+                assert_eq!(r18_inchi(&e.doc), want, "{h}: expanded and contracted");
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+
+/// Review of round 18: Show Terminal Groups is display only. A group drawn
+/// on an end residue's label takes the side-chain point when the terminus
+/// label is drawn (R18-1) and the backbone end when it is not, so hiding the
+/// H of H-Lys(Boc)-Ala-Gly-OH moved the Boc from Nε to Nα, and hiding the OH
+/// of H-Ala-Gly-Asp(OtBu)-OH made the tBu a ketone on the C terminus. Such
+/// an end keeps its terminus label, hidden or shown, and the molecule and
+/// its HELM stay the same either way.
+#[test]
+fn review18_hiding_termini_never_moves_a_drawn_group() {
+    crate::monomer_libs::reset_test_state();
+    let toggle = |d: &Doc| {
+        let mut e = Editor { doc: d.clone(), ..Default::default() };
+        e.bio_toggle(crate::biopoly::Setting::Termini);
+        e.doc
+    };
+    for (text, on, g) in [("KAG", 0usize, "Boc"), ("AGD", 2, "tBu"), ("AGK", 2, "Boc"), ("DAG", 0, "tBu"), ("CAG", 0, "Trt"), ("SAG", 0, "Bn"), ("KAG", 1, "Fmoc"), ("IAG", 0, "C"), ("AGF", 2, "C")] {
+        let what = format!("{text} {g}@{on}");
+        // Drawn with the termini shown, then hidden and shown again.
+        let d = crate::tests_r18_1::typed_with(text, &[], on, g);
+        let want = r18_inchi(&d);
+        let h = crate::biopolymer::helm_text(&d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let hidden = toggle(&d);
+        assert!(!hidden.display.bio.termini, "{what}");
+        assert_eq!(r18_inchi(&hidden), want, "{what}: termini hidden");
+        assert_eq!(crate::biopolymer::helm_text(&hidden).as_deref(), Ok(h.as_str()), "{what}: termini hidden");
+        let shown = toggle(&hidden);
+        assert_eq!(r18_inchi(&shown), want, "{what}: termini shown again");
+        assert_eq!(crate::biopolymer::helm_text(&shown).as_deref(), Ok(h.as_str()), "{what}: termini shown again");
+        // Drawn with the termini hidden, then shown.
+        let mut bare = toggle(&crate::tests_r18_1::typed_with(text, &[], on, "H"));
+        let c = crate::biopoly::chains(&bare)[0].clone();
+        let r = c.residues[on];
+        let gone: Vec<usize> = (0..bare.atoms.len()).filter(|&i| bare.atoms[i].e == "H" && bare.find(i, r).is_some() && Some(i) != c.n_term).collect();
+        bare.remove(gone);
+        let r = crate::biopoly::chains(&bare)[0].residues[on];
+        let p = bare.atoms[r].p + vec2(0., 30.);
+        let a = bare.add(p, g);
+        bare.link(r, a, 1);
+        let want = r18_inchi(&bare);
+        let h = crate::biopolymer::helm_text(&bare);
+        let shown = toggle(&bare);
+        assert!(shown.display.bio.termini, "{what}");
+        assert_eq!(r18_inchi(&shown), want, "{what}: drawn hidden, termini shown");
+        assert_eq!(crate::biopolymer::helm_text(&shown), h, "{what}: drawn hidden, termini shown");
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review of round 18: a group drawn on a residue label next to an inline
+/// residue (drawn as atoms) goes on the side chain, as it does next to a
+/// library residue: the Boc on Lys in A-NMeAla-Lys-G and A-Lys-NMeAla-G,
+/// and the tBu on Asp in A-Asp-NMeAla-G, went on Nα (the chain read from
+/// the label had no residue on that side), so the same drawing beside a
+/// library residue and beside an inline one were different molecules, and
+/// Contract then Expand moved the group.
+#[test]
+fn review18_groups_beside_inline_residues_go_on_the_side_chain() {
+    crate::monomer_libs::reset_test_state();
+    let nme = crate::tests_verify18::NME_ALA;
+    let (boc, otbu) = (crate::tests_verify18::LYS_BOC, crate::tests_verify18::ASP_OTBU);
+    for (h, label, group, same) in [
+        (format!("PEPTIDE1{{A.{nme}.K.G}}$$$$V2.0"), "Lys", "Boc", format!("PEPTIDE1{{A.{nme}.{boc}.G}}$$$$V2.0")),
+        (format!("PEPTIDE1{{A.K.{nme}.G}}$$$$V2.0"), "Lys", "Boc", format!("PEPTIDE1{{A.{boc}.{nme}.G}}$$$$V2.0")),
+        (format!("PEPTIDE1{{A.D.{nme}.G}}$$$$V2.0"), "Asp", "tBu", format!("PEPTIDE1{{A.{otbu}.{nme}.G}}$$$$V2.0")),
+        (format!("PEPTIDE1{{{nme}.K.{nme}}}$$$$V2.0"), "Lys", "Boc", format!("PEPTIDE1{{{nme}.{boc}.{nme}}}$$$$V2.0")),
+        (format!("PEPTIDE1{{G.{nme}.K.L}}$PEPTIDE1,PEPTIDE1,1:R1-4:R2$$$V2.0"), "Lys", "Boc", format!("PEPTIDE1{{G.{nme}.{boc}.L}}$PEPTIDE1,PEPTIDE1,1:R1-4:R2$$$V2.0")),
+    ] {
+        let (mut d, _) = crate::residue_lib::paste(&h, &Doc::default()).unwrap();
+        let k = (0..d.atoms.len()).find(|&i| crate::biopoly::is_residue(&d, i) && d.atoms[i].e == label).unwrap();
+        let p = d.atoms[k].p + vec2(0., 30.);
+        let g = d.add(p, group);
+        d.link(k, g, 1);
+        let want = crate::inchi::inchi(&crate::helm_build::structure(&same, crate::monomers::global()).unwrap()).unwrap();
+        let c = crate::biopolymer::helm_text(&d).unwrap_or_else(|e| panic!("{h}: {e}"));
+        let b = crate::helm_build::structure(&c, crate::monomers::global()).unwrap();
+        assert_eq!(crate::inchi::inchi(&b).unwrap(), want, "{h} + {group} on {label}: copies as {c}");
+        assert_eq!(r18_inchi(&d), want, "{h} + {group} on {label}: expanded");
+        for (how, back) in [("cdxml", Doc::parse(&d.cdxml(), "cdxml").unwrap()), ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap())] {
+            assert_eq!(r18_inchi(&back), want, "{h}: {how}");
+        }
+        // Expanded and contracted, then expanded again: the same molecule.
+        let mut e = Editor { doc: d.clone(), ..Default::default() };
+        e.selection.atoms = (0..e.doc.atoms.len()).collect();
+        e.bio_expand();
+        assert!(e.error.is_none(), "{h}: {:?}", e.error);
+        e.selection = Default::default();
+        e.bio_contract();
+        if e.error.is_none() {
+            assert_eq!(r18_inchi(&e.doc), want, "{h}: contracted");
         }
     }
     crate::monomer_libs::reset_test_state();

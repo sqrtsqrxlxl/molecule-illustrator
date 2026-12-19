@@ -136,7 +136,9 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
     let chains: Vec<&Chain> = all.iter().filter(|c| c.residues.iter().any(|r| set.contains(r))).collect();
     let mut members: HashSet<usize> = HashSet::new();
     for c in &chains {
-        if !matches!(c.kind, PolymerType::Peptide | PolymerType::Rna) || (c.kind == PolymerType::Rna && c.cyclic) {
+        // A cyclic strand closes from its last residue onto the first one's
+        // 5'-phosphate (R18-2, `crate::ring_strand`).
+        if !matches!(c.kind, PolymerType::Peptide | PolymerType::Rna) {
             return None;
         }
         for a in c.atoms() {
@@ -209,7 +211,8 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
                     }
                     let first = match phosphate {
                         Some(m) => {
-                            let at = if k > 0 { (d.atoms[c.residues[k - 1]].p + p) * 0.5 } else { p - dir(k) * step };
+                            let before = if k > 0 { c.residues.get(k - 1) } else if c.cyclic { c.residues.last() } else { None };
+                            let at = before.map_or(p - dir(k) * step, |&b| (d.atoms[b].p + p) * 0.5);
                             plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: None, p: at, residue: None, smiles: None });
                             Some(plan.units.len() - 1)
                         }
@@ -585,22 +588,26 @@ pub fn chain_xml(d: &Doc, group: &[usize], frag: usize, next: &mut usize, pos: &
     if text_labels_forced() {
         return None;
     }
-    // Chains of library residues; else (R17-1) with inline-SMILES residues.
-    let (plan, inline) = match plan(d, group) {
-        Some(p) => (p, false),
-        None => (crate::inline_chain::plan(d, group)?, true),
-    };
+    // Chains of library residues; else (R17-1) with inline-SMILES residues,
+    // drawn atoms first as one residue per piece and then (verify-18) cut
+    // at the peptide bonds between them.
     let start = *next;
-    let mut n = *next;
-    let made = write(d, group, &plan, frag, &mut n, pos)?;
-    let ok = if inline { crate::inline_chain::reads_back(d, group, &made) } else { reads_back(d, group, &made) };
-    if !ok {
-        *next = start;
-        return None;
+    let library = plan(d, group);
+    let inline = library.is_none();
+    let tries = library.into_iter().chain([false, true].into_iter().filter(|_| inline).filter_map(|split| crate::inline_chain::plan_with(d, group, split)));
+    for plan in tries {
+        let mut n = start;
+        let Some(made) = write(d, group, &plan, frag, &mut n, pos) else { continue };
+        let ok = if inline { crate::inline_chain::reads_back(d, group, &made) } else { reads_back(d, group, &made) };
+        if !ok {
+            continue;
+        }
+        *next = n;
+        let symbols = plan.units.iter().filter_map(|u| u.m.as_ref().map(|m| (m.polymer, m.symbol.clone()))).collect();
+        return Some((made, symbols));
     }
-    *next = n;
-    let symbols = plan.units.iter().filter_map(|u| u.m.as_ref().map(|m| (m.polymer, m.symbol.clone()))).collect();
-    Some((made, symbols))
+    *next = start;
+    None
 }
 
 fn write(d: &Doc, group: &[usize], plan: &Plan, frag: usize, next: &mut usize, pos: &dyn Fn(V) -> String) -> Option<String> {

@@ -98,9 +98,19 @@ fn placeholders(u: &Unit) -> Unit {
 /// residues as labels and each inline residue as its atoms, bonded to the
 /// residues (or termini) beside it. `None` when the HELM has no inline
 /// peptide residue, has other polymers, a branch, or a connection to an
-/// inline residue, or when the drawing would not be the HELM's molecule
-/// (the caller then draws every atom, as before).
+/// inline residue other than a ring closure, or when the drawing would not
+/// be the HELM's molecule (the caller then draws every atom, as before).
+/// A head-to-tail ring (R18-2: `1:R1-n:R2`, cyclosporin-type rings of
+/// N-methyl residues) is drawn as a ring of residues with each inline
+/// residue's atoms in its place on a circle made wide enough for them.
 pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
+    paste_mapped(h, target, full, step).map(|x| x.0)
+}
+
+/// [`paste`], with the residue atom of each HELM position (per polymer,
+/// 0-based; `None` for an inline residue or a cap): R18-1, Contract
+/// Residues bonds the groups drawn on library residues to them.
+pub(crate) fn paste_mapped(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<(Doc, Vec<Vec<Option<usize>>>)> {
     if h.polymers.is_empty() || h.polymers.iter().any(|p| p.kind != PolymerType::Peptide) {
         return None;
     }
@@ -112,8 +122,10 @@ pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
     // the chain's "Ac" terminus, not a residue).
     let mut inline: Vec<(usize, usize, String)> = vec![];
     let mut acetyl: Vec<bool> = vec![];
+    let mut lens: Vec<usize> = vec![];
     for (k, p) in h.polymers.iter().enumerate() {
         let flat = p.expanded(crate::helm_build::MAX_MONOMERS).ok()?;
+        lens.push(flat.len());
         if flat.iter().any(|e| e.branch) {
             return None;
         }
@@ -148,7 +160,15 @@ pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
         acetyl.push(cap(0, "ac"));
     }
     let at_inline = |id: &str, pos: &str| h.polymers.iter().position(|p| p.id == id).is_some_and(|k| inline.iter().any(|x| x.0 == k && pos.parse() == Ok(x.1)));
-    if h.connections.iter().any(|c| at_inline(&c.from, &c.from_pos) || at_inline(&c.to, &c.to_pos)) {
+    // A polymer's own head-to-tail closure (R18-2) is the ring itself, not
+    // a link to the inline residue's atoms.
+    let closure = |c: &crate::helm::Connection| {
+        let Some(k) = h.polymers.iter().position(|p| p.id == c.from) else { return false };
+        let n = lens[k].to_string();
+        let ends = [(c.from_pos.as_str(), c.from_r.as_str()), (c.to_pos.as_str(), c.to_r.as_str())];
+        c.from == c.to && lens[k] >= 3 && (ends == [("1", "R1"), (n.as_str(), "R2")] || ends == [(n.as_str(), "R2"), ("1", "R1")])
+    };
+    if h.connections.iter().any(|c| !closure(c) && (at_inline(&c.from, &c.from_pos) || at_inline(&c.to, &c.to_pos))) {
         return None;
     }
     let mut h2 = h.clone();
@@ -163,7 +183,23 @@ pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
         return None;
     }
     let bond_length = target.bond_length().max(1.);
+    // A ring with inline residues: the residues on a circle wide enough for
+    // the inline residues' atoms (R18-2).
+    for (k, c) in chains.iter().enumerate() {
+        if !c.cyclic || !inline.iter().any(|x| x.0 == k) {
+            continue;
+        }
+        let mut arcs = vec![step; c.len()];
+        for (_, pos, smiles) in inline.iter().filter(|x| x.0 == k) {
+            let ix = pos.checked_sub(1)?;
+            let m = inline_monomer(smiles)?;
+            *arcs.get_mut(ix)? = extent(m.build().ok()?, bond_length)? + step;
+        }
+        ring_layout(&mut d, c, &arcs, step);
+    }
     let mut remove: Vec<usize> = vec![];
+    // Placeholder → the (R1, R2) atoms grafted in its place.
+    let mut grafted: HashMap<usize, (Option<usize>, Option<usize>)> = HashMap::new();
     for (k, pos, smiles) in &inline {
         let c = &chains[*k];
         // HELM position 1 is the `[ac]` cap, which has no residue.
@@ -190,12 +226,43 @@ pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
             }
             x => x,
         };
+        // Verify-18: a neighbour that is itself an inline residue grafted
+        // already is its R2 (before) or R1 (after) atom, which took the
+        // placeholder's bond to this one.
+        let prev = prev.map(|p| grafted.get(&p).and_then(|g| g.1).unwrap_or(p));
+        let next = next.map(|n| grafted.get(&n).and_then(|g| g.0).unwrap_or(n));
         let m = inline_monomer(smiles)?;
         let built = m.build().ok()?;
-        graft(&mut d, j, built, prev, next, bond_length, step, c)?;
+        let ends = graft(&mut d, j, built, prev, next, bond_length, step, c)?;
+        grafted.insert(j, ends);
         remove.push(j);
     }
+    // The library residue of each position, followed through the removal
+    // by a temporary map number.
+    let mut flats: Vec<usize> = vec![];
+    for p in &h.polymers {
+        flats.push(p.expanded(crate::helm_build::MAX_MONOMERS).ok()?.len());
+    }
+    let mut tags: Vec<(usize, usize, u16)> = vec![];
+    for (k, &len) in flats.iter().enumerate() {
+        for i in 0..len {
+            if inline.iter().any(|x| x.0 == k && x.1 == i + 1) || (acetyl[k] && i == 0) {
+                continue;
+            }
+            let Some(&j) = chains[k].residues.get(i - usize::from(acetyl[k])) else { continue };
+            tags.push((k, i, d.atoms[j].map));
+            d.atoms[j].map = u16::try_from(50000 + tags.len()).ok()?;
+        }
+    }
     d.remove(remove);
+    let mut map: Vec<Vec<Option<usize>>> = flats.iter().map(|&len| vec![None; len]).collect();
+    for (j, a) in d.atoms.iter_mut().enumerate() {
+        if let Some(t) = (a.map as usize).checked_sub(50001).filter(|&t| t < tags.len()) {
+            let (k, i, saved) = tags[t];
+            map[k][i] = Some(j);
+            a.map = saved;
+        }
+    }
     // The same molecule as every atom of the HELM, and Copy As HELM reads it.
     if d.analyze().formula() != full.analyze().formula() {
         return None;
@@ -216,19 +283,28 @@ pub fn paste(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Option<Doc> {
     }
     for (p, q) in h.polymers.iter().zip(&back.polymers) {
         let (a, b) = (p.expanded(crate::helm_build::MAX_MONOMERS).ok()?, q.expanded(crate::helm_build::MAX_MONOMERS).ok()?);
-        if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| if is_inline_id(&x.id) { !y.id.contains("[*:") } else { x.id != y.id }) {
+        let same = |o: usize| a.iter().enumerate().all(|(i, x)| {
+            let y = &b[(i + o) % b.len()];
+            if is_inline_id(&x.id) { y.id.contains("[*:") } else { x.id == y.id }
+        });
+        // A ring reads from its first-drawn residue (R18-2: an inline
+        // residue first in the HELM is drawn after the others), so it may
+        // copy as the same ring started elsewhere.
+        let ring = h.connections.iter().any(|c| c.from == p.id && closure(c));
+        if a.len() != b.len() || a.is_empty() || !(0..if ring { a.len() } else { 1 }).any(same) {
             return None;
         }
     }
-    Some(d)
+    Some((d, map))
 }
 
 /// Grafts the atoms of inline monomer `built` in place of placeholder
 /// residue `j`: its R1 atom bonded to `prev`, its R2 atom to `next`, laid
 /// along the chain and the residues after it moved on to make room. The
-/// placeholder itself is left for the caller to remove.
+/// placeholder itself is left for the caller to remove. Returns the atoms
+/// of `d` that are its R1 and R2 atoms.
 #[allow(clippy::too_many_arguments)]
-fn graft(d: &mut Doc, j: usize, built: &crate::monomers::Built, prev: Option<usize>, next: Option<usize>, bond_length: f32, step: f32, c: &biopoly::Chain) -> Option<()> {
+fn graft(d: &mut Doc, j: usize, built: &crate::monomers::Built, prev: Option<usize>, next: Option<usize>, bond_length: f32, step: f32, c: &biopoly::Chain) -> Option<(Option<usize>, Option<usize>)> {
     let x = &built.doc;
     let caps: HashSet<usize> = built.attach.iter().map(|a| a.1).collect();
     let r_atom = |r: u8| built.attach.iter().find(|a| a.0 == r).map(|a| a.2);
@@ -317,7 +393,84 @@ fn graft(d: &mut Doc, j: usize, built: &crate::monomers::Built, prev: Option<usi
             b.1 = map[&a2?]
         }
     }
-    Some(())
+    // In a ring that is not so: the first residue's bond to the second came
+    // before the ring closure. A residue label beside drawn atoms is read
+    // through its nickname, whose points follow its bonds in order (N side
+    // first), so `prev`'s bond to the residue goes last and `next`'s first.
+    if c.cyclic {
+        if let Some(p) = prev {
+            let k = d.find(p, map[&a1?])?;
+            move_bond(d, k, false);
+        }
+        if let Some(n) = next {
+            let k = d.find(n, map[&a2?])?;
+            move_bond(d, k, true);
+        }
+    }
+    Some((a1.and_then(|a| map.get(&a).copied()), a2.and_then(|a| map.get(&a).copied())))
+}
+
+/// Moves bond `k` (with its settings) to the front or the end of the bond
+/// list; only its two atoms see their bonds in another order.
+fn move_bond(d: &mut Doc, k: usize, front: bool) {
+    let (b, m) = (d.bonds[k].clone(), d.meta(k));
+    d.remove_bond(k);
+    if front {
+        if d.bond_meta.len() < d.bonds.len() {
+            d.bond_meta.resize(d.bonds.len(), Default::default())
+        }
+        d.bonds.insert(0, b);
+        d.bond_meta.insert(0, m);
+    } else {
+        d.bonds.push(b);
+        let last = d.bonds.len() - 1;
+        if m != Default::default() {
+            *d.meta_mut(last) = m
+        }
+    }
+}
+
+/// How far the atoms of inline monomer `built` reach along its R1 → R2
+/// axis, drawn at `bond_length` (as [`graft`] lays them).
+fn extent(built: &crate::monomers::Built, bond_length: f32) -> Option<f32> {
+    let x = &built.doc;
+    let caps: HashSet<usize> = built.attach.iter().map(|a| a.1).collect();
+    let r_atom = |r: u8| built.attach.iter().find(|a| a.0 == r).map(|a| a.2);
+    let lengths: Vec<f32> = x.bonds.iter().map(|b| (x.atoms[b.0].p - x.atoms[b.1].p).length()).filter(|l| *l > 1e-3).collect();
+    let mean = if lengths.is_empty() { 1. } else { lengths.iter().sum::<f32>() / lengths.len() as f32 };
+    let scale = bond_length / mean.max(1e-3);
+    let body: Vec<usize> = (0..x.atoms.len()).filter(|i| !caps.contains(i)).collect();
+    let centre = body.iter().map(|&i| x.atoms[i].p).fold(V::ZERO, |s, p| s + p) / body.len().max(1) as f32;
+    let (from, to) = match (r_atom(1), r_atom(2)) {
+        (Some(a), Some(b)) => (x.atoms[a].p, x.atoms[b].p),
+        (Some(a), None) => (x.atoms[a].p, centre),
+        (None, Some(b)) => (centre, x.atoms[b].p),
+        (None, None) => return None,
+    };
+    let axis = to - from;
+    let axis = if axis.length() > 1e-3 { axis.normalized() } else { vec2(1., 0.) };
+    let (lo, hi) = body.iter().map(|&i| (x.atoms[i].p - from).dot(axis) * scale).fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a), h.max(a)));
+    (lo <= hi && (hi - lo).is_finite()).then_some((hi - lo).min(1e5))
+}
+
+/// Puts the residues of ring `c` on a circle, residue k taking `arcs[k]`
+/// of its circumference, centred where `biopoly::layout` centres a ring.
+fn ring_layout(d: &mut Doc, c: &biopoly::Chain, arcs: &[f32], step: f32) {
+    let n = c.len();
+    if n < 3 || arcs.len() != n {
+        return;
+    }
+    let total: f32 = arcs.iter().sum::<f32>().max(step * n as f32);
+    let r = (total / std::f32::consts::TAU).max(step);
+    let first = d.atoms[c.residues[0]].p;
+    let centre = first + vec2(0., r);
+    let mut run = 0.;
+    for (k, &i) in c.residues.iter().enumerate() {
+        let mid = run + arcs[k] * 0.5;
+        run += arcs[k];
+        let a = mid / total * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2 - arcs[0] * 0.5 / total * std::f32::consts::TAU;
+        d.atoms[i].p = centre + vec2(a.cos(), a.sin()) * r;
+    }
 }
 
 // ---------------------------------------------------------------- writing
@@ -359,16 +512,38 @@ fn amide(e: &Doc, a: usize, b: usize) -> Option<(u8, u8)> {
     }
 }
 
+/// Verify-18: whether expansion bond `a`–`b` is a peptide bond between two
+/// amino acids' backbones: an amide whose nitrogen is an α-nitrogen
+/// (N–Cα–C=O) and whose carbonyl carbon is a backbone carbonyl
+/// (O=C–Cα–N), as `helm_read::backbone_cut` reads it. A carbamate (Boc,
+/// Fmoc) or an ester on a side chain is none.
+fn backbone_amide(e: &Doc, a: usize, b: usize) -> bool {
+    let Some((ra, _)) = amide(e, a, b) else { return false };
+    let (n, c) = if ra == 1 { (a, b) } else { (b, a) };
+    let near = |x: usize| -> Vec<usize> { e.bonds.iter().filter(|q| q.0 == x || q.1 == x).map(|q| q.0 + q.1 - x).filter(|&y| e.atoms[y].e != "H").collect() };
+    let alpha_n = near(n).into_iter().any(|ca| ca != c && e.atoms[ca].e == "C" && near(ca).into_iter().any(|z| z != n && carbonyl(e, z)));
+    let backbone_c = near(c).into_iter().any(|ca| ca != n && e.atoms[ca].e == "C" && near(ca).into_iter().any(|z| z != c && e.atoms[z].e == "N"));
+    alpha_n && backbone_c
+}
+
 /// R17-1: the plan of nodes for a peptide `group` whose residues are
 /// library (or carried) monomers and whose other atoms are inline-SMILES
 /// residues: atoms between residues (a pasted inline residue) or atoms
 /// drawn on a residue (that residue and the atoms are one inline residue).
 /// Every bond leaving an inline residue must be a backbone amide (R1 at its
 /// nitrogen, R2 at its carbonyl carbon), as Copy As HELM reads such a piece
-/// (`helm_read::inline_residue`). `None` for anything else (the text-label
-/// form is written): `?`, BLOBs, nucleotides, rings, no residue label, or no
-/// inline residue at all (`monomer_write`'s own plan has those).
-pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
+/// (`helm_read::inline_residue`). A head-to-tail ring (R18-2) starts where
+/// Copy As HELM starts it and its closure is a `Cyclic` bond. `None` for
+/// anything else (the text-label form is written): `?`, BLOBs, nucleotides,
+/// no residue label, or no inline residue at all (`monomer_write`'s own
+/// plan has those).
+///
+/// With `split` (verify-18), drawn atoms joined by a peptide bond between
+/// two amino acids' backbones (`backbone_amide`) are two inline residues,
+/// not one: two inline residues side by side, as Paste Special ▸ HELM draws
+/// `[Boc-Ala].[Lys(Boc)].F`. `crate::monomer_write` tries the plan without
+/// the split first.
+pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
     if group.is_empty() || group.len() > 4000 || crate::monomer_write::from_text_labels(d, group) {
         return None;
     }
@@ -385,7 +560,7 @@ pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
         return None;
     }
     let chains = biopoly::chains(&sub);
-    if chains.iter().any(|c| c.cyclic || c.kind != PolymerType::Peptide) {
+    if chains.iter().any(|c| c.kind != PolymerType::Peptide) {
         return None;
     }
     // Termini drawn on residues: atom → (residue, at the N end).
@@ -435,7 +610,12 @@ pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
             continue;
         }
         match (residue[x], residue[y]) {
-            (false, false) => union(&mut parent, x, y),
+            (false, false) => {
+                let peptide_bond = split && matches!(between(x, y)[..], [(ex, ey)] if backbone_amide(&e, ex, ey));
+                if !peptide_bond {
+                    union(&mut parent, x, y)
+                }
+            }
             (true, true) => {}
             _ => {
                 let (r, a) = if residue[x] { (x, y) } else { (y, x) };
@@ -542,6 +722,13 @@ pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
             cuts.push(vec![]);
         }
     }
+    // Verify-18: a chain whose every residue is inline (a methyl drawn on
+    // the one library residue between two inline residues) has no residue
+    // label once read back (Paste Special ▸ HELM of such a chain draws every
+    // atom), so its second save would change form: it keeps the atoms.
+    if plan.units.iter().all(|u| u.smiles.is_some()) {
+        return None;
+    }
     let step = biopoly::step(d);
     // Links from the inline residues' cuts (once per pair).
     for (u, mine) in cuts.iter().enumerate() {
@@ -571,7 +758,9 @@ pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
         let ra = crate::bio_forms::point_of(&sub, &chains, x, k)?;
         let rb = crate::bio_forms::point_of(&sub, &chains, y, k)?;
         let conn = if biopoly::bridge_points(&sub, k).is_some() || ra >= 3 || rb >= 3 || !matches!((ra, rb), (1, 2) | (2, 1)) { "Bridged" } else { "Staggered" };
-        plan.links.push(Link { a: ux, ra, b: uy, rb, conn });
+        // A backbone link runs R2 → R1, as the numbering below follows it.
+        let link = if (ra, rb) == (1, 2) { Link { a: uy, ra: rb, b: ux, rb: ra, conn } } else { Link { a: ux, ra, b: uy, rb, conn } };
+        plan.links.push(link);
         if sub.meta(k).also.is_some() {
             return None;
         }
@@ -655,7 +844,67 @@ pub(crate) fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
             }
         }
     }
+    // Rings (R18-2): every unit has one before it.
+    if plan.units.iter().enumerate().any(|(u, x)| x.residue.is_none() && next_of.contains_key(&u)) {
+        ring_order(&mut plan, &next_of, &sub)?;
+    }
     Some(plan)
+}
+
+/// Numbers the units of each head-to-tail ring of `plan` from the monomer
+/// Copy As HELM starts the ring with (`helm_read` starts a ring at its
+/// first-drawn monomer, and the reader of the monomer form starts it at
+/// residue 1), and makes the link from the last unit back to it `Cyclic`.
+fn ring_order(plan: &mut Plan, next_of: &HashMap<usize, usize>, sub: &Doc) -> Option<()> {
+    let helm = Helm::parse(&crate::biopolymer::helm_text(sub).ok()?).ok()?;
+    let token = |u: &Node| u.smiles.clone().or_else(|| u.m.as_ref().map(|m| m.symbol.clone())).unwrap_or_default();
+    let mut taken: HashSet<usize> = HashSet::new();
+    for start in 0..plan.units.len() {
+        if plan.units[start].residue.is_some() || !next_of.contains_key(&start) || taken.contains(&start) {
+            continue;
+        }
+        let mut ring = vec![start];
+        let mut u = start;
+        loop {
+            u = *next_of.get(&u)?;
+            if u == start {
+                break;
+            }
+            if ring.contains(&u) || ring.len() > 4000 {
+                return None;
+            }
+            ring.push(u);
+        }
+        let n = ring.len();
+        if n < 3 {
+            return None;
+        }
+        taken.extend(ring.iter().copied());
+        let tokens: Vec<String> = ring.iter().map(|&u| token(&plan.units[u])).collect();
+        // The HELM polymer this ring is, and where in the ring it starts.
+        let mut offset = None;
+        for p in &helm.polymers {
+            let Ok(flat) = p.expanded(crate::helm_build::MAX_MONOMERS) else { continue };
+            if flat.len() != n {
+                continue;
+            }
+            let same = |x: &String, e: &crate::helm::Elem| x == &e.id || (x.contains("[*:") && e.id.contains("[*:"));
+            offset = (0..n).find(|&o| (0..n).all(|k| same(&tokens[(o + k) % n], &flat[k])));
+            if offset.is_some() {
+                break;
+            }
+        }
+        let o = offset?;
+        ring.rotate_left(o);
+        for (k, &u) in ring.iter().enumerate() {
+            plan.units[u].residue = Some(k + 1);
+        }
+        let (first, last) = (ring[0], ring[n - 1]);
+        // From the last residue to the first, as ChemDraw writes it
+        // (fixture 41d).
+        plan.links.iter_mut().find(|l| (l.a, l.ra, l.b, l.rb) == (last, 2, first, 1))?.conn = "Cyclic";
+    }
+    Some(())
 }
 
 /// The inline-SMILES monomer node, in the shape of fixture 41h's: no
@@ -692,7 +941,7 @@ pub(crate) fn inline_node(smiles: &str, id: usize, ports: &[(u8, usize)], residu
     s + "</n>"
 }
 
-/// Whether fragment `xml` (an [`plan`] chain) reads back as the drawing:
+/// Whether fragment `xml` (an [`plan_with`] chain) reads back as the drawing:
 /// its HELM is the group's Copy As HELM, builds the group's formula, and
 /// pasted again (as the reader does) copies as that HELM once more.
 pub(crate) fn reads_back(d: &Doc, group: &[usize], xml: &str) -> bool {
@@ -706,7 +955,7 @@ pub(crate) fn reads_back(d: &Doc, group: &[usize], xml: &str) -> bool {
     ids.sort_unstable();
     ids.dedup();
     let sub = d.subset(&ids);
-    if crate::biopolymer::helm_text(&sub).ok().as_deref() != Some(helm.as_str()) {
+    if !crate::biopolymer::helm_text(&sub).is_ok_and(|h| same_helm(&h, &helm)) {
         return false;
     }
     let Ok(built) = crate::helm_build::structure(&helm, crate::monomers::global()) else { return false };
@@ -715,5 +964,30 @@ pub(crate) fn reads_back(d: &Doc, group: &[usize], xml: &str) -> bool {
     }
     let shell = Doc { display: d.display.clone(), monomers: d.monomers.clone(), style: d.style, ..Default::default() };
     let Ok((pasted, _)) = crate::residue_lib::paste(&helm, &shell) else { return false };
-    crate::biopolymer::helm_text(&pasted).ok().as_deref() == Some(helm.as_str())
+    crate::biopolymer::helm_text(&pasted).is_ok_and(|h| same_helm(&h, &helm))
+}
+
+/// Whether HELM texts `a` and `b` are the same, a connection written from
+/// either end (a ring closure read from ChemDraw's last-to-first `Cyclic`
+/// bond is `5:R2-1:R1`, Copy As HELM writes `1:R1-5:R2`).
+pub(crate) fn same_helm(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let norm = |t: &str| -> Option<(Helm, Vec<[String; 2]>)> {
+        let mut h = Helm::parse(t).ok()?;
+        let mut conns: Vec<[String; 2]> = h
+            .connections
+            .iter()
+            .map(|c| {
+                let mut e = [format!("{} {} {}", c.from, c.from_pos, c.from_r), format!("{} {} {}", c.to, c.to_pos, c.to_r)];
+                e.sort();
+                e
+            })
+            .collect();
+        conns.sort();
+        h.connections.clear();
+        Some((h, conns))
+    };
+    matches!((norm(a), norm(b)), (Some(x), Some(y)) if x == y)
 }

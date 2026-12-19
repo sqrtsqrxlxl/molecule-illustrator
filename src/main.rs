@@ -194,6 +194,7 @@ mod monomer_form;
 // R16-1: chains written in ChemDraw 23's monomer-node form.
 mod monomer_write;
 mod inline_chain;
+mod ring_strand;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -206,6 +207,9 @@ mod residue_lib;
 mod residue_display;
 // Expand Residues with drawn substituents keeps the library stereo (R17-3).
 mod residue_expand;
+// A group drawn on a residue goes on its side chain; side-chain
+// protecting groups read as one inline residue (R18-1).
+mod side_groups;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
@@ -859,3 +863,9 @@ mod tests_r17_2;
 mod tests_r17_3;
 #[cfg(test)]
 mod tests_verify17;
+#[cfg(test)]
+mod tests_r18_1;
+#[cfg(test)]
+mod tests_r18_2;
+#[cfg(test)]
+mod tests_verify18;

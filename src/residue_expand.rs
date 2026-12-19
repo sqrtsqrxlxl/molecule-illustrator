@@ -130,6 +130,10 @@ fn inline(e: &Elem) -> bool {
 struct Shape {
     formula: String,
     anchor: String,
+    /// The group is where label expansion puts a group drawn on the
+    /// monomer (R18-1: its side-chain point when it has one, else its
+    /// nitrogen).
+    fits: bool,
 }
 
 /// The groups an inline residue has beyond a library monomer that fits in
@@ -161,7 +165,7 @@ fn shapes(smiles: &str) -> Vec<Vec<Shape>> {
     if pn > 300 {
         return vec![];
     }
-    let mut pats: Vec<Doc> = vec![];
+    let mut pats: Vec<(Doc, bool)> = vec![];
     for m in &crate::monomers::global().monomers {
         if m.polymer != PolymerType::Peptide || !m.has_r(1) || !m.has_r(2) {
             continue;
@@ -187,11 +191,12 @@ fn shapes(smiles: &str) -> Vec<Vec<Shape>> {
         if n >= pn || n < 4 || count(&pat).iter().any(|(e, c)| pc.get(e).copied().unwrap_or(0) < *c) {
             continue;
         }
-        pats.push(pat)
+        let side = crate::residue_lib::peptide_label(&m.symbol).is_some_and(|l| biopoly::site(&l, 3).is_some());
+        pats.push((pat, side))
     }
-    pats.sort_by_key(|x| std::cmp::Reverse(real(x)));
+    pats.sort_by_key(|x| std::cmp::Reverse(real(&x.0)));
     let mut out: Vec<Vec<Shape>> = vec![];
-    for pat in pats {
+    for (pat, side) in pats {
         if out.len() >= 4 {
             break;
         }
@@ -201,7 +206,7 @@ fn shapes(smiles: &str) -> Vec<Vec<Shape>> {
         if extra.is_empty() {
             continue;
         }
-        let Some(set) = groups(&p, &extra, &image) else { continue };
+        let Some(set) = groups(&p, &extra, &image, side) else { continue };
         if !out.contains(&set) {
             out.push(set)
         }
@@ -210,7 +215,7 @@ fn shapes(smiles: &str) -> Vec<Vec<Shape>> {
 }
 
 /// The connected groups of `extra` in `p`, each bonded once to `image`.
-fn groups(p: &Doc, extra: &[usize], image: &[usize]) -> Option<Vec<Shape>> {
+fn groups(p: &Doc, extra: &[usize], image: &[usize], side: bool) -> Option<Vec<Shape>> {
     let mut seen = vec![false; p.atoms.len()];
     let mut out = vec![];
     for &s in extra {
@@ -242,7 +247,7 @@ fn groups(p: &Doc, extra: &[usize], image: &[usize]) -> Option<Vec<Shape>> {
             .collect();
         let [anchor] = joins[..] else { return None };
         comp.sort_unstable();
-        out.push(Shape { formula: p.subset(&comp).analyze().formula(), anchor: p.atoms[anchor].e.clone() })
+        out.push(Shape { formula: p.subset(&comp).analyze().formula(), anchor: p.atoms[anchor].e.clone(), fits: side != alpha_nitrogen(p, anchor) })
     }
     Some(out)
 }
@@ -340,7 +345,8 @@ type Peeled = (Branch, usize, usize, Vec<usize>, Vec<Vec<Elem>>);
 /// heteroatom, then the smallest. With the residue it was on (polymer,
 /// position), found by marking the atom it was bonded to with an isotope
 /// so that residue alone reads as an inline monomer.
-fn peel(sub: &Doc, keep: &[usize], read: &Read, tries: &mut usize) -> Option<Peeled> {
+fn peel(sub: &Doc, keep: &[usize], read: &Read, tries: &mut usize, allowed: &[(usize, usize)]) -> Option<Peeled> {
+    let other_inline = |f: &[Vec<Elem>]| f.iter().enumerate().any(|(k, ms)| ms.iter().enumerate().any(|(i, e)| inline(e) && !allowed.contains(&(k, i))));
     let cur = sub.subset(keep);
     let n = cur.atoms.len();
     let mut nb: Vec<Vec<(usize, u8)>> = vec![vec![]; n];
@@ -398,7 +404,8 @@ fn peel(sub: &Doc, keep: &[usize], read: &Read, tries: &mut usize) -> Option<Pee
         let gone: Vec<usize> = b.atoms.iter().map(|&a| keep[a]).collect();
         let next: Vec<usize> = keep.iter().copied().filter(|a| !gone.contains(a)).collect();
         let Some((_, f)) = read(&next) else { continue };
-        if f.iter().flatten().any(inline) {
+        // (Inline residues left as atoms, `allowed`, stay inline.)
+        if other_inline(&f) {
             continue;
         }
         // The residue the branch was on.
@@ -421,6 +428,7 @@ fn peel(sub: &Doc, keep: &[usize], read: &Read, tries: &mut usize) -> Option<Pee
             .iter()
             .enumerate()
             .flat_map(|(k, ms)| ms.iter().enumerate().filter(|(_, e)| inline(e)).map(move |(i, _)| (k, i)))
+            .filter(|s| !allowed.contains(s))
             .collect();
         let [(k, i)] = spots[..] else { return None };
         let m = |a: usize| keep[a];
@@ -428,6 +436,14 @@ fn peel(sub: &Doc, keep: &[usize], read: &Read, tries: &mut usize) -> Option<Pee
         return Some((branch, k, i, next, f));
     }
     None
+}
+
+/// R18-1: whether atom `a` of `d` is an α-nitrogen (N–C–C=O): a group on
+/// it is on the backbone, not on a side chain.
+fn alpha_nitrogen(d: &Doc, a: usize) -> bool {
+    let nb = |i: usize| d.bonds.iter().filter(move |b| b.0 == i || b.1 == i).map(move |b| b.0 + b.1 - i);
+    let carbonyl = |c: usize| d.atoms[c].e == "C" && d.bonds.iter().any(|b| crate::model::bond_order(b.2) == 2. && (b.0 == c || b.1 == c) && d.atoms[b.0 + b.1 - c].e == "O");
+    d.atoms.get(a).is_some_and(|x| x.e == "N") && nb(a).any(|c| d.atoms[c].e == "C" && nb(c).any(|z| z != a && carbonyl(z)))
 }
 
 /// Number of amide bonds (N–C with C=O) of `d`: a chain of residues has one
@@ -454,6 +470,24 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
     if sub.atoms.len() > 1500 || amides(sub) == 0 {
         return None;
     }
+    let mut mismatch = false;
+    if let Some(d) = attempt(sub, at, display, step, false, &mut mismatch) {
+        return Some(d);
+    }
+    // R18-1: a group whose shape also fits a smaller monomer (NH-Boc off
+    // Lys leaves norleucine) was taken off at the wrong atom, and the
+    // answer did not expand to the drawing: each drawn group is then
+    // peeled off whole instead (Boc off Lys's Nε).
+    if mismatch {
+        return attempt(sub, at, display, step, true, &mut false);
+    }
+    None
+}
+
+/// One reading for [`contracted_with_extras`]: `peel_only` skips the
+/// search by monomer shapes. `mismatch` is set when an answer was built but
+/// does not expand to the drawing.
+fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, mismatch: &mut bool) -> Option<Doc> {
     let read = |keep: &[usize]| -> Option<(Helm, Vec<Vec<Elem>>)> {
         let h = Helm::parse(&crate::helm_read::helm_of(&sub.subset(keep)).ok()?).ok()?;
         let f = flat(&h)?;
@@ -461,6 +495,17 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
     };
     let mut keep: Vec<usize> = (0..sub.atoms.len()).collect();
     let mut tries = 0;
+    // Inline residues left as atoms (R18-1): (polymer, position).
+    let mut culprits: Vec<(usize, usize)> = vec![];
+    // Atoms of `sub` that start a group of such a residue.
+    let mut skip: Vec<usize> = vec![];
+    // Whether a group bonded at `anchor` (an atom of `sub`) is where label
+    // expansion puts a group drawn on monomer `id`: its side-chain point
+    // when it has one (`crate::side_groups`), else its nitrogen.
+    let fits = |anchor: usize, id: &str| -> bool {
+        let side = crate::residue_lib::peptide_label(id).is_some_and(|l| biopoly::site(&l, 3).is_some());
+        side != alpha_nitrogen(sub, anchor)
+    };
     // (Branch in `sub`'s atoms, polymer, position.)
     let mut found: Vec<(Branch, usize, usize)> = vec![];
     let mut now = match read(&keep) {
@@ -468,7 +513,7 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
         // A drawn group can keep the drawing from being read at all (the
         // carbamate of a Boc on Lys is cut as if it were a peptide bond).
         None => {
-            let (b, k, n, next, f) = peel(sub, &keep, &read, &mut tries)?;
+            let (b, k, n, next, f) = peel(sub, &keep, &read, &mut tries, &[])?;
             found.push((b, k, n));
             keep = next;
             f
@@ -488,8 +533,20 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
         }
         let cur = sub.subset(&keep);
         let mut done = None;
-        'shapes: for set in shapes(&now[k][n].id) {
+        let sets = if peel_only { vec![] } else { shapes(&now[k][n].id) };
+        // The largest monomer that fits in the residue has its group where
+        // a label would not put it (an Nα-methyl on Lys): the residue stays
+        // inline, without peeling every branch of the drawing to find out.
+        if sets.first().is_some_and(|set| set.iter().any(|s| !s.fits)) {
+            culprits.push((k, n));
+            continue;
+        }
+        'shapes: for set in sets.into_iter().filter(|set| set.iter().all(|s| s.fits)) {
             let lists: Vec<Vec<Branch>> = set.iter().map(|s| branches(&cur, s)).collect();
+            if lists.iter().any(Vec::is_empty) {
+                continue;
+            }
+            let lists: Vec<Vec<Branch>> = lists.into_iter().map(|l| l.into_iter().filter(|b| !skip.contains(&keep[b.attach])).collect()).collect();
             if lists.iter().any(Vec::is_empty) {
                 continue;
             }
@@ -500,13 +557,20 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
                 let gone: Vec<usize> = combo.iter().flat_map(|b| b.atoms.iter().map(|&a| keep[a])).collect();
                 let next: Vec<usize> = keep.iter().copied().filter(|a| !gone.contains(a)).collect();
                 let Some((_, f)) = read(&next) else { continue };
+                // A group of a residue left inline (an Nα-methyl on Lys has
+                // the shape of a methyl elsewhere) is not tried again.
+                let theirs = culprits.iter().any(|&(j, i)| f.get(j).and_then(|m| m.get(i)).is_some_and(|e| !inline(e)));
+                if theirs {
+                    skip.extend(combo.iter().map(|b| keep[b.attach]));
+                    continue;
+                }
                 // The residue is now a library monomer and nothing else
                 // changed.
                 let same = f.len() == now.len()
                     && f.iter().zip(&now).enumerate().all(|(j, (a, b))| {
                         a.len() == b.len() && a.iter().zip(b).enumerate().all(|(i, (x, y))| (j, i) == (k, n) || x.id == y.id)
                     });
-                if same && !inline(&f[k][n]) {
+                if same && !inline(&f[k][n]) && combo.iter().all(|b| fits(keep[b.anchor], &f[k][n].id)) {
                     done = Some((combo, next, f));
                     break 'shapes;
                 }
@@ -517,10 +581,17 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
             // the group's formula: it is peeled off as a lone label instead
             // (verify-17: such a chain contracted with the residue left as
             // inline atoms).
-            let (b, k2, n2, next, f) = peel(sub, &keep, &read, &mut tries)?;
-            found.push((b, k2, n2));
-            keep = next;
-            now = f;
+            // R18-1: a group that label expansion would put elsewhere (an
+            // Nα-methyl on Lys, whose drawn groups go on Nε) leaves its
+            // residue inline, drawn as atoms.
+            match peel(sub, &keep, &read, &mut tries, &culprits) {
+                Some((b, k2, n2, next, f)) if f.get(k2).and_then(|m| m.get(n2)).is_some_and(|e| fits(b.anchor, &e.id)) => {
+                    found.push((b, k2, n2));
+                    keep = next;
+                    now = f;
+                }
+                _ => culprits.push((k, n)),
+            }
             continue;
         };
         for b in combo {
@@ -530,16 +601,39 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
         keep = next;
         now = f;
     }
-    let (h, _) = read(&keep)?;
-    let mut built = biopoly::contracted(&h, at, display, step).ok()?;
-    let mut chains = biopoly::chains(&built);
-    chains.sort_by_key(|c| c.residues.iter().min().copied());
-    if chains.len() != h.polymers.len() {
+    if found.is_empty() {
         return None;
     }
+    let (h, _) = read(&keep)?;
+    // The residue atom of each (polymer, position) in the drawing built.
+    let (mut built, residue_at): (Doc, Vec<Vec<Option<usize>>>) = if culprits.is_empty() {
+        let built = biopoly::contracted(&h, at, display, step).ok()?;
+        let mut chains = biopoly::chains(&built);
+        chains.sort_by_key(|c| c.residues.iter().min().copied());
+        if chains.len() != h.polymers.len() {
+            return None;
+        }
+        let mut map = vec![];
+        for (k, p) in h.polymers.iter().enumerate() {
+            let spot = biopoly::polymer_labels(p).ok()?.1;
+            map.push(spot.iter().map(|&s| chains[k].residues.get(s).copied()).collect());
+        }
+        (built, map)
+    } else {
+        // Library residues as labels, the culprits as their atoms (as
+        // Paste Special ▸ HELM draws an inline residue).
+        let full = crate::helm_build::to_doc(&h, crate::monomers::global()).ok()?;
+        let mut target = sub.clone();
+        target.display.bio = display.clone();
+        let (mut out, map) = crate::inline_chain::paste_mapped(&h, &target, &full, step)?;
+        let shift = at - out.bounds().0;
+        for a in &mut out.atoms {
+            a.p += shift
+        }
+        (out, map)
+    };
     for (b, k, n) in &found {
-        let spot = biopoly::polymer_labels(&h.polymers[*k]).ok()?.1;
-        let r = *chains[*k].residues.get(*spot.get(*n)?)?;
+        let r = residue_at.get(*k)?.get(*n).copied().flatten()?;
         let shift = built.atoms[r].p - sub.atoms[b.anchor].p;
         let offset = built.atoms.len();
         for &a in &b.atoms {
@@ -560,7 +654,9 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
         built.bonds.push(Bond(r, local(b.attach)?, b.order));
     }
     // Expanding the answer must give the drawing back.
-    same_skeleton(&crate::labels::expanded(sub), &crate::labels::expanded(&built)).then_some(built)
+    let same = same_skeleton(&crate::labels::expanded(sub), &crate::labels::expanded(&built));
+    *mismatch |= !same;
+    same.then_some(built)
 }
 
 /// Whether `a` and `b` are the same molecule without stereo: the same

@@ -163,10 +163,15 @@ fn a_thioether_bridge_copies_with_a_chem_linker() {
     assert!(h.starts_with("PEPTIDE1{A.C.G.C.A}|CHEM1{"), "{h}");
     assert_eq!(formula(&full(&h)), formula(&d));
     // Methionine's own thioether is not cut, and an S-methyl cysteine (one
-    // bond to the rest, a cap, not a bridge) is still not a biopolymer.
+    // bond to the rest, a cap, not a bridge) is no CHEM linker. Since R18-1
+    // it is one inline-SMILES residue (a group on a side chain stays with
+    // its residue, as ChemDraw writes a residue it has no monomer for); it
+    // was "Not a biopolymer".
     assert_eq!(helm_of(&full("PEPTIDE1{M.G.M}$$$$V2.0")), "PEPTIDE1{M.G.M}$$$$V2.0");
     let capped = Doc::from_smiles("NC(CSC)C(=O)NCC(=O)O").unwrap();
-    assert!(crate::helm_read::helm_of(&capped).is_err());
+    let h = crate::helm_read::helm_of(&capped).unwrap();
+    assert!(h.starts_with("PEPTIDE1{[") && h.ends_with("].G}$$$$V2.0") && !h.contains("CHEM"), "{h}");
+    assert_eq!(formula(&full(&h)), formula(&capped));
 }
 
 /// A cyclic dipeptide (diketopiperazine) and a bicyclic K–E peptide paste

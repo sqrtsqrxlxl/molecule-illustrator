@@ -1142,6 +1142,8 @@ impl Plan {
 /// a residue as a nickname with a third attachment point; Bondpaper's
 /// nicknames have two, so the link is placed here instead.
 pub fn reattach(d: &mut Doc, doc: &Doc, origin: &mut Vec<usize>) {
+    // A group drawn on a residue goes on its side chain (R18-1).
+    crate::side_groups::to_side_chain(d, doc, origin);
     let bridges: Vec<(usize, usize, (u8, u8))> = (0..doc.bonds.len())
         .filter(|&k| is_cross_link(doc, k))
         .filter_map(|k| bridge_points(doc, k).map(|p| (doc.bonds[k].0, doc.bonds[k].1, p)))
@@ -1509,7 +1511,11 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     let mut amides: Vec<usize> = vec![];
     let mut acetyls: Vec<usize> = vec![];
     for p in &h.polymers {
-        let (labels, spot, amide, acetyl) = polymer_labels(p)?;
+        // A cyclic strand closing through its last phosphate (R18-2).
+        let (labels, spot, amide, acetyl) = match crate::ring_strand::labels(h, p) {
+            Some(r) => r.map(|(l, s)| (l, s, false, false))?,
+            None => polymer_labels(p)?,
+        };
         if amide {
             amides.push(chains.len())
         }
@@ -1537,6 +1543,21 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
     let mut cyclic = vec![false; chains.len()];
     let mut links = vec![];
     for c in &h.connections {
+        // The closure of a cyclic strand joins its last residue's 3' end to
+        // the first residue's 5'-phosphate (R18-2).
+        if let Some(k) = h.polymers.iter().position(|p| crate::ring_strand::is_closure(p, c)) {
+            let last = chains[k].len() - 1;
+            if last >= 2 {
+                if std::mem::replace(&mut cyclic[k], true) {
+                    return Err("Contract Residues cannot read a connection".into());
+                }
+            } else if last == 1 {
+                links.push(((k, last), 2, (k, 0), 1));
+            } else {
+                return Err("Contract Residues cannot read a connection".into());
+            }
+            continue;
+        }
         let (a, b) = (place(&c.from, &c.from_pos)?, place(&c.to, &c.to_pos)?);
         let (ra, rb) = (number(&c.from_r)?, number(&c.to_r)?);
         let ends = |x: (usize, usize), r: u8, y: (usize, usize), s: u8| {
@@ -1632,7 +1653,7 @@ pub fn contracted(h: &crate::helm::Helm, at: V, display: &BioDisplay, step: f32)
 /// (`crate::nucleotide_parts::residue_label`: the nickname table's label
 /// where it has one, else `sP-LR(A)`), so modified strands (LNA, MOE,
 /// 5-methylcytosine gapmers) paste contracted too.
-fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>)> {
+pub(crate) fn nucleotide_labels(flat: &[(String, bool)]) -> Result<(Vec<String>, Vec<usize>)> {
     use crate::monomer_window::Part;
     let lib = crate::monomers::global();
     let part = |id: &str| lib.find(PolymerType::Rna, id).and_then(crate::monomer_window::part_of);
@@ -1793,8 +1814,8 @@ pub fn sync(d: &mut Doc) {
 pub fn hideable_termini(d: &Doc, c: &Chain) -> Vec<usize> {
     let blob_on = |r: usize| d.bonds.iter().any(|b| (b.0 == r || b.1 == r) && crate::blob::is_blob(d, b.0 + b.1 - r));
     let (Some(&first), Some(&last)) = (c.residues.first(), c.residues.last()) else { return vec![] };
-    let n_term = c.n_term.filter(|_| !blob_on(first));
-    let c_term = c.c_term.filter(|_| !blob_on(last));
+    let n_term = c.n_term.filter(|_| !blob_on(first) && !group_on_end(d, c, first));
+    let c_term = c.c_term.filter(|_| !blob_on(last) && !group_on_end(d, c, last));
     if c.kind != PolymerType::Peptide {
         return n_term.into_iter().chain(c_term).collect();
     }
@@ -1803,6 +1824,23 @@ pub fn hideable_termini(d: &Doc, c: &Chain) -> Vec<usize> {
     let n_term = n_term.filter(|&t| d.atoms[t].e == n);
     let c_term = c_term.filter(|&t| d.atoms[t].e == cterm);
     n_term.into_iter().chain(c_term).collect()
+}
+
+/// Whether end residue `r` of chain `c` has a group drawn on it (a bond to
+/// an atom that is no residue and not the chain's terminus label). Its
+/// terminus label is then neither hidden nor drawn by Show Terminal Groups
+/// (review-18: a group on a residue label takes the side-chain point when
+/// both backbone points are taken, a drawn terminus included, so hiding
+/// the H of H-Lys(Boc)-… moved the Boc from Nε to Nα, and hiding the OH of
+/// …-Asp(OtBu)-OH made the tBu a ketone on the C terminus).
+fn group_on_end(d: &Doc, c: &Chain, r: usize) -> bool {
+    d.bonds.iter().any(|b| {
+        if b.0 != r && b.1 != r {
+            return false;
+        }
+        let g = b.0 + b.1 - r;
+        !is_residue(d, g) && Some(g) != c.n_term && Some(g) != c.c_term && !crate::blob::is_blob(d, g)
+    })
 }
 
 /// Draws the missing N (5') or C (3') terminus label of chain `c` (`last`
@@ -1860,13 +1898,13 @@ pub fn chain_termini_shown(d: &mut Doc, c: &Chain, on: bool) {
             let first = c.residues[0];
             let last = *c.residues.last().unwrap();
             // Not at an end a BLOB takes.
-            if c.n_term.is_none() && crate::blob_ends::end_blob(d, c, false).is_none() {
+            if c.n_term.is_none() && crate::blob_ends::end_blob(d, c, false).is_none() && !group_on_end(d, c, first) {
                 let s = step(d);
                 let p = d.atoms[first].p - vec2(s, 0.);
                 let t = d.add(p, n);
                 d.link(t, first, 1);
             }
-            if c.c_term.is_none() && crate::blob_ends::end_blob(d, c, true).is_none() {
+            if c.c_term.is_none() && crate::blob_ends::end_blob(d, c, true).is_none() && !group_on_end(d, c, last) {
                 let s = step(d);
                 let p = d.atoms[last].p + vec2(s, 0.);
                 let t = d.add(p, cterm);
