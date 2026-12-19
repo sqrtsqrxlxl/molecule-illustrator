@@ -87,12 +87,17 @@ pub fn follow(d: &mut Doc, c: &Chain) {
             Some(o) if o < d.atoms.len() && (p - d.atoms[o].p).length() > 1e-3 => (p - d.atoms[o].p).normalized(),
             _ => vec2(1., 0.),
         };
-        d.atoms[b].p = if ends[1] == Some(b) {
-            p + along(k.checked_sub(1).map(|j| c.residues[j])) * s * 1.6
+        let dir = if ends[1] == Some(b) {
+            along(k.checked_sub(1).map(|j| c.residues[j]))
         } else if ends[0] == Some(b) {
-            p + along(c.residues.get(1).copied()) * s * 1.6
+            along(c.residues.get(1).copied())
         } else {
-            p + vec2(0., s * 1.6)
+            vec2(0., 1.)
         };
+        // Past the end label however wide it is drawn (R17-2): the end
+        // residue and its neighbours in the row.
+        let near: Vec<usize> = c.residues[k.saturating_sub(2)..(k + 3).min(c.len())].to_vec();
+        let t = crate::strand_layout::blob_distance(d, r, b, &near, dir, s * 1.6);
+        d.atoms[b].p = p + dir * t;
     }
 }

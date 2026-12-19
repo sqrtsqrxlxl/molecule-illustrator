@@ -464,12 +464,41 @@ fn same(a: &[emath::Vec2], b: &[emath::Vec2], tol: f32) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (*x - *y).length() <= tol)
 }
 
-/// The rows of `c` as `layout_rows` would lay them out with `disp`.
-fn laid(d: &Doc, c: &Chain, disp: &biopoly::BioDisplay) -> Vec<emath::Vec2> {
-    let mut copy = d.clone();
-    let origin = copy.atoms[c.residues[0]].p;
-    crate::bio_display::layout_rows(&mut copy, c, disp, biopoly::step(d), origin);
-    shape(&copy, c)
+/// The rows of `c` as `layout_rows` would lay them out with `disp`:
+/// spaced by label width (R17-2), and one residue step apart as drawings
+/// laid out before that (or whose labels changed since) have them.
+fn laid(d: &Doc, c: &Chain, disp: &biopoly::BioDisplay) -> [Vec<emath::Vec2>; 2] {
+    [true, false].map(|by_width| {
+        let mut copy = d.clone();
+        let origin = copy.atoms[c.residues[0]].p;
+        crate::bio_display::layout_rows_by(&mut copy, c, disp, biopoly::step(d), origin, by_width);
+        shape(&copy, c)
+    })
+}
+
+/// `actual` is one of the layouts `laid` gives, or the rows spaced by
+/// label widths that have grown since (a residue renamed in place keeps
+/// its place): every residue on its row's line, each row starting where
+/// it does, each step between the plain step and the step the labels now
+/// ask for. Only for labels Bondpaper drew (`loose`): a chain whose
+/// labels keep ChemDraw's written text was spaced by ChemDraw.
+fn fits(laid: &[Vec<emath::Vec2>; 2], actual: &[emath::Vec2], tol: f32, s: f32, loose: bool) -> bool {
+    if laid.iter().any(|l| same(l, actual, tol)) {
+        return true;
+    }
+    let plain = &laid[1];
+    loose
+        && plain.len() == actual.len()
+        && plain.iter().zip(actual).all(|(p, a)| (p.y - a.y).abs() <= tol)
+        && (0..actual.len()).all(|k| {
+            if k == 0 || (plain[k].y - plain[k - 1].y).abs() > s * 1.2 {
+                return (plain[k].x - actual[k].x).abs() <= tol;
+            }
+            let lo = plain[k].x - plain[k - 1].x;
+            let hi = laid[0][k].x - laid[0][k - 1].x;
+            let got = actual[k].x - actual[k - 1].x;
+            got >= lo - tol && got <= hi.max(lo) + tol
+        })
 }
 
 /// Linear Peptide and line breaks of each chain, read from where its
@@ -488,13 +517,14 @@ pub fn infer_layout(d: &mut Doc) {
             continue;
         }
         let actual = shape(d, &c);
+        let loose = c.residues.iter().all(|&i| d.atoms[i].written.is_none());
         let tol = biopoly::step(d) * 0.04;
-        if !c.cyclic && same(&laid(d, &c, &disp), &actual, tol) {
+        if !c.cyclic && fits(&laid(d, &c, &disp), &actual, tol, biopoly::step(d), loose) {
             continue;
         }
         let mut lin = disp.clone();
         lin.linear = true;
-        if same(&laid(d, &c, &lin), &actual, tol) {
+        if fits(&laid(d, &c, &lin), &actual, tol, biopoly::step(d), loose) {
             crate::bio_display::set_own(d, &c, Some(lin));
             continue;
         }
@@ -524,7 +554,7 @@ pub fn infer_layout(d: &mut Doc) {
         for &i in &breaks {
             crate::bio_display::set_line_break(&mut copy, i, true)
         }
-        if same(&laid(&copy, &c, &disp), &actual, tol) {
+        if fits(&laid(&copy, &c, &disp), &actual, tol, biopoly::step(d), loose) {
             for &i in &breaks {
                 crate::bio_display::set_line_break(d, i, true)
             }

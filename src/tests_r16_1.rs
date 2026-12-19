@@ -167,8 +167,9 @@ fn differences(a: &[String], b: &[String]) -> (Vec<String>, Vec<String>) {
 ///   ChemDraw copied it back.
 /// - 41c: the natural analog of Aib is `A` in Bondpaper's hand-written
 ///   library and `X` in ChemDraw's.
-/// - 41h (an inline SMILES monomer) and 41b_user (an unknown user monomer,
-///   which ChemDraw split off): not in the monomer form (`skipped`).
+/// - 41h (an inline SMILES monomer) and 41b_user (an unknown user monomer),
+///   which ChemDraw split off: `skipped` (41h's inline node is compared by
+///   `tests_r17_1`, as Bondpaper keeps the chain whole).
 #[test]
 fn pasted_helm_saves_with_chemdraws_skeleton() {
     let mut compared = 0;

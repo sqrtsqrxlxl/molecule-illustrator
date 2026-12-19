@@ -1257,23 +1257,52 @@ pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
         }
     }
     reattach(d, &before, &mut origin);
+    // Library residues keep their monomers' configuration (R17-3).
+    crate::residue_expand::configure(d, &before, &origin, &chain.residues);
     Ok(())
 }
 
 /// Contract: recognises the residues of a full-atom biopolymer and draws
 /// it as a contracted chain again. The drawing keeps its place.
 pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
+    // The contracted drawing is the same molecule or nothing changes
+    // (review-17: part of an expanded chain read as a HELM with inline
+    // residues, and its bonds to the atoms left out were dropped).
+    let before = d.clone();
+    let formula = |d: &Doc| crate::labels::expanded(d).analyze().formula();
+    contract_selected(d, ids)?;
+    if formula(d) != formula(&before) {
+        *d = before;
+        return Err("Contract Residues needs the whole chain: the selection is bonded to atoms left out of it".into());
+    }
+    Ok(())
+}
+
+fn contract_selected(d: &mut Doc, ids: &[usize]) -> Result<()> {
     let ids: Vec<usize> = if ids.is_empty() { (0..d.atoms.len()).collect() } else { ids.to_vec() };
     if ids.is_empty() {
         return Err("Nothing to contract".into());
     }
+    if let Some(r) = contract_around_blobs(d, &ids) {
+        return r;
+    }
     let sub = d.subset(&ids);
     // The monomers come from the HELM the drawing reads as (R12-H1), so
     // the monomer library decides what a residue is.
-    let text = crate::helm_read::helm_of(&sub)?;
-    let h = crate::helm::Helm::parse(&text)?;
     // The chains one below the other, the first where the drawing was.
-    let built = contracted(&h, sub.bounds().0, &d.display.bio, step(d))?;
+    let read = crate::helm_read::helm_of(&sub).and_then(|t| crate::helm::Helm::parse(&t));
+    let built = match read.and_then(|h| contracted(&h, sub.bounds().0, &d.display.bio, step(d))) {
+        Ok(b) => b,
+        // Library residues with atoms drawn on them (R17-3).
+        Err(e) => match crate::residue_expand::contracted_with_extras(&sub, sub.bounds().0, &d.display.bio, step(d)) {
+            Some(b) => b,
+            // Inline-SMILES residues (no library monomer fits them): the
+            // library residues contracted and the inline ones left as their
+            // atoms, as Paste Special ▸ HELM draws them (verify-17:
+            // "No residue structure for <SMILES>").
+            None => inline_contracted(&sub, d).ok_or(e)?,
+        },
+    };
     let mut gone = ids.clone();
     gone.sort_unstable();
     gone.dedup();
@@ -1285,6 +1314,131 @@ pub fn contract(d: &mut Doc, ids: &[usize]) -> Result<()> {
     append_bonds(d, &built, offset);
     sync(d);
     Ok(())
+}
+
+/// Contract Residues of an expanded chain with BLOBs bonded to its atoms
+/// (verify-17: an expanded `PEPTIDE1{A.G.C}|BLOB1{Bead}` with the bead on
+/// Cys could not be contracted, as a BLOB is read only on a residue). The
+/// residue each BLOB is on is found by marking the atom it is bonded to with
+/// an isotope (that residue alone then reads as an inline monomer); the rest
+/// is contracted without the BLOBs, which are bonded to those residues
+/// again. `None` when no selected BLOB is bonded to a drawn atom.
+fn contract_around_blobs(d: &mut Doc, ids: &[usize]) -> Option<Result<()>> {
+    let blobs: Vec<usize> = ids.iter().copied().filter(|&i| crate::blob::is_blob(d, i)).collect();
+    if blobs.is_empty() {
+        return None;
+    }
+    let links: Vec<(usize, usize, u8)> = d
+        .bonds
+        .iter()
+        .filter_map(|b| match (blobs.contains(&b.0), blobs.contains(&b.1)) {
+            (true, false) => Some((b.0, b.1, b.2)),
+            (false, true) => Some((b.1, b.0, b.2)),
+            _ => None,
+        })
+        .collect();
+    if links.is_empty() || links.iter().any(|l| !ids.contains(&l.1)) || links.iter().all(|l| is_residue(d, l.1)) {
+        return None;
+    }
+    let mut w = d.clone();
+    let mut core: Vec<usize> = ids.iter().copied().filter(|i| !blobs.contains(i)).collect();
+    // The point each BLOB took: R2 on a carbonyl carbon (its OH cap is drawn
+    // back for the reading, else the residue reads as an aldehyde), R1 on a
+    // nitrogen, a side chain's otherwise.
+    let carbonyl = |c: usize| d.atoms[c].e == "C" && d.bonds.iter().any(|b| (b.0 == c || b.1 == c) && crate::model::bond_order(b.2) == 2. && d.atoms[b.0 + b.1 - c].e == "O");
+    let mut points = vec![];
+    for &(_, j, _) in &links {
+        let point = if carbonyl(j) {
+            let o = w.add(d.atoms[j].p + vec2(0., d.bond_length() * 0.5), "O");
+            w.link(j, o, 1);
+            core.push(o);
+            2
+        } else if d.atoms[j].e == "N" {
+            1
+        } else {
+            3
+        };
+        points.push(point);
+    }
+    let sub = w.subset(&core);
+    let h = crate::helm_read::helm_of(&sub).and_then(|t| crate::helm::Helm::parse(&t)).ok()?;
+    let flat = |h: &crate::helm::Helm| -> Option<Vec<Vec<crate::helm::Elem>>> { h.polymers.iter().map(|p| p.expanded(crate::helm_build::MAX_MONOMERS).ok()).collect() };
+    let plain = flat(&h)?;
+    if plain.iter().flatten().any(|e| e.id.contains('*')) {
+        return None;
+    }
+    // (BLOB, polymer, position, bond order, point).
+    let mut on: Vec<(usize, usize, usize, u8, u8)> = vec![];
+    for (&(b, j, order), &point) in links.iter().zip(&points) {
+        let mut marked = sub.clone();
+        let at = core.iter().position(|&x| x == j)?;
+        let a = &mut marked.atoms[at];
+        a.isotope = match a.e.as_str() {
+            "C" => 13,
+            "N" => 15,
+            "O" => 18,
+            "S" => 34,
+            _ => return None,
+        };
+        let m = crate::helm_read::helm_of(&marked).and_then(|t| crate::helm::Helm::parse(&t)).ok()?;
+        let f = flat(&m)?;
+        if f.len() != plain.len() || f.iter().zip(&plain).any(|(x, y)| x.len() != y.len()) {
+            return None;
+        }
+        let spots: Vec<(usize, usize)> = f.iter().enumerate().flat_map(|(k, ms)| ms.iter().enumerate().filter(|(_, e)| e.id.contains('*')).map(move |(n, _)| (k, n))).collect();
+        let [(k, n)] = spots[..] else { return None };
+        on.push((b, k, n, order, point));
+    }
+    let before = w.atoms.len();
+    if let Err(e) = contract(&mut w, &core) {
+        return Some(Err(e));
+    }
+    let offset = before - core.len();
+    let mut cs: Vec<Chain> = chains(&w).into_iter().filter(|c| c.residues.iter().all(|&r| r >= offset)).collect();
+    cs.sort_by_key(|c| c.residues.iter().min().copied());
+    if cs.len() != h.polymers.len() {
+        return None;
+    }
+    let mut gone = vec![];
+    for (b, k, n, order, point) in on {
+        let spot = polymer_labels(&h.polymers[k]).ok()?.1;
+        let c = &cs[k];
+        let r = *c.residues.get(*spot.get(n)?)?;
+        let nb = b - core.iter().filter(|&&x| x < b).count();
+        w.link(nb, r, order);
+        // The BLOB takes the end's place: its terminus label goes.
+        match point {
+            2 if c.residues.last() == Some(&r) => gone.extend(c.c_term),
+            1 if c.residues.first() == Some(&r) => gone.extend(c.n_term),
+            _ => {}
+        }
+    }
+    w.remove(gone);
+    sync(&mut w);
+    *d = w;
+    Some(Ok(()))
+}
+
+/// Contract Residues of a full-atom peptide `sub` that reads as a HELM with
+/// inline-SMILES residues: `crate::inline_chain::paste`'s drawing of that
+/// HELM, its top left at `sub`'s. `None` when it has no inline residue or
+/// is not drawn so.
+fn inline_contracted(sub: &Doc, target: &Doc) -> Option<Doc> {
+    let text = crate::helm_read::helm_of(sub).ok()?;
+    if !text.contains("[*:") {
+        return None;
+    }
+    let h = crate::helm::Helm::parse(&text).ok()?;
+    let full = crate::helm_build::to_doc(&h, crate::monomers::global()).ok()?;
+    let mut out = crate::inline_chain::paste(&h, target, &full, step(target))?;
+    if out.analyze().formula() != sub.analyze().formula() {
+        return None;
+    }
+    let shift = sub.bounds().0 - out.bounds().0;
+    for a in &mut out.atoms {
+        a.p += shift
+    }
+    Some(out)
 }
 
 /// The contracted drawing of a peptide, DNA or RNA HELM: one residue label per

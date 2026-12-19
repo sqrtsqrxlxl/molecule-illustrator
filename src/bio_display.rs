@@ -198,6 +198,13 @@ pub fn numbered(b: &BioDisplay, n: usize, len: usize) -> Option<bool> {
 /// numbered. Linear Peptide is one straight row (no zig-zag, no wrapping,
 /// no line breaks), a ring included. Termini follow the ends.
 pub fn layout_rows(d: &mut Doc, chain: &Chain, disp: &BioDisplay, s: f32, origin: V) {
+    layout_rows_by(d, chain, disp, s, origin, true)
+}
+
+/// [`layout_rows`], spaced by label width (`by_width`, R17-2) or one
+/// residue step apart whatever the labels (the layout before R17-2, which
+/// `bio_forms::infer_layout` still recognises).
+pub fn layout_rows_by(d: &mut Doc, chain: &Chain, disp: &BioDisplay, s: f32, origin: V, by_width: bool) {
     let linear = disp.linear;
     let wrap = if linear { usize::MAX } else { disp.wrap.max(1) as usize };
     let rise = if disp.zigzag && !linear { s * 0.22 } else { 0. };
@@ -205,6 +212,7 @@ pub fn layout_rows(d: &mut Doc, chain: &Chain, disp: &BioDisplay, s: f32, origin
     let per = disp.block_count.max(1) as usize;
     let (mut row, mut col, mut row_start) = (0usize, 0usize, 0usize);
     let breaks: Vec<bool> = chain.residues.iter().map(|&i| !linear && line_break(d, i)).collect();
+    let mut rows = Vec::with_capacity(chain.residues.len());
     for (k, &i) in chain.residues.iter().enumerate() {
         if k > 0 {
             col += 1;
@@ -217,12 +225,20 @@ pub fn layout_rows(d: &mut Doc, chain: &Chain, disp: &BioDisplay, s: f32, origin
         let gaps = if blocks { k / per - row_start / per } else { 0 };
         let up = if col.is_multiple_of(2) { -rise } else { rise };
         d.atoms[i].p = origin + vec2((col + gaps) as f32 * s, row as f32 * s * 2.4 + up);
+        rows.push(row);
+    }
+    // Wide labels (generated nucleotides) push their row apart (R17-2).
+    if by_width {
+        crate::strand_layout::spread(d, chain, &rows);
     }
     if let Some(t) = chain.n_term {
         d.atoms[t].p = d.atoms[chain.residues[0]].p - vec2(s, 0.);
     }
     if let Some(t) = chain.c_term {
         d.atoms[t].p = d.atoms[*chain.residues.last().unwrap()].p + vec2(s, 0.);
+    }
+    if by_width {
+        crate::strand_layout::clear_termini(d, chain);
     }
 }
 

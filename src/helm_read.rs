@@ -818,7 +818,15 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<H
     let d = crate::residue_lib::for_helm(d);
     let (d, _hints) = if crate::labels::has_custom(&d) {
         match crate::labels::expand_all(&d) {
-            Some((x, origin)) => {
+            Some((mut x, origin)) => {
+                // Library residues expanded through their labels (a residue
+                // with atoms drawn on it, or next to an inline residue) keep
+                // their monomer's configuration (verify-17: a methyl on Ile
+                // copied, saved and reopened as N-methyl-isoleucine with no
+                // stereo, and an L residue beside inline atoms read as its
+                // label, whatever its form).
+                let residues: Vec<usize> = (0..d.atoms.len()).filter(|&i| crate::biopoly::is_residue(&d, i)).collect();
+                crate::residue_expand::configure(&mut x, &d, &origin, &residues);
                 let hints = Hints::of(&d, &origin, lib);
                 (x, Some(hints))
             }
@@ -1187,11 +1195,30 @@ fn inline_monomer(d: &Doc, heavy: &[usize], bonds: &[(usize, usize, u8)], cut: &
     (Monomer::new(&smiles, "inline", PolymerType::Peptide, Role::Backbone, "X", &smiles, &caps), open)
 }
 
+/// The inline SMILES of atoms `atoms` of `d` with point `[*:r]` on each
+/// listed (atom, r): the text [`inline_monomer`] writes for the same piece
+/// (R17-1: `crate::monomer_write` writes it on the residue's node).
+pub(crate) fn inline_smiles(d: &Doc, atoms: &[usize], ends: &[(usize, u8)]) -> Option<String> {
+    let mut doc = d.subset(atoms);
+    let mut sorted = ends.to_vec();
+    sorted.sort_by_key(|e| e.1);
+    for &(a, r) in &sorted {
+        let at = atoms.iter().position(|&x| x == a)?;
+        let star = doc.add(doc.atoms[at].p, "*");
+        doc.atoms[star].map = r as u16;
+        doc.link(at, star, 1);
+    }
+    for a in &mut doc.atoms {
+        a.fixed_h = None
+    }
+    crate::monomer_manager::stereo_smiles(&in_canonical_order(&doc)).ok().filter(|s| !s.is_empty())
+}
+
 /// `d` with its atoms ordered by refined atom invariants (element, charge,
 /// isotope, map number, neighbours) and its bonds by their atoms, so the
 /// SMILES written of it does not depend on drawing order: the same residue
 /// read from a reopened file copies as the same inline SMILES.
-fn in_canonical_order(d: &Doc) -> Doc {
+pub(crate) fn in_canonical_order(d: &Doc) -> Doc {
     let n = d.atoms.len();
     let mut adj: Vec<Vec<(usize, u8)>> = vec![vec![]; n];
     for &crate::model::Bond(a, b, k) in &d.bonds {

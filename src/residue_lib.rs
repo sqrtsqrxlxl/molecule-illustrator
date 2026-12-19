@@ -552,7 +552,7 @@ pub fn expand_chain(d: &mut Doc, chain: &Chain) -> Option<Result<()>> {
     let mut part = d.component(start);
     part.sort_unstable();
     part.dedup();
-    let built = built_part(d, &part).or_else(|| strand_part(d, chain, &part))?;
+    let built = built_part(d, &part).or_else(|| strand_part(d, chain, &part)).or_else(|| inline_part(d, &part))?;
     if d.atoms.len() - part.len() + built.atoms.len() > 5000 {
         return Some(Err("The expanded structure would have more than 5000 atoms".into()));
     }
@@ -577,6 +577,37 @@ fn strand_part(d: &Doc, chain: &Chain, atoms: &[usize]) -> Option<Doc> {
     }
     let part = d.subset(atoms);
     let helm = crate::helm_read::helm_of(&part).ok()?;
+    let mut built = crate::helm_build::structure(&helm, crate::monomers::global()).ok()?;
+    if built.analyze().formula() != crate::labels::expanded(&part).analyze().formula() {
+        return None;
+    }
+    let k = d.bond_length() / crate::model::L;
+    let (lo, hi) = part.bounds();
+    let (blo, bhi) = built.bounds();
+    let (c, bc) = ((lo + hi) * 0.5, (blo + bhi) * 0.5);
+    for a in &mut built.atoms {
+        a.p = c + (a.p - bc) * k
+    }
+    Some(built)
+}
+
+/// A peptide part whose sequence is split into several chains by the atoms
+/// of inline-SMILES residues between them (a pasted or reopened
+/// `A.[inline].G`), built from the HELM it copies as, so every residue
+/// keeps its configuration (verify-17: Expand Residues expanded one of the
+/// pieces only, label by label). `None` (the chain's labels are expanded
+/// instead) for a part of one chain, or unless the build is the same
+/// molecule as the labels.
+fn inline_part(d: &Doc, atoms: &[usize]) -> Option<Doc> {
+    let chains: Vec<Chain> = biopoly::chains(d).into_iter().filter(|c| c.residues.iter().any(|r| atoms.binary_search(r).is_ok())).collect();
+    if chains.len() < 2 || chains.iter().any(|c| c.kind != PolymerType::Peptide) {
+        return None;
+    }
+    let part = d.subset(atoms);
+    let helm = crate::helm_read::helm_of(&part).ok()?;
+    if !helm.contains("[*:") {
+        return None;
+    }
     let mut built = crate::helm_build::structure(&helm, crate::monomers::global()).ok()?;
     if built.analyze().formula() != crate::labels::expanded(&part).analyze().formula() {
         return None;
@@ -623,6 +654,13 @@ pub fn paste(text: &str, target: &Doc) -> Result<(Doc, bool)> {
             },
             Err(e) if full.is_none() => return Err(e),
             Err(_) => {}
+        }
+    }
+    // Inline-SMILES residues between library residues (R17-1): the
+    // library residues as labels, the inline ones as their atoms.
+    if let Some(f) = &full {
+        if let Some(mixed) = crate::inline_chain::paste(&h, target, f, step) {
+            return Ok((mixed, true));
         }
     }
     full.map(|f| (f, false)).ok_or_else(|| "This HELM has unknown monomers (?) and cannot be drawn as residues".into())

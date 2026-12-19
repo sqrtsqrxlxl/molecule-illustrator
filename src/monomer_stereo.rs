@@ -20,7 +20,7 @@ fn neighbours(d: &Doc, i: usize) -> Vec<usize> {
 /// Maps every non-`*` atom of `pat` onto an atom of `target` with the same
 /// element, keeping bonds (orders ignored: aromatic rings may be written in
 /// either Kekulé form). `target` may have more atoms (explicit caps).
-fn embed(pat: &Doc, target: &Doc) -> Option<Vec<Option<usize>>> {
+pub(crate) fn embed(pat: &Doc, target: &Doc) -> Option<Vec<Option<usize>>> {
     let n = pat.atoms.len();
     if n > 200 || target.atoms.len() > 400 {
         return None;

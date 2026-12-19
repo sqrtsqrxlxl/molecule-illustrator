@@ -208,10 +208,19 @@ fn unit<'a>(f: N<'a>, n: N<'a>) -> Option<Unit<'a>> {
         // No ordering: the points by R number, to the bonds in file order.
         let mut rs: Vec<u8> = pts.iter().map(|x| x.1).collect();
         rs.sort_unstable();
+        // An inline-SMILES node has no structure inside (fixture 41h): its
+        // points are its SMILES's `[*:n]`, and its `BondOrdering` lists its
+        // bonds in that order (R17-1).
+        let inline = rs.is_empty() && inner(n).is_none() && symbol.contains("[*:");
+        if inline {
+            rs = crate::inline_chain::marks(&symbol);
+        }
         if rs.is_empty() {
             rs = (1..=touching.len().min(32) as u8).collect();
         }
-        for (b, r) in touching.iter().zip(rs) {
+        let listed: Vec<&str> = ordering.iter().copied().filter(|b| *b != "0").collect();
+        let bonds: &[&str] = if inline && listed.len() == touching.len() && listed.iter().all(|b| touching.contains(b)) { &listed } else { &touching };
+        for (b, r) in bonds.iter().zip(rs) {
             ports.push((*b, r))
         }
     }

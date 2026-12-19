@@ -182,6 +182,8 @@ mod blob;
 // R14 wave 2: BLOBs at chain ends follow inserts, termini and layout;
 // Merge Side Chains into a new document monomer.
 mod blob_ends;
+// R17-2: strand rows spaced by label width; termini and end BLOBs clear them.
+mod strand_layout;
 mod merge_monomer;
 mod monomer_stereo;
 mod monomer_window;
@@ -191,6 +193,7 @@ mod nucleotide_parts;
 mod monomer_form;
 // R16-1: chains written in ChemDraw 23's monomer-node form.
 mod monomer_write;
+mod inline_chain;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -201,6 +204,8 @@ mod residue_labels;
 mod residue_lib;
 // Per-residue amino-acid style and residue ID (R16-3).
 mod residue_display;
+// Expand Residues with drawn substituents keeps the library stereo (R17-3).
+mod residue_expand;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
@@ -846,3 +851,11 @@ mod tests_r16_4;
 mod tests_r16_5;
 #[cfg(test)]
 mod tests_verify16;
+#[cfg(test)]
+mod tests_r17_1;
+#[cfg(test)]
+mod tests_r17_2;
+#[cfg(test)]
+mod tests_r17_3;
+#[cfg(test)]
+mod tests_verify17;

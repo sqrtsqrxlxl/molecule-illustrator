@@ -37,44 +37,46 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One node of the written fragment that is a monomer.
 #[derive(Clone, Debug)]
-struct Unit {
+pub(crate) struct Unit {
     /// `None` for a BLOB.
-    m: Option<Monomer>,
+    pub(crate) m: Option<Monomer>,
     /// The drawing atom the node stands for (its id is the atom's).
-    atom: Option<usize>,
-    p: V,
+    pub(crate) atom: Option<usize>,
+    pub(crate) p: V,
     /// Residue number in its chain (residue-level monomers only).
-    residue: Option<usize>,
-    text: String,
+    pub(crate) residue: Option<usize>,
+    pub(crate) text: String,
+    /// An inline-SMILES peptide residue (R17-1): its SMILES (`m` is `None`).
+    pub(crate) smiles: Option<String>,
 }
 
 /// A chain end or free side-chain point: a `Terminus` or `UnlinkedBranch`
 /// node with the cap of the point.
 #[derive(Clone, Debug)]
-struct End {
-    unit: usize,
-    r: u8,
-    cap: String,
-    p: V,
-    atom: Option<usize>,
-    terminus: bool,
+pub(crate) struct End {
+    pub(crate) unit: usize,
+    pub(crate) r: u8,
+    pub(crate) cap: String,
+    pub(crate) p: V,
+    pub(crate) atom: Option<usize>,
+    pub(crate) terminus: bool,
 }
 
 /// A bond between two monomer nodes at points `ra` and `rb`.
 #[derive(Clone, Debug)]
-struct Link {
-    a: usize,
-    ra: u8,
-    b: usize,
-    rb: u8,
-    conn: &'static str,
+pub(crate) struct Link {
+    pub(crate) a: usize,
+    pub(crate) ra: u8,
+    pub(crate) b: usize,
+    pub(crate) rb: u8,
+    pub(crate) conn: &'static str,
 }
 
 #[derive(Default, Debug)]
-struct Plan {
-    units: Vec<Unit>,
-    ends: Vec<End>,
-    links: Vec<Link>,
+pub(crate) struct Plan {
+    pub(crate) units: Vec<Unit>,
+    pub(crate) ends: Vec<End>,
+    pub(crate) links: Vec<Link>,
 }
 
 /// Where a residue's attachment points are among the units: R1 on the
@@ -112,11 +114,11 @@ fn nucleotide(label: &str) -> Option<(Option<Monomer>, Monomer, Monomer)> {
 
 /// True when the group's chains came from a ChemDraw document in the
 /// text-label form (kept fragment attributes): they stay in that form.
-fn from_text_labels(d: &Doc, group: &[usize]) -> bool {
+pub(crate) fn from_text_labels(d: &Doc, group: &[usize]) -> bool {
     d.source.is_some() && group.iter().any(|&j| crate::resave::fragment_handle(d, j) != 0)
 }
 
-fn cap_label(cap: &str) -> String {
+pub(crate) fn cap_label(cap: &str) -> String {
     crate::monomer_libs::cap_name(cap)
 }
 
@@ -172,7 +174,7 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
         let ac_unit = match c.n_term.map(|t| (t, d.atoms[t].e.as_str())) {
             Some((t, "Ac")) if c.kind == PolymerType::Peptide => {
                 let m = lib.find(PolymerType::Peptide, "ac").filter(|m| m.has_r(2) && !m.has_r(1))?.clone();
-                plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: Some(t), p: d.atoms[t].p, residue: next_number() });
+                plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: Some(t), p: d.atoms[t].p, residue: next_number(), smiles: None });
                 Some(plan.units.len() - 1)
             }
             _ => None,
@@ -196,7 +198,7 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
                         return None;
                     }
                     let text = crate::residue_lib::shown(d, j).unwrap_or_else(|| label.to_string());
-                    plan.units.push(Unit { m: Some(m), atom: Some(j), p, residue: next_number(), text });
+                    plan.units.push(Unit { m: Some(m), atom: Some(j), p, residue: next_number(), text, smiles: None });
                     let u = plan.units.len() - 1;
                     spots.insert(j, Spots { r1: u, main: u, peptide: true });
                 }
@@ -208,14 +210,14 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
                     let first = match phosphate {
                         Some(m) => {
                             let at = if k > 0 { (d.atoms[c.residues[k - 1]].p + p) * 0.5 } else { p - dir(k) * step };
-                            plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: None, p: at, residue: None });
+                            plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: None, p: at, residue: None, smiles: None });
                             Some(plan.units.len() - 1)
                         }
                         None => None,
                     };
-                    plan.units.push(Unit { text: sugar.symbol.clone(), m: Some(sugar), atom: Some(j), p, residue: next_number() });
+                    plan.units.push(Unit { text: sugar.symbol.clone(), m: Some(sugar), atom: Some(j), p, residue: next_number(), smiles: None });
                     let s = plan.units.len() - 1;
-                    plan.units.push(Unit { text: base.symbol.clone(), m: Some(base), atom: None, p: p + vec2(0., step), residue: None });
+                    plan.units.push(Unit { text: base.symbol.clone(), m: Some(base), atom: None, p: p + vec2(0., step), residue: None, smiles: None });
                     let b = plan.units.len() - 1;
                     if let Some(f) = first {
                         plan.links.push(Link { a: f, ra: 2, b: s, rb: 1, conn: "Staggered" });
@@ -241,7 +243,7 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
         if let Some(t) = c.c_term {
             if d.atoms[t].e == "NH2" && c.kind == PolymerType::Peptide {
                 let m = lib.find(PolymerType::Peptide, "am").filter(|m| m.has_r(1) && !m.has_r(2))?.clone();
-                plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: Some(t), p: d.atoms[t].p, residue: next_number() });
+                plan.units.push(Unit { text: m.symbol.clone(), m: Some(m), atom: Some(t), p: d.atoms[t].p, residue: next_number(), smiles: None });
                 plan.links.push(Link { a: last.main, ra: 2, b: plan.units.len() - 1, rb: 1, conn: "Staggered" });
             } else {
                 let cap = plan.units[last.main].m.as_ref()?.caps.iter().find(|x| x.0 == 2)?.1.clone();
@@ -276,7 +278,7 @@ fn plan(d: &Doc, group: &[usize]) -> Option<Plan> {
             let point = blob_point(d, c, r)?;
             let (u, rr) = spots.get(&r)?.at(point)?;
             let bu = *blob_unit.entry(blob).or_insert_with(|| {
-                plan.units.push(Unit { m: None, atom: Some(blob), p: d.atoms[blob].p, residue: None, text: d.atoms[blob].e.clone() });
+                plan.units.push(Unit { m: None, atom: Some(blob), p: d.atoms[blob].p, residue: None, text: d.atoms[blob].e.clone(), smiles: None });
                 plan.units.len() - 1
             });
             plan.links.push(Link { a: u, ra: rr, b: bu, rb: 1, conn: if point < 3 { "Staggered" } else { "Bridged" } });
@@ -583,11 +585,16 @@ pub fn chain_xml(d: &Doc, group: &[usize], frag: usize, next: &mut usize, pos: &
     if text_labels_forced() {
         return None;
     }
-    let plan = plan(d, group)?;
+    // Chains of library residues; else (R17-1) with inline-SMILES residues.
+    let (plan, inline) = match plan(d, group) {
+        Some(p) => (p, false),
+        None => (crate::inline_chain::plan(d, group)?, true),
+    };
     let start = *next;
     let mut n = *next;
     let made = write(d, group, &plan, frag, &mut n, pos)?;
-    if !reads_back(d, group, &made) {
+    let ok = if inline { crate::inline_chain::reads_back(d, group, &made) } else { reads_back(d, group, &made) };
+    if !ok {
         *next = start;
         return None;
     }
@@ -623,6 +630,11 @@ fn write(d: &Doc, group: &[usize], plan: &Plan, frag: usize, next: &mut usize, p
     let attrs = strip_attr(&attrs, "SequenceType");
     let mut s = format!(r#"<fragment id="{frag}" SequenceType="Biopolymer"{attrs}>"#);
     for (k, u) in plan.units.iter().enumerate() {
+        if let Some(smiles) = &u.smiles {
+            let annotated = u.atom.is_some_and(|j| d.annotations_of(crate::annotate::Subject::Atom(j)).iter().any(|(k, _)| k == "Residue"));
+            s += &crate::inline_chain::inline_node(smiles, unit_ids[k], &ports[k], u.residue, annotated, u.p, pos, next);
+            continue;
+        }
         if u.m.is_none() {
             let j = u.atom?;
             let text = format!(r#"<t p="{}"><s font="3" size="10">{}</s></t>"#, pos(u.p), crate::files::escape(&u.text));

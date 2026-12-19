@@ -169,6 +169,20 @@ pub(crate) fn run_row(name: &str, pasted: &str, chemdraw_copied: &str) -> RowRes
                     b.len()
                 ));
             }
+        } else if name == "41h_helm_inline_smiles" {
+            // R17-1: ChemDraw split this chain on paste (its own HELM says
+            // so) and Bondpaper keeps it whole, so the inline node is
+            // compared (its chain marks and SMILES spelling aside), and the
+            // A and G nodes must be ChemDraw's.
+            let (a, b) = (crate::tests_r17_1::inline_skeleton(&xml), crate::tests_r17_1::inline_skeleton(&fixture_text));
+            if a != b || a.is_empty() {
+                problems.push(format!("inline node differs: {a:?} vs ChemDraw's {b:?}"));
+            }
+            for l in mine.iter().filter(|l| l.starts_with("node Monomer") && !l.contains("[*:")) {
+                if !theirs.contains(l) {
+                    problems.push(format!("node not in ChemDraw's file: {l}"));
+                }
+            }
         } else if mine != theirs {
             let only_a: Vec<&String> = mine.iter().filter(|l| !theirs.contains(l)).collect();
             let only_b: Vec<&String> = theirs.iter().filter(|l| !mine.contains(l)).collect();
