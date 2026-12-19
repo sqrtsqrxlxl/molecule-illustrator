@@ -90,7 +90,9 @@ fn typed_lna_phosphorothioate_strand() {
     assert_eq!(e.doc.analyze().formula(), formula_of_helm(&h));
     // The strand is RNA, not a peptide.
     assert_eq!(biopoly::chains(&e.doc)[0].kind, PolymerType::Rna);
-    assert!(e.doc.cdxml().contains(r#"SequenceType="RNA""#));
+    let xml = e.doc.cdxml();
+    assert!(xml.contains(r#"NodeType="Monomer" ExternalConnectionType="RNA""#) && !xml.contains(r#"ExternalConnectionType="Peptide""#));
+    assert!(crate::monomer_write::text_label_form(|| e.doc.cdxml()).contains(r#"SequenceType="RNA""#));
 }
 
 /// Every default sugar with every default phosphate, on both tabs: the

@@ -308,10 +308,10 @@ pub fn from_one_letter(c: char) -> Option<String> {
 }
 
 /// The text atom `i` shows instead of its label: the one-letter code of a
-/// standard residue of a sequence while the document's sequence style is
-/// one-letter.
+/// standard residue of a sequence while its style is one-letter (its own,
+/// else the document's: R16-3, `crate::residue_display`).
 pub fn shown(d: &Doc, i: usize) -> Option<String> {
-    if !d.display.bio.one_letter {
+    if !crate::residue_display::one_letter(d, i) {
         return None;
     }
     let a = d.atoms.get(i)?;
@@ -339,10 +339,12 @@ pub fn kept_style_attr(d: &Doc, group: &[usize]) -> String {
         .find(|&h| h != 0)
         .and_then(|h| src.sets.get(&h))
         .and_then(|set| set.iter().find(|a| a.0 == "SequenceType").map(|a| a.1.as_str()));
-    let want = if d.display.bio.one_letter { "Peptide1" } else { "Peptide3" };
+    // The style most of the chain's residues show (R16-3: per residue).
+    let one = biopoly::chain_at(d, r).is_some_and(|c| crate::residue_display::chain_one_letter(d, &c));
+    let want = if one { "Peptide1" } else { "Peptide3" };
     match kept {
         Some(k) if k != want && matches!(k, "Peptide1" | "Peptide3") => format!(r#" SequenceType="{want}""#),
-        None if d.display.bio.one_letter => format!(r#" SequenceType="{want}""#),
+        None if one => format!(r#" SequenceType="{want}""#),
         _ => String::new(),
     }
 }
@@ -671,20 +673,25 @@ impl Editor {
         self.status = format!("Switched {done} residue{}", if done == 1 { "" } else { "s" });
         self.change(d)
     }
-    /// Structure ▸ Biopolymer ▸ Toggle Standard Amino Acid Style: the
-    /// standard residues shown as one-letter or three-letter codes.
+    /// Structure ▸ Biopolymer ▸ Toggle Standard Amino Acid Style: each
+    /// targeted residue flips between its one-letter and three-letter code
+    /// by its own state, as ChemDraw 23 does (R16-3, fixtures 41f/41g;
+    /// `crate::residue_display`).
     pub fn bio_toggle_style(&mut self) {
         let mut d = self.doc.clone();
-        d.display.bio.one_letter = !d.display.bio.one_letter;
-        // Kept ChemDraw label text shows the old style: draw the generated
-        // label instead.
-        for c in biopoly::chains(&d) {
-            for i in c.residues {
-                d.atoms[i].written = None
-            }
+        let n = match crate::residue_display::style_targets(self) {
+            Some(t) => crate::residue_display::toggle_style(&mut d, &t),
+            // Nothing picked: every residue of the drawing, the document's
+            // default with them.
+            None => crate::residue_display::toggle_style_everywhere(&mut d),
+        };
+        if n == 0 && d == self.doc {
+            // (Aib, Nle and the like have no one-letter code.)
+            self.status = "No standard amino acid to restyle there".into();
+            return;
         }
         self.cmds.action = Some("Toggle Amino Acid Style".into());
-        self.status = if d.display.bio.one_letter { "One-letter residue codes" } else { "Three-letter residue codes" }.into();
+        self.status = format!("Amino acid style switched on {n} residue{}", if n == 1 { "" } else { "s" });
         self.change(d)
     }
     /// Structure ▸ Biopolymer ▸ Replace Current Monomer: the selected

@@ -122,7 +122,9 @@ fn bond_ordering_decides_the_points() {
     let mut d = chain(&["Lys", "Gly", "Gly", "Ala"]);
     let c = biopoly::chain_at(&d, 0).unwrap();
     biopoly::cross_link_at(&mut d, c.residues[0], 3, c.residues[3], 2).unwrap();
-    let xml = d.cdxml();
+    // The text-label form, which ChemDraw's own Samples use (since R16-1
+    // Bondpaper writes a library chain as monomer nodes: tests_r16_1).
+    let xml = crate::monomer_write::text_label_form(|| d.cdxml());
     // As the reference program would write it: no Bondpaper root markers.
     let mut foreign = xml.clone();
     for m in crate::clean_attrs::ROOT_MARKERS {
@@ -152,7 +154,8 @@ fn old_private_names_still_read() {
     let mut d = chain(&["Lys", "Gly", "Asp"]);
     let c = biopoly::chain_at(&d, 0).unwrap();
     biopoly::cross_link_at(&mut d, c.residues[0], 3, c.residues[2], 2).unwrap();
-    let xml = d.cdxml();
+    // Older files are in the text-label form.
+    let xml = crate::monomer_write::text_label_form(|| d.cdxml());
     // The old form: no BondOrdering, the private attribute on the bridge.
     let mut old = xml.clone();
     while let Some(at) = old.find(" BondOrdering=\"") {
@@ -172,7 +175,7 @@ fn old_private_names_still_read() {
     // Linear Peptide and a line break in the old private form, on a chain
     // whose positions say neither.
     let d = chain(&["Ala", "Gly", "Ser", "Thr", "Val"]);
-    let xml = d.cdxml();
+    let xml = crate::monomer_write::text_label_form(|| d.cdxml());
     let lin = xml.replacen(r#"SequenceType="#, r#"BondpaperLinearPeptide="yes" SequenceType="#, 1);
     let r = Doc::parse(&lin, "cdxml").unwrap();
     let rc = biopoly::chains(&r)[0].clone();
@@ -340,7 +343,10 @@ fn a_second_link_is_a_second_bond() {
             assert_eq!(helm(&r), helm(&d), "{h} {how}");
             assert_eq!(formula(&r), formula(&d), "{h} {how}");
         }
-        // The old private form.
+        // The old private form (older files are in the text-label form).
+        let xml = crate::monomer_write::text_label_form(|| d.cdxml());
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let pair: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("b") && n.attribute("B") == Some(a.as_str()) && n.attribute("E") == Some(b.as_str())).collect();
         let id = pair[1].attribute("id").unwrap();
         let mut old = xml.replace(r#" BondOrdering="#, " Unused=");
         let second = old.find(&format!(r#"<b id="{id}""#)).unwrap();

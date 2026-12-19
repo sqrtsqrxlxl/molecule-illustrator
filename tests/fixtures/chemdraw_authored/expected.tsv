@@ -49,8 +49,24 @@
 33_document_properties  properties=4  # each property: tests_r11_3
 34_annotated_objects    figures=1 formula=C4H8
 35_elliptical_arc       arrows=2
-36_page_definitions     # generic checks only
+36_page_definitions pages_across=31 pages_down=12  # 3 x 2 was intended, but ChemDraw saved (and so shows) 31 x 12 pages
+36_page_definitions_user pages_across=5 pages_down=3  # poster 60 x 90 cm
 37_gel_markers          gels=1 lanes=3
 38_plasmid_markers      # generic checks only
 41_biopolymers          # generic checks only (the chains are listed in tools/chemdraw_check.md)
-41b_user_monomer        # generic checks only
+# Fixtures 41-44 (round 15 window): HELM pasted into ChemDraw 23 and saved
+# (42_chemdraw_helm.txt has the HELM). Bondpaper reads a monomer-node chain
+# as one residue per monomer or nucleotide plus its terminal groups, so the
+# atoms and bonds are residues, not ChemDraw's nodes. Each formula is the one
+# Bondpaper builds from ChemDraw's copied-back HELM for that row.
+41a_helm_dna            atoms=8 bonds=7 formula=C58H74N23O33P5
+41b_helm_rna            atoms=8 bonds=7 formula=C57H72N23O39P5
+41b_user_monomer        atoms=6 bonds=4 formula=C10H19N3O4R  # A-MeAib-G; ChemDraw split the unknown BpZq off (the R)
+41c_helm_peptide_bridges atoms=8 bonds=8 formula=C23H37N7O8S2
+41d_helm_cyclic         atoms=5 bonds=5 formula=C25H35N5O5
+41e_helm_caps_repeat    atoms=10 bonds=9 formula=C38H61N9O9
+41f_display_per_residue atoms=10 bonds=9 formula=C38H61N9O9  # 41e, one residue restyled
+41g_display_toggle_all  atoms=10 bonds=9 formula=C38H61N9O9  # 41e, every residue toggled
+41h_helm_inline_smiles  atoms=14 bonds=11 formula=C11H25N3O5  # ChemDraw split the chain in three
+43_helm_blob            atoms=6 bonds=4 formula=C8H15N3O4S  # ChemDraw dropped the ?:? link to the BLOB
+44_helm_modified_strand atoms=7 bonds=6 formula=C53H68FN17O30P4S3

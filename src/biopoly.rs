@@ -1589,22 +1589,30 @@ pub fn sync(d: &mut Doc) {
         _ => true,
     });
     for c in &cs {
+        // (Counting an acetyl cap as ChemDraw does, R16-3.)
+        let base = crate::residue_display::number_base(d, c);
         for (k, &i) in c.residues.iter().enumerate() {
             d.annotations.push(crate::annotate::Annotation {
                 subject: crate::annotate::Subject::Atom(i),
-                entries: vec![("Residue".into(), (k + 1).to_string())],
+                entries: vec![("Residue".into(), (k + 1 + base).to_string())],
             })
         }
     }
     for c in &cs {
         // Each chain by its own settings (Object Settings, R13-4).
         let disp = crate::bio_display::of_chain(d, c);
+        // ChemDraw counts an acetyl cap as residue 1 (R16-3, fixture 41f).
+        let base = crate::residue_display::number_base(d, c);
         for (k, &i) in c.residues.iter().enumerate() {
             // Show Block Number numbers the ends of each block, Show Residue
             // ID every residue (R13-4).
-            let show = crate::bio_display::numbered(&disp, k + 1, c.len());
+            let mut show = crate::bio_display::numbered(&disp, k + 1, c.len());
+            // A residue's own Show Residue ID (R16-3).
+            if let Some(own) = crate::residue_display::own_id(d, i) {
+                show = Some(own)
+            }
             if show.is_some() {
-                let n = k + 1;
+                let n = k + 1 + base;
                 if show == Some(true) {
                     d.atoms[i].number.set(n.to_string())
                 } else {
@@ -1770,7 +1778,8 @@ fn sequence_type(d: &Doc, chain: &Chain, b: &BioDisplay) -> String {
     match chain.kind {
         PolymerType::Peptide => format!(
             r#" SequenceType="{}" AminoAcidTermini="{}""#,
-            if d.display.bio.one_letter { "Peptide1" } else { "Peptide3" },
+            // The style most of its residues show (R16-3: per residue).
+            if crate::residue_display::chain_one_letter(d, chain) { "Peptide1" } else { "Peptide3" },
             b.termini_style.name()
         ),
         PolymerType::Rna => {
@@ -1790,7 +1799,9 @@ pub fn node_attrs(d: &Doc, i: usize) -> String {
     // A line break after a residue (Alt+Enter, R13-4) is kept in the
     // layout alone since R14-2 (`crate::bio_forms`).
     if d.source.is_some() {
-        return String::new();
+        // A residue's own Show Residue ID set since (R16-3) wins over the
+        // kept value; the rest is kept as ChemDraw wrote it.
+        return if is_residue(d, i) { crate::residue_display::id_attr(d, i) } else { String::new() };
     }
     if is_terminus(d, i) && neighbors(d, i).iter().any(|&j| is_residue(d, j)) {
         return r#" ExternalConnectionType="Terminus""#.into();
@@ -1809,7 +1820,8 @@ pub fn node_attrs(d: &Doc, i: usize) -> String {
         PolymerType::Rna => "Nucleotide",
         _ => "Peptide",
     };
-    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}""#)
+    // The residue's own Show Residue ID, as on ChemDraw's nodes (R16-3).
+    format!(r#" ExternalConnectionType="{ty}" ResidueID="{n}"{}"#, crate::residue_display::id_attr(d, i))
 }
 
 /// `Connectivity` of a bond of a Bondpaper biopolymer.

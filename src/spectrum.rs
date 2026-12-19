@@ -989,7 +989,7 @@ fn resampled(s: &Spectrum) -> (f64, f64, Vec<f64>) {
         return (s.x_first, s.x_step, s.ys.clone());
     }
     let (lo, hi) = s.x_range();
-    let n = if s.sticks { (((hi - lo) * 10.).round() as usize + 1).clamp(2, 32768) } else { s.points.len().clamp(2, 32768) };
+    let n = if s.sticks { (((hi - lo) * 10.).round() as usize).saturating_add(1).clamp(2, 32768) } else { s.points.len().clamp(2, 32768) };
     let step = if hi > lo { (hi - lo) / (n - 1) as f64 } else { 1. };
     let mut ys = vec![0f64; n];
     if s.sticks {

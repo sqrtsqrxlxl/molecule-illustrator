@@ -1161,6 +1161,7 @@ pub fn place(d: &Doc, k: f32) -> Placement {
             .unwrap_or_default();
         let int = |k: &str| attr(&src.page, k).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0);
         let (w0, h0) = (int("WidthPages").unwrap_or(1), int("HeightPages").unwrap_or(1));
+        let max_pages = u32::from(crate::print::MAX_PAGES);
         let area = crate::print::layout(d).area;
         // Paper, orientation or margins changed in Document Setup: the
         // page is the new paper's printable area (R9 review).
@@ -1170,7 +1171,7 @@ pub fn place(d: &Doc, k: f32) -> Placement {
             [x0, y0, x1, y1] if x1 > x0 && y1 > y0 && !paper => vec2((x1 - x0) / w0 as f32, (y1 - y0) / h0 as f32),
             _ => area,
         };
-        let page_setup = paper || (across, down) != (w0.min(10), h0.min(10));
+        let page_setup = paper || (across, down) != (w0.min(max_pages), h0.min(max_pages));
         let (w, h) = if read && !page_setup {
             (w0, h0)
         } else {

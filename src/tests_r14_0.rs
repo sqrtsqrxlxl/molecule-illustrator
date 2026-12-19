@@ -107,7 +107,9 @@ fn renamed_residue_cdxml(name: &str) -> (String, String) {
     let mut e = Editor::default();
     e.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[Nle].G}$$$$V2.0").unwrap();
     assert_eq!(labels(&e.doc), [["Ala", "Nle", "Gly"]]);
-    let xml = e.doc.cdxml();
+    // The text-label form (a chain in the monomer-node form names its
+    // monomer in a tag, R16-1).
+    let xml = crate::monomer_write::text_label_form(|| e.doc.cdxml());
     let n = xml.matches(">Nle</s>").count();
     assert_eq!(n, 1, "one Nle label text");
     (xml.replace(">Nle</s>", &format!(">{name}</s>")), e.doc.analyze().formula())

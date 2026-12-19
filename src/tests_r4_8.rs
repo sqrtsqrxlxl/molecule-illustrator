@@ -161,7 +161,9 @@ fn copy_as_helm_natural_analog_sits_after_helm() {
     };
     assert!(e.enabled(Cmd::CopyHelmNatural));
     assert_eq!(e.copy_as_text(Cmd::CopyHelmNatural).unwrap(), "PEPTIDE1{A.X.A}$$$$V2.0");
-    assert!(e.copy_as_text(Cmd::CopyHelm).is_err());
+    // Plain HELM writes the N-methyl glycine as an inline-SMILES residue
+    // (verify-16; ChemDraw does the same for a residue it has no monomer for).
+    assert!(e.copy_as_text(Cmd::CopyHelm).unwrap().contains("[*:1]"));
     let edit = menu_layout(&e, Menu::Edit);
     let copy_as = edit
         .iter()

@@ -95,19 +95,33 @@ impl Editor {
     }
 }
 
-/// Window title of an embedded drawing.
-pub fn title(e: &Editor, ctx: &Context) {
-    if let Some(embed) = &e.embed {
-        let what = if embed.object.trim().is_empty() {
-            "Drawing".to_string()
-        } else {
-            format!("Drawing in {}", embed.object.trim())
-        };
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "{what} ({}){}   —   Bondpaper",
-            short_app(&embed.app),
-            if e.doc != e.saved { " *" } else { "" }
-        )));
+/// "Drawing in Report.docx (Word)": an embedded drawing's name, for the
+/// window title and its tab.
+pub fn object_name(embed: &Embed) -> String {
+    let what = if embed.object.trim().is_empty() {
+        "Drawing".to_string()
+    } else {
+        format!("Drawing in {}", embed.object.trim())
+    };
+    format!("{what} ({})", short_app(&embed.app))
+}
+
+/// The window title for the current tab. An embedded drawing is named after
+/// its container document on every open (R16-2, E5); the title is built in
+/// this one place, so no other title can replace it in the same frame.
+pub fn window_title(e: &Editor) -> String {
+    let name = match &e.embed {
+        Some(embed) => object_name(embed),
+        None => e.filename(),
+    };
+    format!("{name}{}   —   Bondpaper", if e.doc != e.saved { " *" } else { "" })
+}
+
+/// The tab strip's name for a tab.
+pub fn tab_name(e: &Editor) -> String {
+    match &e.embed {
+        Some(embed) => object_name(embed),
+        None => e.filename(),
     }
 }
 
@@ -199,6 +213,14 @@ impl Workspace {
                     ctx.send_viewport_cmd(ViewportCommand::Close)
                 }
             }
+            ToUi::Names { app, object } => {
+                if let Some(i) = self.embedded() {
+                    if let Some(embed) = &mut self.tabs[i].embed {
+                        embed.app = app;
+                        embed.object = object;
+                    }
+                }
+            }
             ToUi::Released => {
                 if let Some(i) = self.embedded() {
                     // Nothing receives this drawing any more: it becomes an
@@ -266,6 +288,8 @@ pub fn prefs_section(ui: &mut Ui) {
             .clicked()
         {
             let text = reg::register_current_user().unwrap_or_else(|e| format!("Registration failed: {e}"));
+            // R16-4 (P3): warn when Office will not see this registration.
+            let text = crate::reg_visibility::after_register(text, &crate::reg_visibility::check());
             *m = Some((text, reg::current_status()));
         }
         if ui

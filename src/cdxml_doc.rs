@@ -157,12 +157,9 @@ pub fn write(d: &Doc) -> String {
         let at = s.rfind('>').unwrap_or(s.len());
         s.insert_str(at, &format!(r#" BondpaperBondLength="{}""#, num(st.bond_length)))
     }
-    // Definitions of the monomers the residues use (R14-4).
-    let monomers = crate::monomer_libs::root_attr(d);
-    if !monomers.is_empty() {
-        let at = s.rfind('>').unwrap_or(s.len());
-        s.insert_str(at, &monomers)
-    }
+    // Definitions of the monomers the residues use (R14-4) go on the root
+    // once the fragments are written: those on a monomer node are not
+    // repeated there (R16-1).
     // Page and coordinates: a ChemDraw document keeps its own, a new
     // drawing gets the pages it needs (R9-R).
     let place = crate::resave::place(d, k);
@@ -177,6 +174,8 @@ pub fn write(d: &Doc) -> String {
             s = s.replacen(&format!(r#" {name}="3""#), &format!(r#" {name}="{}""#, crate::fonts::cdxml_id(Some(f))), 1)
         }
     }
+    let root_close = s.rfind('>').unwrap_or(s.len());
+    let mut on_nodes: Vec<(crate::monomers::PolymerType, String)> = vec![];
     s += &crate::fonts::cdxml_table(
         d.notes.iter().map(|n| n.2.font.as_deref()).chain(crate::labeltext::fonts(d)).chain([label_font.as_deref(), caption_font.as_deref()])
             .chain(crate::gel_marker::fonts(d)),
@@ -219,7 +218,15 @@ pub fn write(d: &Doc) -> String {
         // A sequence read from ChemDraw's monomer form and not changed
         // since is written back as it was (R15-2).
         let mut kept_next = next + 1;
-        if let Some(xml) = crate::monomer_form::kept_xml(d, &group, frag, &mut kept_next, &pos) {
+        let kept = crate::monomer_form::kept_xml(d, &group, frag, &mut kept_next, &pos).map(|xml| {
+            let symbols = crate::monomer_write::node_symbols(&xml);
+            (xml, symbols)
+        });
+        // Any other chain whose residues all resolve: ChemDraw 23's
+        // monomer-node form (R16-1).
+        let made = kept.or_else(|| crate::monomer_write::chain_xml(d, &group, frag, &mut kept_next, &pos));
+        if let Some((xml, symbols)) = made {
+            on_nodes.extend(symbols);
             next = kept_next;
             for &j in &group {
                 seen[j] = true;
@@ -366,6 +373,8 @@ pub fn write(d: &Doc) -> String {
         }
         items.push((x, group.iter().map(|&j| (Kind::Atom, j)).collect()));
     }
+    let monomers = crate::monomer_libs::root_attr_except(d, &on_nodes);
+    s.insert_str(root_close, &monomers);
     // Free-standing reaction "+" signs (R4-2): a Plus symbol without a
     // represented atom.
     let mut plus_ids = vec![];

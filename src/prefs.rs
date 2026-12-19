@@ -208,6 +208,12 @@ pub struct Prefs {
     /// (`crate::monomer_libs`; empty: the default list).
     #[serde(default)]
     pub monomer_libraries: Vec<crate::monomer_libs::LibrarySetting>,
+    // ------------------------------------------------ R16-2
+    /// Open/Save: Copy also puts the CDXML on the clipboard as plain text.
+    /// Off by default, as in ChemDraw, so Office pastes the drawing and not
+    /// its XML (`crate::clipboard::payload`).
+    #[serde(default)]
+    pub copy_cdxml_text: bool,
 }
 /// Save formats offered by Open/Save ▸ default save format.
 pub const SAVE_FORMATS: [(&str, &str); 3] = [
@@ -293,6 +299,7 @@ impl Default for Prefs {
             office_notice_off: false,
             page_user_def: None,
             monomer_libraries: vec![],
+            copy_cdxml_text: false,
         }
     }
 }
@@ -1012,6 +1019,9 @@ impl Editor {
                             p.autosave_minutes = if on { m } else { 0 };
                         });
                         ui.small("Unsaved drawings reopen automatically after a crash.");
+                        ui.separator();
+                        ui.checkbox(&mut p.copy_cdxml_text, "Copy CDXML as text")
+                            .on_hover_text("Copy also offers the drawing's CDXML as plain text, for text editors. Office then may paste the XML instead of the drawing.");
                         crate::ole_ui::prefs_section(ui);
                     }
                     Page::Directories => {

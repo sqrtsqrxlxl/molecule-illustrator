@@ -369,16 +369,24 @@ pub fn helm_of(d: &Doc) -> Result<String> {
 /// monomer is written as its natural analog (X for peptides and N for
 /// bases without one; sugars R, linkers P).
 pub fn natural_analog_of(d: &Doc) -> Result<String> {
+    natural_analog_read(d).map(|x| x.0)
+}
+
+/// `natural_analog_of`, and whether the reading took an inline-SMILES
+/// residue (written X), where the skeleton matcher may know better (a
+/// charged lysine is K there).
+pub fn natural_analog_read(d: &Doc) -> Result<(String, bool)> {
     if let Some(t) = crate::helm_extra::unknown_helm(d, true) {
-        return Ok(t);
+        return Ok((t, false));
     }
     if let Some(h) = crate::blob::helm(d, natural_analog_of) {
-        return h;
+        return h.map(|h| (h, false));
     }
     let lib = crate::monomers::global();
     let mut h = recognize(d, lib, index_for(lib))?;
+    let inline = h.write().contains("[*:");
     to_natural(&mut h, lib);
-    Ok(h.write())
+    Ok((h.write(), inline))
 }
 
 pub fn to_natural(h: &mut Helm, lib: &Library) {
@@ -387,6 +395,12 @@ pub fn to_natural(h: &mut Helm, lib: &Library) {
             match u {
                 Unit::Plain(elems, _) => {
                     for e in elems.iter_mut() {
+                        // An inline-SMILES residue (verify-16) has no analog.
+                        if kind == PolymerType::Peptide && e.id.contains("[*:") && lib.find(kind, &e.id).is_none() {
+                            e.id = "X".into();
+                            e.bracket = false;
+                            continue;
+                        }
                         let Some(m) = lib.find(kind, &e.id) else { continue };
                         let nat = if m.natural.chars().count() == 1 && m.natural != "X" {
                             m.natural.clone()
@@ -848,6 +862,8 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<H
     // Thioether bonds cut out of a bridge (R14-3): a piece joined only by
     // them that matches no monomer is a CHEM linker.
     let mut thio = vec![false; bonds.len()];
+    // Pieces read as inline-SMILES peptide monomers (verify-16).
+    let mut inline: Vec<Vec<usize>> = vec![];
     let (parts, matches) = loop {
         rounds += 1;
         if rounds > 4 * bonds.len() + 10 {
@@ -855,46 +871,22 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<H
         }
         let parts = pieces(g.elem.len(), &bonds, &cut);
         let matches: Vec<Option<Match>> = parts.iter().map(|p| m.find(p, &cut)).collect();
-        let Some(bad) = (0..parts.len()).find(|&i| matches[i].is_none() && !is_linker(&parts[i], &bonds, &cut, &thio)) else {
+        let bads: Vec<usize> = (0..parts.len()).filter(|&i| matches[i].is_none() && !is_linker(&parts[i], &bonds, &cut, &thio) && !inline.contains(&parts[i])).collect();
+        if bads.is_empty() {
             break (parts, matches);
-        };
-        let piece = &parts[bad];
-        let inside = |k: usize| piece.binary_search(&bonds[k].0).is_ok() && piece.binary_search(&bonds[k].1).is_ok();
-        // Split at a primary amide (a C-terminal amide, an N-acyl group).
-        let mut fixed = false;
-        let inner: Vec<usize> = secondary.iter().copied().filter(|&k| !cut[k] && inside(k)).collect();
-        for k in inner {
-            cut[k] = true;
-            let two = pieces(g.elem.len(), &bonds, &cut);
-            let ok = two
-                .iter()
-                .filter(|p| p.binary_search(&bonds[k].0).is_ok() || p.binary_search(&bonds[k].1).is_ok())
-                .all(|p| m.find(p, &cut).is_some());
-            if ok {
-                fixed = true;
-                break;
-            }
-            cut[k] = false
         }
-        if fixed {
-            continue;
-        }
-        // Merge with a neighbour across a cut.
-        let touching: Vec<usize> = (0..bonds.len())
-            .filter(|&k| cut[k] && !thio[k] && (piece.binary_search(&bonds[k].0).is_ok() != piece.binary_search(&bonds[k].1).is_ok() || inside(k)))
-            .collect();
-        for &k in &touching {
-            cut[k] = false;
-            let merged = pieces(g.elem.len(), &bonds, &cut);
-            let p = merged.iter().find(|p| p.binary_search(&bonds[k].0).is_ok()).unwrap();
-            if m.find(p, &cut).is_some() {
-                fixed = true;
-                break;
-            }
-            cut[k] = true
-        }
+        // The first piece that can be mended is mended (split, merge, a
+        // thioether cut); a piece that sits in a peptide backbone and can
+        // not is then read as an inline-SMILES peptide monomer, once its
+        // neighbours are monomers (verify-16; before, the first piece that
+        // could not be mended ended the reading).
+        let mut fixed = bads.iter().any(|&bad| mend(&g, &bonds, &secondary, &parts[bad], &mut cut, &mut thio, &mut m, lib, ix, relaxed));
+        // (Second reading only, after the thioether cuts had their chance.)
         if !fixed && relaxed {
-            fixed = thioether_cuts(&g, &bonds, piece, &mut cut, &mut thio, &mut m, lib, ix);
+            if let Some(&bad) = bads.iter().find(|&&bad| inline_residue(&g, &bonds, &cut, &parts[bad], &parts, &matches, lib, ix).is_some()) {
+                inline.push(parts[bad].clone());
+                fixed = true;
+            }
         }
         if !fixed {
             return Err(not());
@@ -904,9 +896,17 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool) -> Result<H
     let linkers: Vec<Option<(Monomer, Vec<Vec<u8>>)>> = parts
         .iter()
         .zip(&matches)
-        .map(|(atoms, mt)| if mt.is_some() { None } else { Some(linker_monomer(&d, &heavy, &bonds, &cut, atoms)) })
+        .map(|(atoms, mt)| {
+            if mt.is_some() {
+                None
+            } else if inline.contains(atoms) {
+                inline_residue(&g, &bonds, &cut, atoms, &parts, &matches, lib, ix).map(|ends| inline_monomer(&d, &heavy, &bonds, &cut, atoms, &ends))
+            } else {
+                Some(linker_monomer(&d, &heavy, &bonds, &cut, atoms))
+            }
+        })
         .collect();
-    if linkers.iter().flatten().any(|(m, _)| m.smiles.is_empty()) {
+    if linkers.iter().flatten().any(|(m, _)| m.smiles.is_empty()) || matches.iter().zip(&linkers).any(|(mt, lk)| mt.is_none() && lk.is_none()) {
         return Err(not());
     }
     // Piece of each heavy atom.
@@ -1052,6 +1052,207 @@ fn thioether_cuts(g: &Graph, bonds: &[(usize, usize, u8)], piece: &[usize], cut:
         }
     }
     kept
+}
+
+/// Tries to make `piece` (which matches no monomer) into monomers: a cut
+/// at a secondary amide inside it, a merge with a neighbour across a cut,
+/// or (relaxed reading) thioether cuts. True when a change was kept.
+#[allow(clippy::too_many_arguments)] // the recogniser's state
+fn mend(g: &Graph, bonds: &[(usize, usize, u8)], secondary: &[usize], piece: &[usize], cut: &mut [bool], thio: &mut [bool], m: &mut Matcher, lib: &Library, ix: &Index, relaxed: bool) -> bool {
+    let inside = |k: usize| piece.binary_search(&bonds[k].0).is_ok() && piece.binary_search(&bonds[k].1).is_ok();
+    // Split at a primary amide (a C-terminal amide, an N-acyl group).
+    let inner: Vec<usize> = secondary.iter().copied().filter(|&k| !cut[k] && inside(k)).collect();
+    for k in inner {
+        cut[k] = true;
+        let two = pieces(g.elem.len(), bonds, cut);
+        let ok = two
+            .iter()
+            .filter(|p| p.binary_search(&bonds[k].0).is_ok() || p.binary_search(&bonds[k].1).is_ok())
+            .all(|p| m.find(p, cut).is_some());
+        if ok {
+            return true;
+        }
+        cut[k] = false
+    }
+    // Merge with a neighbour across a cut.
+    let touching: Vec<usize> = (0..bonds.len())
+        .filter(|&k| cut[k] && !thio[k] && (piece.binary_search(&bonds[k].0).is_ok() != piece.binary_search(&bonds[k].1).is_ok() || inside(k)))
+        .collect();
+    for &k in &touching {
+        cut[k] = false;
+        let merged = pieces(g.elem.len(), bonds, cut);
+        let p = merged.iter().find(|p| p.binary_search(&bonds[k].0).is_ok()).unwrap();
+        if m.find(p, cut).is_some() {
+            return true;
+        }
+        cut[k] = true
+    }
+    relaxed && thioether_cuts(g, bonds, piece, cut, thio, m, lib, ix)
+}
+
+/// A piece that is no library monomer but sits in a peptide backbone, read
+/// as an inline-SMILES peptide monomer (verify-16: Paste Special ▸ HELM of
+/// `PEPTIDE1{A.[CCC(CC)(N[*:1])C([*:2])=O].G}`, fixture 42's 41h row, draws
+/// that residue as atoms, and Copy As HELM of the paste said "Not a
+/// biopolymer"). Every cut bond leaving the piece must be a backbone amide
+/// to a matched peptide monomer: at most one from the piece's nitrogen to a
+/// neighbour's carbonyl carbon (the piece's R1) and at most one from the
+/// piece's carbonyl carbon to a neighbour's nitrogen (R2), and at least one
+/// neighbour must be a residue, not a cap. Returns, per cut bond index, the
+/// R number of the piece's end.
+#[allow(clippy::too_many_arguments)] // the recogniser's state
+fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: &[usize], parts: &[Vec<usize>], matches: &[Option<Match>], lib: &Library, ix: &Index) -> Option<Vec<(usize, u8)>> {
+    let double_o = |c: usize| bonds.iter().any(|&(x, y, k)| (x == c || y == c) && crate::model::bond_order(k) == 2. && g.elem[x + y - c] == "O");
+    // The neighbour's monomer when it is a peptide backbone monomer, and
+    // whether it is a residue (R1 and R2), not a cap.
+    let peptide_at = |a: usize| {
+        let p = parts.iter().position(|p| p.binary_search(&a).is_ok())?;
+        let mt = matches[p].as_ref()?;
+        let mono = &lib.monomers[ix.variants[mt.variant].monomer];
+        (mono.polymer == PolymerType::Peptide && mono.role == Role::Backbone).then_some(mono.has_r(1) && mono.has_r(2))
+    };
+    let mut residue_next = false;
+    let mut ends: Vec<(usize, u8)> = vec![];
+    for (k, &(x, y, _)) in bonds.iter().enumerate() {
+        let (a, b) = (piece.binary_search(&x).is_ok(), piece.binary_search(&y).is_ok());
+        if !cut[k] || a == b {
+            continue;
+        }
+        let (inside, outside) = if a { (x, y) } else { (y, x) };
+        let r = match (g.elem[inside].as_str(), g.elem[outside].as_str()) {
+            ("N", "C") if double_o(outside) => 1,
+            ("C", "N") if double_o(inside) => 2,
+            _ => return None,
+        };
+        residue_next |= peptide_at(outside)?;
+        if ends.iter().any(|e| e.1 == r) {
+            return None;
+        }
+        ends.push((k, r));
+    }
+    // Next to at least one residue: a cap and an amine alone
+    // (N-cyclohexylacetamide) stay a small molecule.
+    if !residue_next || ends.is_empty() {
+        return None;
+    }
+    // A piece at a chain end must itself be an amino acid there (its end
+    // atom N–Cα–C=O, or C(=O)–Cα–N): an N-methyl amide or an acyl cap stays
+    // what it is.
+    if ends.len() == 1 {
+        let (k, r) = ends[0];
+        let (x, y, _) = bonds[k];
+        let end = if piece.binary_search(&x).is_ok() { x } else { y };
+        let inside = |a: usize| piece.binary_search(&a).is_ok();
+        let alpha = g.adj[end].iter().any(|&ca| {
+            inside(ca)
+                && g.elem[ca] == "C"
+                && g.adj[ca].iter().any(|&z| {
+                    z != end
+                        && inside(z)
+                        && match r {
+                            1 => g.elem[z] == "C" && double_o(z),
+                            _ => g.elem[z] == "N",
+                        }
+                })
+        });
+        if !alpha {
+            return None;
+        }
+    }
+    Some(ends)
+}
+
+/// The inline peptide monomer of an `inline_residue` piece: its SMILES with
+/// `[*:1]` at the nitrogen's cut and `[*:2]` at the carbonyl's, and the R
+/// numbers per piece atom.
+fn inline_monomer(d: &Doc, heavy: &[usize], bonds: &[(usize, usize, u8)], cut: &[bool], atoms: &[usize], ends: &[(usize, u8)]) -> (Monomer, Vec<Vec<u8>>) {
+    let mut open = vec![vec![]; atoms.len()];
+    let mut doc = d.subset(&atoms.iter().map(|&a| heavy[a]).collect::<Vec<_>>());
+    let mut sorted = ends.to_vec();
+    sorted.sort_by_key(|e| e.1);
+    for &(k, r) in &sorted {
+        let (x, y, _) = bonds[k];
+        debug_assert!(cut[k]);
+        let Ok(at) = atoms.binary_search(&x).or_else(|_| atoms.binary_search(&y)) else { continue };
+        open[at].push(r);
+        let star = doc.add(doc.atoms[at].p, "*");
+        doc.atoms[star].map = r as u16;
+        doc.link(at, star, 1);
+    }
+    for a in &mut doc.atoms {
+        a.fixed_h = None
+    }
+    let smiles = crate::monomer_manager::stereo_smiles(&in_canonical_order(&doc)).unwrap_or_default();
+    let caps: Vec<(u8, &str)> = sorted.iter().map(|e| (e.1, "H")).collect();
+    (Monomer::new(&smiles, "inline", PolymerType::Peptide, Role::Backbone, "X", &smiles, &caps), open)
+}
+
+/// `d` with its atoms ordered by refined atom invariants (element, charge,
+/// isotope, map number, neighbours) and its bonds by their atoms, so the
+/// SMILES written of it does not depend on drawing order: the same residue
+/// read from a reopened file copies as the same inline SMILES.
+fn in_canonical_order(d: &Doc) -> Doc {
+    let n = d.atoms.len();
+    let mut adj: Vec<Vec<(usize, u8)>> = vec![vec![]; n];
+    for &crate::model::Bond(a, b, k) in &d.bonds {
+        // Wedges count as single bonds: where a centre is wedged is drawing.
+        let k = if matches!(k, 4 | 5 | 15 | 16) { 1 } else { k };
+        adj[a].push((b, k));
+        adj[b].push((a, k));
+    }
+    let classes = |r: &[u64]| r.iter().collect::<std::collections::HashSet<_>>().len();
+    let refine = |mut rank: Vec<u64>| {
+        loop {
+            let next: Vec<u64> = (0..n)
+                .map(|i| {
+                    let mut v: Vec<(u64, u8)> = adj[i].iter().map(|&(j, k)| (rank[j], k)).collect();
+                    v.sort_unstable();
+                    hash((rank[i], v))
+                })
+                .collect();
+            let done = classes(&next) == classes(&rank);
+            rank = next;
+            if done {
+                return rank;
+            }
+        }
+    };
+    let mut rank = refine(d.atoms.iter().enumerate().map(|(i, a)| hash((&a.e, a.q, a.isotope, a.map, adj[i].len()))).collect());
+    // Ties (symmetric atoms) are broken one at a time, smallest class
+    // first, and refined again: atoms of one orbit give the same SMILES
+    // whichever is picked.
+    while classes(&rank) < n {
+        let mut count: HashMap<u64, usize> = HashMap::new();
+        for r in &rank {
+            *count.entry(*r).or_default() += 1
+        }
+        let tied = *rank.iter().filter(|r| count[*r] > 1).min().unwrap();
+        let pick = rank.iter().position(|r| *r == tied).unwrap();
+        rank[pick] = hash((tied, 1u8));
+        rank = refine(rank);
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (rank[i], i));
+    let c = d.subset(&order);
+    let mut idx: Vec<usize> = (0..c.bonds.len()).collect();
+    idx.sort_by_key(|&k| {
+        let crate::model::Bond(a, b, _) = c.bonds[k];
+        (a.min(b), a.max(b))
+    });
+    let mut out = Doc { atoms: c.atoms.clone(), ..Default::default() };
+    for k in idx {
+        let mut b = c.bonds[k].clone();
+        // A plain bond is written from its lower atom (the writer places
+        // ring closures by direction); a wedge keeps its narrow end.
+        if !matches!(b.2, 4 | 5 | 15 | 16) && b.0 > b.1 {
+            std::mem::swap(&mut b.0, &mut b.1)
+        }
+        out.bonds.push(b);
+        if c.meta(k) != Default::default() {
+            *out.meta_mut(out.bonds.len() - 1) = c.meta(k)
+        }
+    }
+    out
 }
 
 /// The inline CHEM monomer of a linker piece: its SMILES with `[*:n]` at

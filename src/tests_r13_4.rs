@@ -118,10 +118,12 @@ fn every_item_of_the_residue_menu_works() {
     // It is this sequence's setting, not the document's.
     assert!(bio_display::of_chain(&e.doc, &c).number_blocks && !e.doc.display.bio.number_blocks);
     run(&mut e, "Show Block Number");
-    // Show Residue ID: every residue.
+    // Show Residue ID: the clicked residue alone (R16-3: per residue, as
+    // ChemDraw keeps it, fixture 41f).
     run(&mut e, "Show Residue ID");
     let c = biopoly::chains(&e.doc)[0].clone();
-    assert!(c.residues.iter().all(|&i| !e.doc.atoms[i].number.empty()));
+    assert!(!e.doc.atoms[r].number.empty());
+    assert!(c.residues.iter().filter(|&&i| i != r).all(|&i| e.doc.atoms[i].number.empty()));
     run(&mut e, "Show Residue ID");
     let c = biopoly::chains(&e.doc)[0].clone();
     assert!(c.residues.iter().all(|&i| e.doc.atoms[i].number.empty()));
@@ -384,7 +386,10 @@ fn document_biopolymer_display_round_trips_with_chemdraw_names() {
     ] {
         assert!(root.contains(a), "{a} on the root: {root}");
     }
-    assert!(xml.contains(r#"SequenceType="Peptide1""#));
+    // One-letter codes as the monomer nodes' text (R16-1), or
+    // `SequenceType="Peptide1"` in the text-label form.
+    assert!(xml.contains(r#"LabelJustification="Left" LabelAlignment="Center"><s font="3" size="10">A</s>"#), "{xml}");
+    assert!(crate::monomer_write::text_label_form(|| out.cdxml()).contains(r#"SequenceType="Peptide1""#));
     for (how, r) in reopened(&out) {
         assert_eq!(r.display.bio, b, "{how}");
         let rc = biopoly::chains(&r)[0].clone();
@@ -520,12 +525,20 @@ fn the_menu_switches_act_on_the_clicked_sequence() {
         d.atoms[k].p += V::new(0., 100.);
     }
     let mut e = editor(d);
+    // (R16-3: Show Residue ID is the clicked residue's own, as ChemDraw
+    // keeps it in fixture 41f; Show Block Number is the sequence's.)
     e.bio_act(BioAct::Toggle(off, Field::ResidueIds));
     let cs = biopoly::chains(&e.doc);
-    let numbered = |c: &biopoly::Chain| c.residues.iter().all(|&i| !e.doc.atoms[i].number.empty());
-    let lk = cs.iter().find(|c| c.len() == 2).unwrap();
-    let ags = cs.iter().find(|c| c.len() == 3).unwrap();
-    assert!(numbered(lk) && !ags.residues.iter().any(|&i| !e.doc.atoms[i].number.empty()));
+    let lk = cs.iter().find(|c| c.len() == 2).unwrap().clone();
+    let ags = cs.iter().find(|c| c.len() == 3).unwrap().clone();
+    let shown = |e: &Editor, c: &biopoly::Chain| c.residues.iter().map(|&i| !e.doc.atoms[i].number.empty()).collect::<Vec<_>>();
+    assert_eq!(shown(&e, &lk), [true, false]);
+    assert_eq!(shown(&e, &ags), [false, false, false]);
+    e.bio_act(BioAct::Toggle(off, Field::ResidueIds));
+    e.bio_act(BioAct::Toggle(off, Field::BlockNumbers));
+    assert_eq!(shown(&e, &lk), [true, false]);
+    assert_eq!(shown(&e, &ags), [false, false, false]);
+    assert!(bio_display::of_chain(&e.doc, &lk).number_blocks && !bio_display::of_chain(&e.doc, &ags).number_blocks);
     // A right-click on something that is no longer a residue says so.
     e.bio_act(BioAct::CleanUp(10_000));
     assert!(e.error.is_some());
@@ -588,7 +601,12 @@ fn chemdraw_peptide_samples_take_the_residue_menu() {
                 }
                 // The chains' settings come back from the file: as many
                 // sequences with each value of the switch as before.
-                if let Some(field) = field_of(title) {
+                if title == "Show Residue ID" {
+                    // Per residue since R16-3 (fixture 41f).
+                    let numbered = |x: &Doc| x.atoms.iter().filter(|a| !a.number.empty()).count();
+                    assert_eq!(numbered(&r2), numbered(&e.doc), "{name} {title}");
+                    assert_ne!(numbered(&e.doc), numbered(&d), "{name} {title}: the switch changed the residue");
+                } else if let Some(field) = field_of(title) {
                     let count = |x: &Doc, on: bool| biopoly::chains(x).iter().filter(|c| field.get(&bio_display::of_chain(x, c)) == on).count();
                     assert_eq!(count(&r2, true), count(&e.doc, true), "{name} {title}");
                     assert!(count(&e.doc, true) != count(&d, true), "{name} {title}: the switch changed one sequence");

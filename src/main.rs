@@ -135,6 +135,10 @@ mod transform;
 mod warnings;
 mod workspace;
 mod menus;
+// R16-4: menus that fit the screen.
+mod menu_fit;
+// R16-4: is a registration visible to Office (packaged parent process)?
+mod reg_visibility;
 mod palette;
 mod shell;
 mod toolbars;
@@ -185,6 +189,8 @@ mod monomer_window;
 mod nucleotide_parts;
 // R15-2: ChemDraw 23's own monomer form of biopolymers.
 mod monomer_form;
+// R16-1: chains written in ChemDraw 23's monomer-node form.
+mod monomer_write;
 mod bioshapes;
 mod plasmid;
 mod resave;
@@ -193,6 +199,8 @@ mod residue_keys;
 mod residue_labels;
 // Library monomers as residues, HELM paste as residues, L/D, 1/3 letter (R13-3).
 mod residue_lib;
+// Per-residue amino-acid style and residue ID (R16-3).
+mod residue_display;
 #[cfg(test)]
 mod tests_r6_5;
 // Spectra, the second view and CIF import (R6-6).
@@ -495,7 +503,6 @@ impl Editor {
     }
     fn draw_ui(&mut self, ctx: &Context) {
         welcome::apply_theme(ctx);
-        let dirty = self.doc != self.saved;
         if self.pending.is_none()
             && self.error.is_none()
             && self.smiles_input.is_none()
@@ -508,12 +515,8 @@ impl Editor {
         {
             self.keys(ctx)
         }
-        let name = self.filename();
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "{}{}   —   Bondpaper",
-            name,
-            if dirty { " *" } else { "" }
-        )));
+        // R16-2 (E5): an embedded drawing's title names its container.
+        ctx.send_viewport_cmd(ViewportCommand::Title(crate::ole_ui::window_title(self)));
         TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(2.);
             self.menu_bar(ui, ctx);
@@ -831,3 +834,15 @@ mod tests_verify15;
 mod tests_r15_3;
 #[cfg(test)]
 mod tests_r15_2;
+#[cfg(test)]
+mod tests_r16_1;
+#[cfg(test)]
+mod tests_r16_2;
+#[cfg(test)]
+mod tests_r16_3;
+#[cfg(test)]
+mod tests_r16_4;
+#[cfg(test)]
+mod tests_r16_5;
+#[cfg(test)]
+mod tests_verify16;

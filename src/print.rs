@@ -58,13 +58,17 @@ impl Default for PrintSetup {
         }
     }
 }
+/// Most pages across or down. ChemDraw 23 saved 31 × 12 pages (fixture
+/// 36_page_definitions); its own maximum is not known.
+pub const MAX_PAGES: u8 = 99;
+
 impl PrintSetup {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
     pub fn valid(&self) -> bool {
-        (1..=10).contains(&self.across)
-            && (1..=10).contains(&self.down)
+        (1..=MAX_PAGES).contains(&self.across)
+            && (1..=MAX_PAGES).contains(&self.down)
             && self.header.chars().count() <= 256
             && self.footer.chars().count() <= 256
             && (0.0..=144.).contains(&self.overlap)
@@ -517,12 +521,12 @@ pub fn page_setup_ui(ui: &mut egui::Ui, d: &Doc) {
             ui.label("Pages");
             ui.add(
                 egui::DragValue::new(&mut setup.across)
-                    .range(1..=10)
+                    .range(1..=MAX_PAGES)
                     .suffix(" across"),
             );
             ui.add(
                 egui::DragValue::new(&mut setup.down)
-                    .range(1..=10)
+                    .range(1..=MAX_PAGES)
                     .suffix(" down"),
             );
         });

@@ -241,7 +241,8 @@ fn switch_stereo_turns_ala_into_d_ala() {
 }
 
 /// Toggle Standard Amino Acid Style: one-letter codes on the canvas and
-/// in the file (`SequenceType="Peptide1"`, the code as the node's text),
+/// in the file (the code as the monomer node's text, as ChemDraw 23 writes
+/// it: R16-1; `SequenceType="Peptide1"` in the text-label form),
 /// back to three letters; both survive CDXML, CDX and `.bond`.
 #[test]
 fn one_letter_style_round_trips() {
@@ -261,8 +262,9 @@ fn one_letter_style_round_trips() {
     let marks = crate::labels::label_marks_nb(&e.doc, c.residues[0], false, &[]);
     assert!(marks.iter().any(|m| matches!(m, crate::render::Mark::Text(_, t, _, _) if t == "A")));
     let xml = e.doc.cdxml();
-    assert!(xml.contains(r#"SequenceType="Peptide1""#), "{xml}");
+    assert!(xml.contains(r#"NodeType="Monomer""#), "{xml}");
     assert!(xml.contains(">A</s>") && xml.contains(">c</s>") && xml.contains(">Aib</s>"));
+    assert!(crate::monomer_write::text_label_form(|| e.doc.cdxml()).contains(r#"SequenceType="Peptide1""#));
     for (how, r) in reopened(&e.doc) {
         assert!(r.display.bio.one_letter, "{how}");
         assert_eq!(labels(&r), ["Ala", "D-Cys", "Aib", "Gly"], "{how}");
@@ -271,7 +273,8 @@ fn one_letter_style_round_trips() {
     e.exec(Cmd::BioToggleStyle, &Default::default());
     assert!(!e.doc.display.bio.one_letter);
     let xml = e.doc.cdxml();
-    assert!(xml.contains(r#"SequenceType="Peptide3""#) && xml.contains(">Ala</s>"));
+    assert!(xml.contains(r#"NodeType="Monomer""#) && xml.contains(">Ala</s>"));
+    assert!(crate::monomer_write::text_label_form(|| e.doc.cdxml()).contains(r#"SequenceType="Peptide3""#));
     for (how, r) in reopened(&e.doc) {
         assert!(!r.display.bio.one_letter, "{how}");
         assert_eq!(labels(&r), ["Ala", "D-Cys", "Aib", "Gly"], "{how}");

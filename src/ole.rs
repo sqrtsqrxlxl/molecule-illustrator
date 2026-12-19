@@ -26,6 +26,9 @@ pub enum ToUi {
     Closed,
     /// The container let go of the object; nothing is embedded any more.
     Released,
+    /// The container renamed itself or its document after the drawing
+    /// opened (R16-2, E5: the window title follows).
+    Names { app: String, object: String },
 }
 
 /// What the window asks of the server thread.

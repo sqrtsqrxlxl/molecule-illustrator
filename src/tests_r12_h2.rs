@@ -251,17 +251,18 @@ fn a_bondpaper_sequence_is_written_in_chemdraws_form_and_reads_back() {
     d.display.bio.ids = true;
     biopoly::sync(&mut d);
     let xml = String::from_utf8(crate::savefmt::encode(&d, "cdxml", true, "").unwrap()).unwrap();
-    // The fragment carries ChemDraw's sequence vocabulary.
-    assert!(xml.contains(r#"SequenceType="Peptide3""#), "{xml}");
+    // The fragment carries ChemDraw's sequence vocabulary (since R16-1 a
+    // chain of monomer nodes, a "Biopolymer" as ChemDraw 23 writes it).
+    assert!(xml.contains(r#"SequenceType="Biopolymer""#), "{xml}");
     assert!(xml.contains(r#"AminoAcidTermini="HOH""#));
     assert!(xml.contains(r#"ShowSequenceTermini="yes""#));
     assert!(xml.contains(r#"ShowResidueID="yes""#));
     assert!(xml.contains(r#"ResidueZigZag="yes""#));
     assert!(xml.contains(r#"ResidueWrapCount="40""#));
     assert!(xml.contains(r#"ResidueBlockCount="10""#));
-    // Residues are nickname nodes with their residue number and connection
-    // type; the termini say so.
-    assert!(xml.contains(r#"NodeType="Nickname""#));
+    // Residues are monomer nodes (nickname nodes before R16-1) with their
+    // residue number and connection type; the termini say so.
+    assert!(xml.contains(r#"NodeType="Monomer""#) && !xml.contains(r#"NodeType="Nickname""#));
     assert!(xml.contains(r#"ExternalConnectionType="Peptide" ResidueID="1""#), "{xml}");
     assert!(xml.contains(r#"ResidueID="9""#));
     assert!(xml.contains(r#"ExternalConnectionType="Terminus""#));
@@ -269,10 +270,12 @@ fn a_bondpaper_sequence_is_written_in_chemdraws_form_and_reads_back() {
     assert_eq!(xml.matches(r#"Connectivity="Staggered""#).count(), 8);
     assert_eq!(xml.matches(r#"Connectivity="Bridged""#).count(), 1);
     // Every residue keeps an inner fragment with its atoms, so ChemDraw
-    // can expand it; the C terminus does too. The N-terminal H is written
-    // as an explicit hydrogen atom, as ChemDraw draws it.
-    assert_eq!(xml.matches("<fragment").count(), 1 + 9 + 1);
-    assert_eq!(xml.matches(r#"Element="1""#).count(), 1);
+    // can expand it; the termini do too. The N-terminal H is written as an
+    // explicit hydrogen atom, as ChemDraw draws it.
+    let nodes = xml.matches(r#"NodeType="Monomer""#).count() + xml.matches(r#"NodeType="Fragment""#).count();
+    assert_eq!(xml.matches(r#"NodeType="Monomer""#).count(), 9);
+    assert_eq!(xml.matches("<fragment").count(), 1 + nodes);
+    assert!(xml.contains(r#"Element="1" NumHydrogens="0""#));
     // Each residue is also marked with its number, as ChemDraw marks it.
     assert_eq!(xml.matches(r#"Keyword="Residue""#).count(), 9);
     assert!(xml.contains(r#"Keyword="Residue" Content="9"/>"#), "{xml}");

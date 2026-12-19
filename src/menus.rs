@@ -352,6 +352,8 @@ pub fn menu_layout(e: &Editor, menu: Menu) -> Vec<Item> {
     crate::splitter::menu_extras(menu, &mut v);
     crate::preview3d::menu_extras(menu, &mut v);
     crate::ole_ui::menu_extras(e, menu, &mut v);
+    // R16-4: submenus that keep the menu on a 1366 × 768 screen at 150 %.
+    crate::menu_fit::arrange(menu, &mut v);
     v
 }
 fn menu_items(e: &Editor, menu: Menu) -> Vec<Item> {
@@ -913,6 +915,9 @@ impl Editor {
     }
     pub fn show_items(&mut self, ui: &mut Ui, ctx: &Context, items: &[Item]) {
         for it in items {
+            // R16-4: where each item lands, for the menu layout test.
+            let top = ui.cursor().top();
+            let what = || format!("{it:?}").chars().take(80).collect::<String>();
             match it {
                 Item::Cmd(c) => self.item(ui, ctx, *c),
                 Item::Sep => {
@@ -920,8 +925,14 @@ impl Editor {
                 }
                 Item::Sub(title, v, enabled) => {
                     ui.add_enabled_ui(*enabled, |ui| {
-                        ui.menu_button(*title, |ui| self.show_items(ui, ctx, v));
+                        let r = ui.menu_button(*title, |ui| {
+                            crate::menu_fit::enter(title);
+                            crate::menu_fit::body(ui, true, |ui| self.show_items(ui, ctx, v));
+                            crate::menu_fit::leave();
+                        });
+                        crate::menu_fit::record(ui, &|| title.to_string(), r.response.rect.top(), *enabled);
                     });
+                    continue;
                 }
                 Item::Act {
                     text,
@@ -941,6 +952,7 @@ impl Editor {
                 }
                 Item::Panel(p) => self.panel(ui, ctx, *p),
             }
+            crate::menu_fit::record(ui, &what, top, false);
         }
     }
     fn panel(&mut self, ui: &mut Ui, ctx: &Context, p: Panel) {

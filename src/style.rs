@@ -159,24 +159,27 @@ impl Editor {
         ui.add(Slider::new(&mut s.label, 6.0..=48.).text("Atom size"));
         ui.add(Slider::new(&mut s.caption, 6.0..=48.).text("Text size"));
         ui.separator();
-        ui.strong("Output");
-        let mut o = crate::imgexport::ImageOptions::saved();
-        ui.horizontal(|ui| {
-            ui.add(DragValue::new(&mut o.dpi).range(72..=1200).suffix(" dpi"));
-            ui.label("Image resolution");
+        // R16-4: folded by default so the submenu fits a 1366 × 768 screen
+        // at 150 %.
+        CollapsingHeader::new("Output").id_salt("docstyle_output").show(ui, |ui| {
+            let mut o = crate::imgexport::ImageOptions::saved();
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut o.dpi).range(72..=1200).suffix(" dpi"));
+                ui.label("Image resolution");
+            });
+            ui.checkbox(&mut o.transparent, "Transparent PNG/GIF");
+            if o != crate::imgexport::ImageOptions::saved() {
+                crate::docstyle::set_image_options(o.dpi, o.transparent)
+            }
+            ui.horizontal(|ui| {
+                ui.label("PDF");
+                crate::pagesize::paper_combo(ui, "style_paper", &mut s.paper);
+            });
+            if s.paper != Paper::Drawing {
+                ui.checkbox(&mut s.landscape, "Landscape");
+                ui.add(Slider::new(&mut s.margin, 0.0..=100.).text("Margin (pt)"));
+            }
         });
-        ui.checkbox(&mut o.transparent, "Transparent PNG/GIF");
-        if o != crate::imgexport::ImageOptions::saved() {
-            crate::docstyle::set_image_options(o.dpi, o.transparent)
-        }
-        ui.horizontal(|ui| {
-            ui.label("PDF");
-            crate::pagesize::paper_combo(ui, "style_paper", &mut s.paper);
-        });
-        if s.paper != Paper::Drawing {
-            ui.checkbox(&mut s.landscape, "Landscape");
-            ui.add(Slider::new(&mut s.margin, 0.0..=100.).text("Margin (pt)"));
-        }
         if ui.button("Restore defaults").clicked() {
             s = DrawingStyle::default()
         }

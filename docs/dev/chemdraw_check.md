@@ -112,7 +112,7 @@ ChemDraw 23, checked by the lead in ChemDraw's own window. Sessions:
 - 2026-12-17 (reverse check 2): the 36 Samples resaved by build c16e070, plus mapped_reaction.
 - 2026-12-17 (round-10 resaves): built from 6becc24, compared side by side with the originals.
 - 2026-12-17 (round-11 resaves): built from d498fd2, compared side by side with the originals, plus Bondpaper-written Document Properties files.
-- 2026-12-18 (round 15, two short sessions 13:19–13:45, ChemDraw 23.0.1): HELM fixtures authored by Paste Special ▸ HELM, two Bondpaper biopolymer files opened, clipboard H1–H3, a partial screen check. Results in the table and in "Round 15" below.
+- 2026-12-18 (round 15, two short sessions 13:19–13:45, ChemDraw 23.0.1): HELM fixtures authored by Paste Special ▸ HELM, two Bondpaper biopolymer files opened, clipboard H1–H3, a partial screen check. Results in the table and in "Round 15" below. The same day, 15:17–15:37, Office protocol steps 1–5 in Word and PowerPoint (results in tools/ole_check.md).
 
 Much of the 2026-12-17 time was lost when ChemDraw's streaming server hung, so tools/chemdraw_check.md part 2 is not complete. Still open: checklist B5 (the edited case), B7 (the CDX resaves), and C–G, apart from the 2026-12-18 items.
 
@@ -156,24 +156,28 @@ What the 2026-12-18 sessions found (lead, window):
 - F (partial, 1456 × 819 logical): welcome panel, palette, atom bar, status bar and the Monomers window render cleanly; the Structure menu is very tall and its Biopolymer submenu opens off the menu's top edge (open).
 - D7: ChemDraw 23 has no Page Definition command (layout is in File ▸ Document Settings ▸ Layout) and fixture 36 carries no `PageDefinition`; closed in round 15.
 
-Checks for the next session, in this order:
+The round-15 list of checks for the next session is folded into the round-16 checklist below.
 
-1. H1 again: in ChemDraw select Aspirin and Copy; in Bondpaper press Ctrl+V on the canvas. Expect the Change Settings question (or the structure, in a non-empty document), then an editable aspirin, C9H8O4. Repeat with Edit ▸ Paste from the menu and with Vasopressin (an editable chain). Then press Ctrl+V in a text field of a dialog (Find, Biomolecule Editor): nothing must be inserted.
-2. R15-3 files (`r15_3_check.txt` lists formula, HELM and labels): `r15_lna_ps_typed` (C32H37N13O16P2S2), `r15_gapmer_moe` (C45H62N15O23P3S3), `r15_lna_5mec` (C33H39N13O16P2S2), `r15_deoxyuridine` (C19H24N7O10P), each CDXML and CDX: opens without a message, Analysis formula, whether ChemDraw keeps it a strand, ChemDraw's Copy As HELM against the text file, and whether the "5" in `sP-LR(5meC)` is subscripted (nodes are written with face 96).
-3. A3 in ChemDraw: Paste Special ▸ HELM of `PEPTIDE1{(A.G)'2-4'}$$$$V2.0` (refused, expanded to 2, or 4?) and `PEPTIDE1{A.?.G}$$$$V2.0`.
-4. R15-5 (A9): in Ala-Lys-Gly put a methyl on Lys and run Merge Sidechains; does ChemDraw's merged monomer keep L (S)? Compare with `r14_merged_document_monomer` written by the round-15 build. Open a document whose carried monomer has an installed symbol with another structure: which definition ChemDraw uses, and its message. Paste a Monomer Manager SMILES with `/` `\` (from `[*:1]N[C@@H](C/C=C/C)C(=O)[*:2]`) into ChemDraw's monomer editor or Paste Special ▸ SMILES: is the double bond E?
-5. R15-4 drag and drop, all without registering anything from code:
-   1. Unregistered: drag Aspirin past Bondpaper's window edge into Word and into PowerPoint. Expect the EMF picture; Aspirin stays in Bondpaper; status "Dragged a copy (…)".
-   2. Registered (the user registers with Bondpaper's notice "Register for me" or `--register`, see tools/ole_check.md step 1): the same drags give an embedded Bondpaper Drawing, the same object as Copy + Paste; double-click opens it in Bondpaper.
-   3. Drag a structure from ChemDraw into Bondpaper: editable, centred at the drop point, one undo step. With Ctrl held: is ChemDraw's original kept?
-   4. Two Bondpaper processes: drag between their windows; without Ctrl the source selection disappears (one undo there), with Ctrl it stays.
-   5. One process, two tabs: drag onto the other tab's label and release (move); again with Ctrl (copy); rest on the label about 0.6 s and release on the canvas; then Ctrl+Z in each tab.
-   6. Drop a .cdxml file from Explorer: it opens as a tab.
-   7. After any system drag, the next click on the canvas behaves normally.
-   8. Press Esc during a system drag: status "Drag cancelled", nothing changes.
-   9. For comparison (checklist I): ChemDraw → PowerPoint, ChemDraw → ChemDraw (two windows): what is moved or copied.
-6. Office protocol (checklist E): tools/ole_check.md in Word and PowerPoint, steps 0–9, after the user registers; fill its results table. Step 9 unregisters.
-7. Screen (checklist F, rest): Monomer Manager, Preferences ▸ Monomer Libraries, the Monomer tool's insertion cursor, Biopolymer Display tab, Biomolecule Editor, at 1366 × 768 and 150 %; and the Structure ▸ Biopolymer submenu position.
+Round 16 (checklist for the next session, minimal first). Nothing built in rounds 15 and 16 has been opened in ChemDraw yet.
+
+Before starting: the user starts ChemDraw (agents never touch its streaming player). Build from the round-16 commit (`<testbin>` and `bondpaper.exe`). Register Bondpaper for Office from the user's own command prompt (`bondpaper --register`), not from a shell of Claude's desktop app, and restart Word and PowerPoint (tools/ole_check.md step 1). The check files are in `C:/Users/Forre/AppData/Local/Temp/claude/s/791711847535/scratchpad/r16_check`:
+
+- `r16_check.txt` (formula and Copy As HELM of each): `dna_strand`, `peptide_dala_bridge`, `gapmer_lna_moe`, `blob_chain`, `user_monomer_chain`, each `.cdxml` and `.cdx`, all chains written in ChemDraw 23's monomer form (R16-1). Regenerate with `BONDPAPER_CHECK_DIR=<dir> cargo test --release tests_r16_1::write_r16_check_files -- --ignored`.
+- `r16_5_check.txt` (formula, Copy As HELM and what to look at): `unknown_in_chain` (A-?-G, text-label form), `mixed_forms` (that chain and C-dA-F in monomer form, one document), `page_definitions_31x12` (fixture 36 with one carbon added), each `.cdxml` and `.cdx`, and the pictures `labels_object.emf`, `labels_export.emf`, `labels_export.wmf`. Regenerate with `BONDPAPER_CHECK_DIR=<dir> cargo test --release tests_r16_5::write_r16_5_check_files -- --ignored`.
+
+1. Clipboard (2 min). In ChemDraw select Aspirin and Copy; in Bondpaper press Ctrl+V on the canvas: expect the Change Settings question (or the structure, in a non-empty document), then an editable aspirin, C9H8O4. Repeat with Edit ▸ Paste from the menu, and with Vasopressin (an editable chain). Ctrl+V in a text field of a dialog (Find, Biomolecule Editor) inserts nothing. Bondpaper Copy → ChemDraw Paste still gives an editable aspirin (H3).
+2. Repeat ranges and `?` (2 min, settles R16-5). In ChemDraw, Paste Special ▸ HELM of `PEPTIDE1{(A.G)'2-4'}$$$$V2.0` and of `PEPTIDE1{A.?.G}$$$$V2.0`: note any message and what is drawn, then Copy As HELM; add both lines to `42_chemdraw_helm.txt`. Open `unknown_in_chain.cdxml` and `.cdx`: what ChemDraw draws for `?` and its Copy As HELM (round 15 saw an empty inline monomer `[ |$$|]`). Bondpaper keeps refusing ranges and keeps `?` until this is known.
+3. Mixed forms (3 min). Open `mixed_forms.cdxml` and `.cdx`: no message; C-dA-F drawn as HELM monomer graphics and A-?-G as text labels; Copy As HELM of each chain. Then, for fixture 45: open fixture `41c_helm_peptide_bridges`, Edit Label one residue to a plain nickname, save as `45_mixed_chain` (.cdx and .cdxml) and Copy As HELM. Does ChemDraw keep a chain that mixes monomer nodes with a nickname? (Bondpaper never mixes them inside one chain.)
+4. Bondpaper's monomer-form files (5 min, settles X6/X3/X7). Open each R16-1 file, `.cdxml` and `.cdx`: no "can't interpret" message; drawn as ChemDraw's own HELM-toolbar sequence; Edit ▸ Copy As ▸ HELM equals `r16_check.txt`; Analysis formula equals it. In particular: `dna_strand` has 4 dR sugars, 4 bases and 3 P; `peptide_dala_bridge` shows the C1–C6 disulfide and the K4–D5 second link as bridges and copies `[dA]` (not inline SMILES); `gapmer_lna_moe`'s LR, MOE, sP and 5meC are defined only on the nodes; `blob_chain`: does the Bead stay linked to Cys R3 (ChemDraw dropped the link of its own paste, fixture 43)?; `user_monomer_chain`: Lys1 exists only on its node. On one residue of each, expand or show the monomer structure: inner structure and attachment points accepted. Save each again from ChemDraw as CDXML and CDX as `45_bondpaper_resaved_<name>` (fixtures): they settle whether ChemDraw adds `BeginAttach`/`EndAttach` or node BoundingBox.
+5. Office (8 min, tools/ole_check.md steps 10–14, then 6–9): plain Ctrl+V in Word and PowerPoint gives the Bondpaper Drawing object; labels on their atoms at 100 % and scaled, and the three label pictures from the check folder; Ctrl+S while editing, then close, updates the picture; the context menu reads "Bondpaper Drawing 对象"; the title on reopen names the document. Paste `peptide_dala_bridge.cdx` through ChemDraw into Word: it renders. Fill the results table there.
+6. Drag and drop (3 min, R15-4): Aspirin from Bondpaper into Word and PowerPoint, registered (embedded object, double-click opens it) and unregistered (picture); from ChemDraw into Bondpaper (editable, at the drop point, one undo step; with Ctrl, is ChemDraw's original kept?); between two Bondpaper windows (move; with Ctrl copy); onto another tab's label (move, Ctrl copy, spring-loaded after 0.6 s, Ctrl+Z on each side); a .cdxml from Explorer opens as a tab; Esc during a drag says "Drag cancelled". For comparison: ChemDraw → PowerPoint and ChemDraw → ChemDraw.
+7. Full fixture 41 (5 min): with the HELM toolbar, Linear Peptide on one chain, an Alt+Enter line break, a one-letter chain, NH2/COOH termini (Document Settings option), a Lys–Asp lactam made in the Attachments dialog, Show Bonds off; save as `41_biopolymers`.
+8. A9 (3 min): Merge Sidechains on Ala-Lys-Gly with a methyl on Lys (label, does it keep L (S), where the definition goes; save as `41i_merged`); open a document whose carried monomer clashes with an installed symbol (message? which definition wins?).
+9. Screen F (3 min, after R16-4) at 1366 × 768 / 150 % (or 1456 × 819): Structure starts under the menu bar and ends above the taskbar; Structure ▸ Biopolymer shows its whole list (Insert Sequence… third, Insert Line Break last); hover 3D, Reaction ▸ Reaction Numbering, Attachments, Hydrogens and Generic Structures; File ▸ Document Style with Output folded and unfolded (it scrolls rather than leaving the screen); Alt+D, Ctrl+Shift+D, Ctrl+Shift+K and Ctrl+Shift+X still work. Then the Monomer Manager, Preferences ▸ Monomer Libraries, the Monomer tool's cursor, the Biopolymer Display tab and the Biomolecule Editor. Start Bondpaper from Claude's shell, copy, click Register for me: the status line warns that Word and PowerPoint will not see it (from Explorer: the normal line).
+10. Exchange B (5 min): open Bondpaper's `.cds` and `.ctp` exports (File ▸ Open, do not install) and the CDX resaves of Human Insulin, pBI Plasmid and Cyclic Peptide; open `page_definitions_31x12`: Document Settings ▸ Layout shows 31 pages wide and 12 tall, as fixture 36 itself does.
+11. When time allows: the round-12 to round-14 lists above (rewrite their files with the current build first: biopolymer files are now in the monomer form), then fixtures 31, 32, 25, 39, 40, then 01–30, 34, 35, 37, 38.
+
+Record the results in the table below, in tools/ole_check.md, as fixtures in `tests/fixtures/chemdraw_authored/` (with `expected.tsv` rows) and in a "window16" note.
 
 Fixtures still to author (Part 1 of tools/chemdraw_check.md), in this order:
 
@@ -181,7 +185,8 @@ Fixtures still to author (Part 1 of tools/chemdraw_check.md), in this order:
 - 41b additions: a monomer drawn in Create Monomer… and one made by Merge Sidechains (in one document).
 - A Bead placed on a chain from the HELM toolbar (43 was pasted and lost the link), and an LNA/MOE gapmer typed with the RNA defaults (44 was pasted).
 - `42_chemdraw_helm.txt`: add Copy As HELM of Human Insulin, Cyclic Peptide and Vasopressin Peptides.
-- 36 again if 31 × 12 pages and 0.5 in margins were not intended (the file reads that way, not 3 × 2 pages with a 2 cm left margin).
+- 36 again if 31 × 12 pages and 0.5 in margins were not intended (the file reads that way, not 3 × 2 pages with a 2 cm left margin; since R16-5 Bondpaper reads and keeps the 31 × 12 the file has).
+- From the round-16 checklist: `45_mixed_chain` (step 3), `45_bondpaper_resaved_<name>` (step 4), `41i_merged` (step 8), and the two new lines of `42_chemdraw_helm.txt` (step 2).
 - Then 31, 32, 25, 39, 40, and 01–30.
 
 "Not recorded" means that column was not noted in that session.

@@ -205,10 +205,12 @@ fn chemdraw_23_sequences_resave_with_nothing_open() {
     crate::monomer_libs::reset_test_state();
 }
 
-/// A chain read from ChemDraw's form and then changed is written in
-/// Bondpaper's nickname form, and reads back as the changed chain.
+/// A chain read from ChemDraw's form and then changed is written from the
+/// drawing, and reads back as the changed chain. Since R16-1 that is
+/// ChemDraw 23's monomer form too (it was Bondpaper's nickname form, which
+/// ChemDraw 23 does not write for a HELM chain: fixtures 41a-e).
 #[test]
-fn an_edited_chemdraw_chain_is_written_in_bondpaper_form() {
+fn an_edited_chemdraw_chain_is_written_from_the_drawing() {
     let mut d = read("41c_helm_peptide_bridges", "cdxml");
     let unchanged = d.cdxml();
     assert!(unchanged.contains(r#"NodeType="Monomer""#) && !unchanged.contains(r#"NodeType="Nickname""#));
@@ -216,7 +218,7 @@ fn an_edited_chemdraw_chain_is_written_in_bondpaper_form() {
     let moved = c.residues[2];
     d.atoms[moved].p.y += 20.;
     let xml = d.cdxml();
-    assert!(!xml.contains(r#"NodeType="Monomer""#) && xml.contains(r#"NodeType="Nickname""#), "written from the drawing");
+    assert!(xml != unchanged && xml.contains(r#"NodeType="Monomer""#) && !xml.contains(r#"NodeType="Nickname""#), "written from the drawing");
     crate::monomer_libs::reset_test_state();
     let back = Doc::parse(&xml, "cdxml").unwrap();
     assert_eq!(crate::biopolymer::helm_text(&back).unwrap(), crate::biopolymer::helm_text(&d).unwrap());

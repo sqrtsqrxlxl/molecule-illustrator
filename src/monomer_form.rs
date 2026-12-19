@@ -153,7 +153,7 @@ fn kind_of(n: N) -> Option<PolymerType> {
 }
 
 /// The node's label text.
-fn label_text(n: N) -> String {
+pub(crate) fn label_text(n: N) -> String {
     n.children().filter(|c| c.has_tag_name("t")).flat_map(|t| t.descendants()).filter(|x| x.is_text()).map(|x| x.text().unwrap_or("")).collect::<String>()
 }
 
@@ -638,21 +638,47 @@ pub fn sig(d: &Doc, atoms: &[usize]) -> u64 {
 pub fn read(root: N, d: &mut Doc, frags: &[roxmltree::NodeId], scale: f32) -> usize {
     let doc = root.document();
     let mut failed = 0;
+    // The amino-acid style the nodes show (R16-1): set before any chain is
+    // pasted, so every chain is drawn, and fingerprinted, alike. The style
+    // is each node's own (R16-3, fixtures 41f/41g): the document's default
+    // is the one most nodes show, and the others are read per residue
+    // below.
+    let (one, three) = frags.iter().filter_map(|&id| doc.get_node(id)).map(style_counts).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    if one > three {
+        d.display.bio.one_letter = true
+    }
+    // Bondpaper's own files (its root markers) carry their document
+    // monomers on the nodes since R16-1: one whose symbol this session
+    // already gives another structure is renamed, as the root attribute's
+    // were (`monomer_libs::rename_conflicts`); ChemDraw's files keep the
+    // library's monomer, as before.
+    let own = crate::clean_attrs::ROOT_MARKERS.iter().any(|m| root.attribute(*m).is_some());
+    let mut renames: Vec<(String, String)> = vec![];
+    let before = d.atoms.len();
+    let bio = d.display.bio.clone();
     for &id in frags {
         let Some(f) = doc.get_node(id) else { continue };
         // Monomers this machine lacks, from the nodes (carried from now on).
-        let defs = definitions(f);
+        let defs = if own { own_definitions(f) } else { definitions(f) };
         if !defs.is_empty() {
-            let mut fresh: Vec<crate::monomer_libs::Entry> = defs.into_iter().filter(|e| !d.monomers.iter().any(|m| m.symbol == e.symbol && m.polymer == e.polymer)).collect();
+            let mut fresh: Vec<crate::monomer_libs::Entry> = defs
+                .into_iter()
+                .filter(|e| !d.monomers.iter().any(|m| m.symbol == e.symbol && m.polymer == e.polymer))
+                .filter(|e| !renames.iter().any(|(old, _)| crate::monomer_libs::entry_label(e).as_deref() == Some(old.as_str())))
+                .collect();
+            if own {
+                renames.extend(crate::monomer_libs::rename_conflicts(&mut fresh));
+            }
             crate::monomer_libs::register(&fresh);
             d.monomers.append(&mut fresh);
         }
         // As residues; else (a monomer without a structure anywhere) each
         // node as a labelled atom, as before.
         let converted = helm_of(f).and_then(|(helm, layout)| Ok((crate::residue_lib::paste(&helm, d)?.0, layout)));
+        let mut placed = false;
         let mut add = match converted {
             Ok((mut add, layout)) => {
-                place(&mut add, &layout, scale);
+                placed = place(&mut add, &layout, scale);
                 add
             }
             Err(_) => {
@@ -664,8 +690,22 @@ pub fn read(root: N, d: &mut Doc, frags: &[roxmltree::NodeId], scale: f32) -> us
             continue;
         }
         add.atoms.truncate(100_000);
+        crate::monomer_libs::relabel(&mut add, &renames);
         let first = merge(d, &add);
         let atoms: Vec<usize> = (first..d.atoms.len()).collect();
+        // The sequence's own display settings, on its fragment.
+        let residues: Vec<usize> = atoms.iter().copied().filter(|&i| crate::biopoly::is_residue(d, i)).collect();
+        crate::bio_display::read_fragment(f, d, &bio, &residues);
+        // Each residue's own style and residue ID, from its node (R16-3).
+        if placed {
+            crate::residue_display::read_monomer_nodes(f, d, &residues, scale);
+        }
+        // Numbers the sequence's own settings show (Show Block Number,
+        // Show Residue ID on the fragment) are drawn before the chain is
+        // fingerprinted (R16-3 fuzz: they were drawn only after an edit).
+        if residues.iter().any(|&i| d.atoms[i].extra.bio.as_ref().is_some_and(|x| x.display.is_some())) {
+            crate::biopoly::sync(d)
+        }
         if !keepable(f) {
             continue;
         }
@@ -680,7 +720,52 @@ pub fn read(root: N, d: &mut Doc, frags: &[roxmltree::NodeId], scale: f32) -> us
             }
         }
     }
+    // Linear Peptide and line breaks from where the residues sit, as for
+    // the text-label form (`bio_forms::read`).
+    if d.atoms.len() > before {
+        crate::bio_forms::infer_layout(d)
+    }
     failed
+}
+
+/// The definitions on the monomer nodes of fragment `f` of a Bondpaper
+/// file: each one the library lacks or has with another structure.
+fn own_definitions(f: N) -> Vec<crate::monomer_libs::Entry> {
+    let lib = crate::monomers::global();
+    let mut out: Vec<crate::monomer_libs::Entry> = vec![];
+    for n in f.children().filter(|n| is_monomer_node(*n)) {
+        let Some(e) = definition(n) else { continue };
+        let kind = e.kind().unwrap_or(PolymerType::Peptide);
+        if lib.find(kind, &e.symbol).is_some_and(|m| e.same_chemistry(m)) || out.iter().any(|x| x.symbol == e.symbol && x.polymer == e.polymer) {
+            continue;
+        }
+        out.push(e)
+    }
+    out
+}
+
+/// How many peptide residue nodes of fragment `f` show the one-letter
+/// style and how many the three-letter one: a node's text of one letter is
+/// the first, a text other than the monomer's symbol (`Ala` for `A`,
+/// fixture 41f) the second; a symbol shown as itself (`Aib`) and the caps
+/// count for neither. Bondpaper writes the shown code
+/// (`crate::monomer_write`) and ChemDraw the symbol.
+fn style_counts(f: N) -> (usize, usize) {
+    let (mut one, mut three) = (0, 0);
+    for n in f.children().filter(|n| is_monomer_node(*n) && n.attribute("ExternalConnectionType") == Some("Peptide")) {
+        let symbol = tag(n, "monomerSymbol").unwrap_or("").trim();
+        if matches!(symbol, "ac" | "am") {
+            continue;
+        }
+        let text = label_text(n);
+        let text = text.trim();
+        if text.chars().count() == 1 {
+            one += 1
+        } else if text != symbol {
+            three += 1
+        }
+    }
+    (one, three)
 }
 
 /// Whether a fragment's text can be written back into another file as it

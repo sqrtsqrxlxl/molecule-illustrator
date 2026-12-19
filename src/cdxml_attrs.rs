@@ -1024,7 +1024,7 @@ pub fn read(
         .filter(|f| *f != "#")
         .map(|f| f.chars().filter(|c| !c.is_control()).take(32).collect());
     if let Some(page) = root.children().find(|n| n.has_tag_name("page")) {
-        let pages = |k: &str| page.attribute(k).and_then(|v| v.trim().parse::<u8>().ok()).map(|v| v.clamp(1, 10));
+        let pages = |k: &str| page.attribute(k).and_then(|v| v.trim().parse::<u8>().ok()).map(|v| v.clamp(1, crate::print::MAX_PAGES));
         if let Some(w) = pages("WidthPages") {
             d.print.across = w
         }
@@ -1035,8 +1035,8 @@ pub fn read(
         // the drawing (R9-R).
         let own: Vec<u8> = page.attribute("BondpaperPages").unwrap_or("").split_whitespace().filter_map(|v| v.parse().ok()).collect();
         if let [w, h] = own[..] {
-            d.print.across = w.clamp(1, 10);
-            d.print.down = h.clamp(1, 10)
+            d.print.across = w.clamp(1, crate::print::MAX_PAGES);
+            d.print.down = h.clamp(1, crate::print::MAX_PAGES)
         }
         crate::page_exchange::read(page, d);
     }

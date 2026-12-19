@@ -58,7 +58,9 @@ impl<'a> Labels<'a> {
     /// `written` is the label's kept ChemDraw text (R8-T), written in
     /// place of the generated one.
     pub fn node(&self, j: usize, pos: &dyn Fn(V) -> String, next: &mut usize, written: Option<&str>) -> Option<String> {
-        if !is_label(self.doc, j) {
+        // A BLOB named like an element (`Au`, `Si`, `C`) is still a BLOB
+        // node, not that element (review of round 16).
+        if !is_label(self.doc, j) && !crate::blob::is_blob(self.doc, j) {
             return None;
         }
         let a = &self.doc.atoms[j];

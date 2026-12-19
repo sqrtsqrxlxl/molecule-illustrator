@@ -346,7 +346,7 @@ fn recovery_snapshots_carry_document_monomers_and_label_structures() {
     // A residue read from its node's structure (R14-0) keeps it too.
     let mut x = Editor::default();
     x.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[Nle].G}$$$$V2.0").unwrap();
-    let xml = x.doc.cdxml().replace(">Nle</s>", ">Zqr</s>");
+    let xml = crate::monomer_write::text_label_form(|| x.doc.cdxml()).replace(">Nle</s>", ">Zqr</s>");
     let read = Doc::parse(&xml, "cdxml").unwrap();
     assert_eq!(labels(&read), ["Ala", "Zqr", "Gly"]);
     let x = Editor { doc: read, ..Default::default() };

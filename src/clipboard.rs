@@ -1,7 +1,9 @@
 //! System clipboard. Copy publishes binary CDX under "ChemDraw Interchange
-//! Format" (as ChemDraw does), CDXML as Unicode text, an MDL molfile
-//! ("MDLCT"), an Enhanced Metafile picture (Office pastes this vector
-//! picture) and a bitmap/PNG; Paste reads CDX, CDXML, MOL, RXN, CML or SMILES
+//! Format" (as ChemDraw does), an MDL molfile ("MDLCT"), an Enhanced
+//! Metafile picture (Office pastes this vector picture), a metafile
+//! picture and a bitmap/PNG, in that order (R16-2: ChemDraw's order, with
+//! no plain text; the CDXML goes on as Unicode text, last, only with the
+//! preference "Copy CDXML as text"); Paste reads CDX, CDXML, MOL, RXN, CML or SMILES
 //! from the OS clipboard, falls back to plain text as a caption, and to the
 //! internal buffer when the clipboard holds nothing usable. Pasting a
 //! CDX/CDXML drawing into an empty document asks whether to adopt its
@@ -15,6 +17,8 @@ pub const MOL_FORMAT: &str = "MDLCT";
 pub const PNG_FORMAT: &str = "PNG";
 pub const TEXT_FORMAT: &str = "CF_UNICODETEXT";
 pub const EMF_FORMAT: &str = "CF_ENHMETAFILE";
+/// The Windows metafile picture made from the EMF (R16-2).
+pub const MFPICT_FORMAT: &str = "CF_METAFILEPICT";
 pub const DIB_FORMAT: &str = "CF_DIB";
 
 /// What Copy puts on the clipboard.
@@ -27,6 +31,9 @@ pub struct Payload {
     pub image: Option<(u32, u32, Vec<u8>)>,
     /// Enhanced Metafile picture.
     pub emf: Option<Vec<u8>>,
+    /// The CDXML also goes on the clipboard as plain text (the preference
+    /// "Copy CDXML as text"; off by default, R16-2).
+    pub text: bool,
 }
 
 /// Builds the clipboard formats for `d`. CDXML always succeeds; MOL is
@@ -56,12 +63,16 @@ pub fn payload(d: &Doc, colored: bool, image: bool) -> Payload {
         mol,
         image: picture,
         emf,
+        text: crate::prefs::lookup(|p| p.copy_cdxml_text),
     }
 }
 
-/// Clipboard formats a copy of `p` publishes, in the order they are set.
+/// Clipboard formats a copy of `p` publishes, in the order they are set:
+/// ChemDraw's order (CDX, MDLCT, EMF, metafile picture), then the bitmaps,
+/// and the CDXML text last and only when asked for (R16-2), so Office's
+/// plain Paste takes the drawing, never a text box of XML.
 pub fn formats(p: &Payload) -> Vec<&'static str> {
-    let mut out = vec![TEXT_FORMAT];
+    let mut out = vec![];
     if p.cdx.is_some() {
         out.push(CDX_FORMAT)
     }
@@ -69,10 +80,13 @@ pub fn formats(p: &Payload) -> Vec<&'static str> {
         out.push(MOL_FORMAT)
     }
     if p.emf.is_some() {
-        out.push(EMF_FORMAT)
+        out.extend([EMF_FORMAT, MFPICT_FORMAT])
     }
     if p.image.is_some() {
         out.extend([DIB_FORMAT, PNG_FORMAT])
+    }
+    if p.text {
+        out.push(TEXT_FORMAT)
     }
     out
 }
@@ -85,7 +99,7 @@ pub fn describe(p: &Payload) -> String {
             TEXT_FORMAT => "CDXML",
             CDX_FORMAT => "CDX",
             MOL_FORMAT => "molfile",
-            EMF_FORMAT => "metafile",
+            EMF_FORMAT | MFPICT_FORMAT => "metafile",
             DIB_FORMAT | PNG_FORMAT => "picture",
             _ => continue,
         };
@@ -280,7 +294,8 @@ fn write_system(p: &Payload) -> Result<()> {
     use clipboard_win::{options::NoClear, raw, register_format, Clipboard};
     let _open = Clipboard::new_attempts(10).map_err(|e| format!("Clipboard: {e}"))?;
     raw::empty().map_err(|e| format!("Clipboard: {e}"))?;
-    raw::set_string_with(&p.cdxml, NoClear).map_err(|e| format!("Clipboard: {e}"))?;
+    // R16-2: the order of `formats`; Windows adds the metafile picture
+    // from the EMF itself.
     if let (Some(cdx), Some(f)) = (&p.cdx, register_format(CDX_FORMAT)) {
         let _ = raw::set_without_clear(f.get(), cdx);
     }
@@ -298,6 +313,9 @@ fn write_system(p: &Payload) -> Result<()> {
         if let (Some(pm), Some(f)) = (png(*w, *h, rgba), register_format(PNG_FORMAT)) {
             let _ = raw::set_without_clear(f.get(), &pm);
         }
+    }
+    if p.text {
+        raw::set_string_with(&p.cdxml, NoClear).map_err(|e| format!("Clipboard: {e}"))?;
     }
     Ok(())
 }
@@ -593,8 +611,9 @@ mod tests {
             ..Default::default()
         };
         e.copy_to_system();
-        let text = arboard::Clipboard::new().unwrap().get_text().unwrap();
-        assert!(text.contains("<CDXML"));
+        // R16-2: no CDXML text unless "Copy CDXML as text" is on.
+        let text = arboard::Clipboard::new().unwrap().get_text();
+        assert!(!matches!(text, Ok(t) if t.contains("<CDXML")));
         #[cfg(windows)]
         {
             use clipboard_win::{raw, Clipboard};
@@ -636,9 +655,10 @@ mod tests {
         assert_eq!(back.arrows.len(), 1);
         assert_eq!(back.arrows[0].2, crate::arrows::Kind::Forward);
         assert!(p.emf.as_ref().is_some_and(|e| e.len() > 108));
+        // R16-2: ChemDraw's order and no plain text by default.
         assert_eq!(
             formats(&p),
-            [TEXT_FORMAT, CDX_FORMAT, EMF_FORMAT, DIB_FORMAT, PNG_FORMAT]
+            [CDX_FORMAT, EMF_FORMAT, MFPICT_FORMAT, DIB_FORMAT, PNG_FORMAT]
         );
         let p = payload(&Doc::from_smiles("CCO").unwrap(), false, true);
         for f in [CDX_FORMAT, MOL_FORMAT, EMF_FORMAT, PNG_FORMAT] {

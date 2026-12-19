@@ -13,7 +13,12 @@
 //! - [`ClipData`] is the data object Copy puts on the OLE clipboard while
 //!   the class is registered: "Embed Source" and "Object Descriptor" first,
 //!   so Office pastes an editable object, then every format of a plain copy
-//!   (Paste Special still offers the picture).
+//!   in ChemDraw's order (Paste Special still offers the picture).
+//! - The container's picture never goes stale (R16-2, E2): whenever the
+//!   object takes a newer drawing from the window (Update, the container's
+//!   own Save, Close, the user closing the window), the data advise holder
+//!   sends the new picture and the object's advise sinks get
+//!   `OnViewChange`.
 //!
 //! Nothing here writes the registry; registration is `ole_reg`.
 #![allow(non_snake_case)]
@@ -372,7 +377,12 @@ pub struct Server {
     site: RefCell<Option<IOleClientSite>>,
     advise: RefCell<Option<IOleAdviseHolder>>,
     data_advise: RefCell<Option<IDataAdviseHolder>>,
+    /// The object advise sinks by connection, for `OnViewChange` (OLE's
+    /// advise holder cannot enumerate them).
+    sinks: RefCell<Vec<(u32, IAdviseSink)>>,
     dirty: Cell<bool>,
+    /// The container's cache has the picture of the current content.
+    pictured: Cell<bool>,
     /// The window shows the drawing.
     shown: Cell<bool>,
     opened: Cell<bool>,
@@ -390,7 +400,9 @@ impl Server {
             site: RefCell::new(None),
             advise: RefCell::new(None),
             data_advise: RefCell::new(None),
+            sinks: RefCell::new(vec![]),
             dirty: Cell::new(false),
+            pictured: Cell::new(true),
             shown: Cell::new(false),
             opened: Cell::new(false),
             closed: Cell::new(false),
@@ -406,6 +418,7 @@ impl Server {
             Some(d) => {
                 *self.content.borrow_mut() = Content::new(d);
                 self.dirty.set(true);
+                self.pictured.set(false);
                 true
             }
             None => false,
@@ -498,7 +511,9 @@ impl Server_Impl {
         self.take_edits();
         self.notify_container()
     }
-    fn notify_container(&self) {
+    /// Sends the current picture to the container's cache (data advises)
+    /// and tells the object's advise sinks that the view changed (R16-2).
+    pub fn send_picture(&self) {
         if self.closed.get() {
             return;
         }
@@ -506,6 +521,18 @@ impl Server_Impl {
             // SAFETY: COM call; the holder calls back GetData.
             let _ = unsafe { h.SendOnDataChange(&self.me_data(), 0, 0) };
         }
+        let sinks: Vec<IAdviseSink> = self.sinks.borrow().iter().map(|s| s.1.clone()).collect();
+        for s in sinks {
+            // SAFETY: COM call on a sink the container gave us.
+            unsafe { s.OnViewChange(ASPECT, -1) }
+        }
+        self.pictured.set(true);
+    }
+    fn notify_container(&self) {
+        if self.closed.get() {
+            return;
+        }
+        self.send_picture();
         if let Some(site) = self.site() {
             // SAFETY: COM call; the container calls back Save/SaveCompleted.
             let _ = unsafe { site.SaveObject() };
@@ -531,6 +558,7 @@ impl Server_Impl {
             // SAFETY: COM call.
             let _ = unsafe { h.SendOnClose() };
         }
+        self.sinks.borrow_mut().clear();
         self.site.borrow_mut().take();
         let me: IUnknown = self.to_interface();
         // SAFETY: drops remote connections to this object.
@@ -541,6 +569,10 @@ impl Server_Impl {
         // An Update just before closing (the usual case) left nothing new.
         if self.take_edits() || self.dirty.get() {
             self.notify_container()
+        } else if !self.pictured.get() {
+            // The container saved the drawing itself but the picture was
+            // not sent (R16-2, E2).
+            self.send_picture()
         }
         self.close_object()
     }
@@ -602,7 +634,14 @@ impl IOleObject_Impl for Server_Impl {
     }
     fn SetHostNames(&self, app: &PCWSTR, obj: &PCWSTR) -> Result<()> {
         let app = wide(app);
-        *self.names.borrow_mut() = (if app.is_empty() { "the container".into() } else { app }, wide(obj));
+        let names = (if app.is_empty() { "the container".into() } else { app }, wide(obj));
+        let changed = *self.names.borrow() != names;
+        *self.names.borrow_mut() = names.clone();
+        // R16-2 (E5): names that arrive after the drawing opened still
+        // reach the window title.
+        if changed && self.opened.get() {
+            self.host.to_ui(ToUi::Names { app: names.0, object: names.1 })
+        }
         Ok(())
     }
     fn Close(&self, option: &OLECLOSE) -> Result<()> {
@@ -610,6 +649,8 @@ impl IOleObject_Impl for Server_Impl {
             self.take_edits();
             if self.dirty.get() {
                 self.update_container();
+            } else if !self.pictured.get() {
+                self.send_picture();
             }
         }
         if self.opened.get() {
@@ -682,6 +723,8 @@ impl IOleObject_Impl for Server_Impl {
     }
     fn GetUserType(&self, form: &USERCLASSTYPE) -> Result<PWSTR> {
         co_string(match *form {
+            // ChemDraw answers its full name for the short form too (R16-2,
+            // E3); Office builds the "<name> Object" menu item from it.
             USERCLASSTYPE_SHORT => crate::ole_reg::SHORT_TYPE,
             USERCLASSTYPE_APPNAME => crate::ole_reg::APP_NAME,
             _ => crate::ole_reg::USER_TYPE,
@@ -705,10 +748,15 @@ impl IOleObject_Impl for Server_Impl {
     fn Advise(&self, sink: Option<&IAdviseSink>) -> Result<u32> {
         let h = self.advise_holder()?;
         // SAFETY: COM call.
-        unsafe { h.Advise(sink) }
+        let c = unsafe { h.Advise(sink) }?;
+        if let Some(s) = sink {
+            self.sinks.borrow_mut().push((c, s.clone()))
+        }
+        Ok(c)
     }
     fn Unadvise(&self, c: u32) -> Result<()> {
         let h = self.advise_holder()?;
+        self.sinks.borrow_mut().retain(|s| s.0 != c);
         // SAFETY: COM call.
         unsafe { h.Unadvise(c) }
     }
@@ -767,6 +815,7 @@ impl IDataObject_Impl for Server_Impl {
                     let doc = c.doc.clone();
                     *self.content.borrow_mut() = c;
                     self.dirty.set(true);
+                    self.pictured.set(false);
                     if self.opened.get() {
                         let (app, object) = self.names.borrow().clone();
                         self.host.to_ui(ToUi::Open { doc: Box::new(doc), app, object })
@@ -838,7 +887,15 @@ impl IPersistStorage_Impl for Server_Impl {
         let stg = stg.ok_or(Error::from(E_INVALIDARG))?;
         self.take_edits();
         let cdx = self.content.borrow().cdx.clone();
-        write_storage(stg, &cdx)
+        write_storage(stg, &cdx)?;
+        // R16-2 (E2): a save the container started on its own (Ctrl+S in
+        // Word while the window has unsent edits) also refreshes the
+        // picture, as File ▸ Update does; otherwise the stored drawing and
+        // the cached picture would disagree for good.
+        if !self.pictured.get() {
+            self.send_picture()
+        }
+        Ok(())
     }
     fn SaveCompleted(&self, new: Option<&IStorage>) -> Result<()> {
         if let Some(s) = new {
@@ -985,6 +1042,8 @@ fn serve() {
 pub enum ClipItem {
     Bytes(Vec<u8>),
     Emf(Vec<u8>),
+    /// A metafile picture (CF_METAFILEPICT) made from these EMF bytes.
+    MfPict(Vec<u8>),
     /// An object storage holding this CDX ("Embed Source").
     Storage(Vec<u8>),
 }
@@ -993,6 +1052,7 @@ impl ClipItem {
         match self {
             ClipItem::Bytes(_) => TYMED_HGLOBAL,
             ClipItem::Emf(_) => TYMED_ENHMF,
+            ClipItem::MfPict(_) => TYMED_MFPICT,
             ClipItem::Storage(_) => TYMED_ISTORAGE,
         }
     }
@@ -1029,6 +1089,7 @@ impl IDataObject_Impl for ClipData_Impl {
         match self.find(unsafe { &*f }).map_err(Error::from)? {
             ClipItem::Bytes(b) => medium_bytes(b),
             ClipItem::Emf(b) => medium_emf(b),
+            ClipItem::MfPict(b) => medium_mfpict(b, ole::emf_extent(b)),
             ClipItem::Storage(cdx) => medium_storage(cdx),
         }
     }
@@ -1090,7 +1151,11 @@ impl IDataObject_Impl for ClipData_Impl {
 }
 
 /// The clipboard formats of a copy that offers an embedded object, in
-/// order: Embed Source, Object Descriptor, then the plain copy's formats.
+/// order (R16-2, E4): Embed Source, Object Descriptor, then the plain
+/// copy's formats in ChemDraw's order (CDX, MDLCT, EMF, metafile picture),
+/// the bitmaps last, and the CDXML as plain text only when "Copy CDXML as
+/// text" is on. With no plain text and the object first, Word's and
+/// PowerPoint's plain Paste insert the Bondpaper Drawing object.
 pub fn clip_items(p: &crate::clipboard::Payload) -> Vec<(u16, ClipItem)> {
     use crate::clipboard as cb;
     let mut out = vec![];
@@ -1101,8 +1166,6 @@ pub fn clip_items(p: &crate::clipboard::Payload) -> Vec<(u16, ClipItem)> {
             ClipItem::Bytes(ole::object_descriptor(ole::emf_extent(emf), crate::ole_reg::APP_NAME)),
         ));
     }
-    let text: Vec<u8> = p.cdxml.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect();
-    out.push((CF_UNICODETEXT, ClipItem::Bytes(text)));
     if let Some(cdx) = &p.cdx {
         out.push((cf(cb::CDX_FORMAT), ClipItem::Bytes(cdx.clone())));
     }
@@ -1111,12 +1174,17 @@ pub fn clip_items(p: &crate::clipboard::Payload) -> Vec<(u16, ClipItem)> {
     }
     if let Some(emf) = &p.emf {
         out.push((CF_ENHMETAFILE, ClipItem::Emf(emf.clone())));
+        out.push((CF_METAFILEPICT, ClipItem::MfPict(emf.clone())));
     }
     if let Some((w, h, rgba)) = &p.image {
         out.push((CF_DIB, ClipItem::Bytes(cb::dib(*w, *h, rgba))));
         if let Some(png) = cb::png(*w, *h, rgba) {
             out.push((cf(cb::PNG_FORMAT), ClipItem::Bytes(png)));
         }
+    }
+    if p.text {
+        let text: Vec<u8> = p.cdxml.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect();
+        out.push((CF_UNICODETEXT, ClipItem::Bytes(text)));
     }
     out
 }

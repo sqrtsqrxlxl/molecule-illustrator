@@ -370,7 +370,12 @@ pub fn helm_text(d: &Doc) -> Result<String> {
 pub fn helm_natural_analog(d: &Doc) -> Result<String> {
     // Library monomers (R12-H1) first: a modified residue the library knows
     // is written as its natural analog; otherwise the skeleton matcher.
-    crate::helm_read::natural_analog_of(d).or_else(|_| helm_with(d, recognize_analog))
+    match crate::helm_read::natural_analog_read(d) {
+        Ok((h, false)) => Ok(h),
+        // An inline-SMILES residue (verify-16): the skeleton matcher first.
+        Ok((h, true)) => helm_with(d, recognize_analog).or(Ok(h)),
+        Err(_) => helm_with(d, recognize_analog),
+    }
 }
 /// Puts Edit ▸ Copy As ▸ HELM (Natural Analog) after HELM (R4-8).
 pub fn copy_as_extras(v: &mut [crate::menus::Item]) {
@@ -542,10 +547,12 @@ mod tests {
 
     #[test]
     fn natural_analog_writes_unknown_residues_as_x_or_n() {
-        // A-G-A with the middle glycine N-methylated: not standard, so plain
-        // HELM refuses it and the natural analog writes X.
+        // A-G-A with the middle glycine N-methylated: no library monomer, so
+        // plain HELM writes it as an inline-SMILES residue, as ChemDraw does
+        // (verify-16; it refused it before), and the natural analog writes X.
         let d = Doc::from_smiles("CC(N)C(=O)N(C)CC(=O)NC(C)C(=O)O").unwrap();
-        assert_eq!(helm_text(&d).unwrap_err(), "Not a biopolymer");
+        let h = helm_text(&d).unwrap();
+        assert!(h.starts_with("PEPTIDE1{A.[") && h.contains("[*:1]") && h.contains("[*:2]") && h.ends_with("].A}$$$$V2.0"), "{h}");
         assert_eq!(helm_natural_analog(&d).unwrap(), "PEPTIDE1{A.X.A}$$$$V2.0");
         // Charged lysine matches by skeleton.
         let d = Doc::from_smiles("[NH3+]CCCCC(N)C(=O)NCC(=O)O").unwrap();

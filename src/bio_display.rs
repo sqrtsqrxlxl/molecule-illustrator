@@ -84,6 +84,18 @@ pub struct ResidueExtra {
     /// `crate::helm_extra`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unknown: bool,
+    /// The residue's own amino-acid style (R16-3, Toggle Standard Amino
+    /// Acid Style on this residue): one-letter (`Some(true)`) or
+    /// three-letter; `None` follows the document's default
+    /// (`crate::residue_display`).
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_letter: Option<bool>,
+    /// The residue's own Show Residue ID (R16-3): shown or hidden whatever
+    /// its sequence's numbering says; `None` follows the sequence.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_id: Option<bool>,
 }
 impl ResidueExtra {
     fn is_default(&self) -> bool {
@@ -106,10 +118,10 @@ pub fn any_override(d: &Doc) -> bool {
     d.atoms.iter().any(|a| a.extra.bio.as_ref().is_some_and(|x| x.display.is_some()))
 }
 
-fn extra_mut(d: &mut Doc, i: usize) -> &mut ResidueExtra {
+pub(crate) fn extra_mut(d: &mut Doc, i: usize) -> &mut ResidueExtra {
     d.atoms[i].extra.bio.get_or_insert_with(Default::default)
 }
-fn tidy(d: &mut Doc, i: usize) {
+pub(crate) fn tidy(d: &mut Doc, i: usize) {
     if d.atoms[i].extra.bio.as_ref().is_some_and(|x| x.is_default()) {
         d.atoms[i].extra.bio = None
     }
@@ -231,7 +243,8 @@ fn restyled(d: &mut Doc) {
 /// Gives sequence `c` the settings `new` (its own) and redraws it: the
 /// terminal groups shown or hidden, the rows laid out again when their
 /// shape changed, numbers and colours applied. The amino-acid style is the
-/// document's (one style per document since R13-3).
+/// document's default (since R16-3 each residue may have its own,
+/// `crate::residue_display`).
 pub fn apply_to_chain(d: &mut Doc, c: &Chain, new: BioDisplay) {
     apply_to_chains(d, std::slice::from_ref(c), new);
 }
@@ -668,13 +681,17 @@ pub fn context_extras(e: &Editor, t: crate::context_menu::Target, v: &mut Vec<It
     let peptide = c.kind == PolymerType::Peptide;
     let toggle = |f: Field, enabled: bool| item(f.title(), BioAct::Toggle(i, f), Some(f.get(&b)), enabled);
     let merge = side_atoms(&e.doc, i).is_ok_and(|s| !s.is_empty());
+    // Show Residue ID is the clicked residue's own (R16-3, fixture 41f):
+    // checked when it shows its number.
+    let ids = crate::residue_display::id_targets(e, i);
+    let ids_on = !ids.is_empty() && ids.iter().all(|&r| crate::residue_display::shows_id(&e.doc, r));
     let items = vec![
         item("Clean Up Biopolymer", BioAct::CleanUp(i), None, true),
         toggle(Field::Linear, peptide),
         Item::Cmd(Cmd::BioExpandResidues),
         Item::Sep,
         toggle(Field::BlockNumbers, true),
-        toggle(Field::ResidueIds, true),
+        item(Field::ResidueIds.title(), BioAct::Toggle(i, Field::ResidueIds), Some(ids_on), true),
         toggle(Field::Termini, !c.cyclic),
         toggle(Field::Bonds, true),
         toggle(Field::Unlinked, true),
@@ -687,6 +704,14 @@ pub fn context_extras(e: &Editor, t: crate::context_menu::Target, v: &mut Vec<It
         item("Merge Side Chains With Residue", BioAct::Merge(i), None, merge),
         item("Insert Line Break", BioAct::LineBreak(i), Some(line_break(&e.doc, i)), !c.cyclic && c.residues.last() != Some(&i)),
         Item::Sep,
+        // Annotate… on the residue, as the reference program's residue
+        // menu has it (R16-3; the same dialog as the atom menu's).
+        Item::Act {
+            text: "Annotate…".into(),
+            act: crate::menus::Act::Annot(crate::annotate::AnnotAct::Annotate(crate::annotate::Subject::Atom(i))),
+            on: None,
+            enabled: true,
+        },
         item("Biopolymer Display…", BioAct::Settings(i), None, true),
     ];
     v.insert(0, Item::Sep);
@@ -698,6 +723,8 @@ impl Editor {
     pub fn bio_act(&mut self, a: BioAct) {
         let i = match a {
             BioAct::Contract(i) => return self.bio_contract_at(i),
+            // Per residue (R16-3).
+            BioAct::Toggle(i, Field::ResidueIds) => return self.residue_ids_at(i),
             BioAct::CleanUp(i) | BioAct::Toggle(i, _) | BioAct::SelectBackbone(i) | BioAct::Merge(i) | BioAct::LineBreak(i) | BioAct::Settings(i) => i,
         };
         let Some(c) = (i < self.doc.atoms.len()).then(|| biopoly::chain_at(&self.doc, i)).flatten() else {
@@ -1051,13 +1078,27 @@ pub fn read(root: roxmltree::Node, d: &mut Doc, map: &HashMap<&str, usize>) {
                 extra_mut(d, i).line_break = true
             }
         }
-        let mut b = doc.clone();
-        read_attrs(f, &mut b);
-        if b == doc || !b.valid() || residues.is_empty() {
-            continue;
-        }
-        for c in chains_of(d, &residues) {
-            set_own(d, &c, Some(b.clone()))
-        }
+        read_fragment(f, d, &doc, &residues);
+        // Each residue's own style and residue ID (R16-3).
+        crate::residue_display::read_text_nodes(f, d, map);
+    }
+    // The numbers a sequence's own settings show are drawn now, not only
+    // after the first edit (R16-3 fuzz).
+    if any_override(d) || d.display.bio.ids || block_mode(&d.display.bio) {
+        biopoly::sync(d)
+    }
+}
+
+/// A sequence's own settings from its fragment `f`, for the chains of
+/// `residues` (also `crate::monomer_form::read`, R16-1: a chain in the
+/// monomer-node form gets its residues only after the nodes are read).
+pub fn read_fragment(f: roxmltree::Node, d: &mut Doc, doc: &BioDisplay, residues: &[usize]) {
+    let mut b = doc.clone();
+    read_attrs(f, &mut b);
+    if b == *doc || !b.valid() || residues.is_empty() {
+        return;
+    }
+    for c in chains_of(d, residues) {
+        set_own(d, &c, Some(b.clone()))
     }
 }

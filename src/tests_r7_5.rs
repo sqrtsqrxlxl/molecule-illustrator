@@ -557,9 +557,11 @@ fn clipboard_object_pastes_as_an_embedded_drawing() {
     assert_eq!(items[0].0, cf("Embed Source"));
     assert_eq!(items[1].0, cf("Object Descriptor"));
     let rest: Vec<u16> = items[2..].iter().map(|i| i.0).collect();
-    for f in [CF_UNICODETEXT, cf_cdx(), CF_ENHMETAFILE, CF_DIB] {
+    for f in [cf_cdx(), CF_ENHMETAFILE, CF_METAFILEPICT, CF_DIB] {
         assert!(rest.contains(&f), "{f}");
     }
+    // R16-2: no CDXML on plain text unless the preference asks for it.
+    assert!(!rest.contains(&CF_UNICODETEXT));
     let obj: IDataObject = ClipData { items }.into();
     let cdx = p.cdx.clone().unwrap();
     // SAFETY: COM calls on our data object; media are released.

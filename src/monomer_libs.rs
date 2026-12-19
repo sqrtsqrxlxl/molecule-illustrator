@@ -721,8 +721,17 @@ pub const ROOT_ATTR: &str = "BondpaperMonomers";
 /// form (`crate::monomer_form::residue_node`, peptide monomers): nucleotide
 /// and CHEM monomers, whose ChemDraw form is not known yet, and monomers
 /// the drawing does not use as residues.
-pub fn root_attr(d: &Doc) -> String {
-    let e: Vec<Entry> = carried(d).into_iter().filter(|e| !crate::monomer_form::written_on_node(d, e)).collect();
+///
+/// R16-1: also without the monomers `on_nodes` (polymer type, symbol)
+/// that the written fragments carry on their monomer nodes (every chain
+/// written in ChemDraw 23's monomer-node form, nucleotide parts
+/// included), so a fresh file has the attribute only for chains kept in
+/// the text-label form. The attribute is still read.
+pub fn root_attr_except(d: &Doc, on_nodes: &[(PolymerType, String)]) -> String {
+    let e: Vec<Entry> = carried(d)
+        .into_iter()
+        .filter(|e| !crate::monomer_form::written_on_node(d, e) && !e.kind().is_some_and(|k| on_nodes.iter().any(|(p, s)| *p == k && *s == e.symbol)))
+        .collect();
     if e.is_empty() {
         return String::new();
     }

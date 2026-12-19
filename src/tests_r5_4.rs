@@ -363,11 +363,9 @@ fn alt_d_toggles_structure_perspective_and_picks_the_tool() {
     e.exec(Cmd::StructurePerspective, &ctx);
     assert!(!e.doc.depth_cue);
     // Menus.
-    let has = |m: Menu, c: Cmd| {
-        crate::menus::menu_layout(&e, m)
-            .iter()
-            .any(|it| matches!(it, crate::menus::Item::Cmd(x) if *x == c))
-    };
+    // (R16-4: Structure ▸ 3D is now a submenu, so the menu fits a 1366 ×
+    // 768 screen at 150 %; the commands are searched in submenus too.)
+    let has = |m: Menu, c: Cmd| crate::menus::flat_cmds(&crate::menus::menu_layout(&e, m)).contains(&c);
     assert!(has(Menu::Object, Cmd::Flatten));
     assert!(has(Menu::Structure, Cmd::StructurePerspective));
     assert!(has(Menu::Structure, Cmd::CleanUp3D));

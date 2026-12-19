@@ -323,3 +323,22 @@ pub fn residue_label(sugar: &str, base: &str, phosphate: Option<&str>) -> Result
     }
 }
 
+/// The HELM parts of nucleotide residue `label`: (the phosphate on its 5'
+/// side, sugar, base), for a generated label or one of the nickname table
+/// (`dA`, `DNAC`, `sRNAG` …). R16-1 writes a residue as these three
+/// monomer nodes.
+pub fn parts_of(label: &str) -> Option<(Option<String>, String, String)> {
+    if let Some(g) = resolve(label) {
+        return Some((g.phosphate.clone(), g.sugar.clone(), g.base.clone()));
+    }
+    for &(sugar, ..) in TABLE_SUGARS {
+        for base in ["A", "C", "G", "T", "U"] {
+            for p in [None, Some("P"), Some("sP")] {
+                if table_label(sugar, base, p).as_deref() == Some(label) {
+                    return Some((p.map(str::to_string), sugar.to_string(), base.to_string()));
+                }
+            }
+        }
+    }
+    None
+}

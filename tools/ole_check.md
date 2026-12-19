@@ -20,6 +20,8 @@ Record for each numbered step: pass or fail, the Office version, and a note or s
    reg query "HKCU\Software\Classes\Bondpaper.Drawing.1" /s
    ```
    Expected: LocalServer32 is the quoted executable path, InprocHandler32 is ole32.dll, there are Insertable, Verb\0 (&Edit,0,2), Verb\1 (&Open,0,2) and DataFormats entries.
+4. Register from your own command prompt or from a Bondpaper started from Explorer or Start. A registration made by a process that a packaged app started (for example a shell of Claude's desktop app) lands in that app's private copy of the registry, and Word and PowerPoint never see it (2026-12-18). Since round 16, Register for me (and Preferences ▸ Open/Save ▸ Register for Office) says so on the status line when Bondpaper runs with a package identity ("Registered, but Word and PowerPoint will not see it…"); started from Explorer it shows the normal "Registered Bondpaper Drawing…" line. Check both.
+5. Restart Word and PowerPoint after registering: they read the Insert ▸ Object list once.
 
 ## 2. Word: insert a new object
 
@@ -44,7 +46,7 @@ Repeat sections 2 and 3 in PowerPoint (Insert ▸ Object ▸ Bondpaper Drawing; 
 
 ## 5. Copy and paste as an embedded object
 
-1. In a standalone Bondpaper window draw caffeine and press Ctrl+C. Expected status bar: "Copied (CDXML, CDX, molfile, metafile, picture, embedded object)".
+1. In a standalone Bondpaper window draw caffeine and press Ctrl+C. Expected status bar: "Copied (CDX, molfile, metafile, picture, embedded object)" (no CDXML since round 16; with Preferences ▸ Open/Save ▸ Copy CDXML as text on, "CDXML" is listed last).
 2. In Word press Ctrl+V. Expected: a Bondpaper Drawing object (right-click shows "Bondpaper Drawing Object"), not a plain picture, showing caffeine. Bondpaper does not need to be running for the picture to appear.
 3. Double-click it. Expected: Bondpaper opens caffeine for editing; Update works as in section 2.
 4. Copy again in Bondpaper and use Word's Paste Special. Expected: the list offers Bondpaper Drawing (object) and picture formats such as Picture (Enhanced Metafile) and Bitmap; choosing the metafile pastes a picture. Copying that picture back into Bondpaper still restores caffeine (CDX in the metafile).
@@ -70,14 +72,34 @@ Insert two Bondpaper drawings in one Word document and double-click both. Expect
 3. Copy in Bondpaper and paste into Word: a picture again (no embedded object).
 4. Optional read-only check: the `reg query` commands of step 1.3 report that the keys do not exist.
 
+## 10–14. Round-16 retests (window checks E1–E5)
+
+Rebuild from the round-16 source and register from your own command prompt (`bondpaper --register`), not from a shell started by another packaged app, then restart Word and PowerPoint.
+
+10. E4, plain paste. Copy caffeine in Bondpaper. In Word press Ctrl+V: expected a Bondpaper Drawing object, not a PNG picture. In PowerPoint press Ctrl+V: expected the object, not a text box of XML. Paste Special in both lists Bondpaper Drawing first, then Enhanced Metafile / Picture, and no Unicode text. Optional: turn on Preferences ▸ Open/Save ▸ Copy CDXML as text, copy, and paste into Notepad (CDXML text); Word's plain Ctrl+V should still insert the object. Turn it off again.
+11. E1, labels. Draw `NC(=O)c1ccc(Cl)nc1` (O, Cl, N and NH2 labels) and insert it with Insert ▸ Object, File ▸ Update. In Word at 100 % zoom and in PowerPoint after enlarging the object by a corner handle, every label sits on its atom where the bonds meet it; no label is clipped at the top edge. Save the document and render `word/media/image1.emf` from the .docx (as in the round-15 session): same result. Paste Special ▸ Picture (Windows Metafile) gives the same placement. Also insert the three files `labels_object.emf` (the object picture), `labels_export.emf` (Export ▸ EMF) and `labels_export.wmf` (Export ▸ WMF) from `C:/Users/Forre/AppData/Local/Temp/claude/s/791711847535/scratchpad/r16_check` with Insert ▸ Pictures: all three show the labels on their atoms.
+12. E2, save refresh. Double-click the drawing, add a chlorine, do not choose Update, press Ctrl+S in Word. Expected: the picture in Word shows the chlorine right after the save (Word may then mark the document changed once more). Close Bondpaper and the document; reopen: data and picture both show the chlorine. Repeat with Word's close-with-Save instead of Ctrl+S.
+13. E3, type name. Run `bondpaper --register` again (the AuxUserType\2 value changed to "Bondpaper Drawing"), restart Word, right-click a drawing: the menu reads "Bondpaper Drawing 对象" (Chinese UI) / "Bondpaper Drawing Object", never an empty name. Read-only check: `reg query "HKCU\Software\Classes\CLSID\{6B1D9F3E-4C2A-4E8B-9A57-2F0C3D8E5B71}\AuxUserType\2"` shows "Bondpaper Drawing".
+14. E5, title. Save and close a document with a drawing, reopen it, double-click the drawing, and repeat twice more. Each time the window title reads "Drawing in <document> (Word)   —   Bondpaper" and the tab "Drawing in <document> (Word)", never "Untitled".
+
 ## Results table
+
+Session 2026-12-18 (lead, Word 365 and PowerPoint, Chinese UI, round-15 build `target/preview.exe`): steps 1–5. The first registration (Register for me in a Bondpaper started from Claude's shell) was invisible to Office; the second, `--register` from the user's own PowerShell, worked after Word was restarted.
 
 | Step | Word | PowerPoint | Notes |
 |---|---|---|---|
-| 2 Insert, Update, close | | | |
-| 3 Save, reopen, edit again | | | |
-| 5 Paste as embedded object | | | |
-| 5.4 Paste Special picture | | | |
-| 6 Two objects | | | |
-| 7 Crash and detach | | | |
-| 9 Unregister | | | |
+| 1 Register | pass (second try) | pass | First try invisible to Office (packaged shell, see 1.4); `CoCreateInstance(LOCAL_SERVER)` 80040154 until `--register` from the user's shell |
+| 2 Insert, Update, close | pass, faults E1, E3 | pass | Window "Drawing in 文档1 (Word)"; Update clears the "*"; title-bar X sends the edit. E1: labels shifted and clipped in the picture. E3: context menu `“”对象` |
+| 3 Save, reopen, edit again | pass, faults E2, E5 | pass | Reopen shows the picture without bondpaper.exe; Ctrl+S while editing saves the newest data; closing with Save closes the tab. E2: the picture stays old after Ctrl+S or close-with-Save. E5: once "Untitled — Bondpaper" on reopen |
+| 4 PowerPoint, resize | — | pass | Corner-handle resize scales the picture; double-click still opens caffeine |
+| 5 Paste as embedded object | fail (E4) | fail (E4) | Word's Ctrl+V pasted a PNG, PowerPoint a text box of CDXML; Paste Special listed Bondpaper Drawing 对象, DIB, EMF, PNG (default) and Unicode text |
+| 5.4 Paste Special picture | not recorded | not recorded | |
+| 6 Two objects | not run | not run | |
+| 7 Crash and detach | not run | not run | |
+| 8 Stale registration | not run | not run | |
+| 9 Unregister | not run | not run | The user's call |
+| 10 Plain Ctrl+V gives the object (E4) | | | Round 16 |
+| 11 Labels on their atoms (E1) | | | Round 16; also the three `r16_check` label pictures |
+| 12 Ctrl+S / close refreshes the picture (E2) | | | Round 16 |
+| 13 Context-menu type name (E3) | | | Round 16; re-register first |
+| 14 Window title on reopen (E5) | | | Round 16 |

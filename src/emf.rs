@@ -62,11 +62,10 @@ impl Writer {
             (py * self.k).round() as i32 as u32,
         ]
     }
-    fn path(&mut self, p: &usvg::Path, opacity: f32) {
+    fn path(&mut self, p: &usvg::Path, opacity: f32, t: Transform) {
         if !p.is_visible() {
             return;
         }
-        let t = p.abs_transform();
         let color = |paint: &Paint, alpha: f32| -> u32 {
             let c = match paint {
                 Paint::Color(c) => *c,
@@ -199,13 +198,27 @@ impl Writer {
         }
         self.record(EMR_POLYBEZIERTO, &f)
     }
-    fn group(&mut self, g: &usvg::Group, opacity: f32) {
+    /// Writes a group's paths. `within` is the transform of the text node a
+    /// flattened text group belongs to: usvg's flattened glyph outlines are
+    /// in the text's own coordinates and carry no absolute transform, so the
+    /// text node's transform (and the transforms of groups inside the
+    /// flattened text) must be applied here (R16-2, E1).
+    fn group(&mut self, g: &usvg::Group, opacity: f32, within: Option<Transform>) {
         let opacity = opacity * g.opacity().get();
         for n in g.children() {
             match n {
-                Node::Group(g) => self.group(g, opacity),
-                Node::Path(p) => self.path(p, opacity),
-                Node::Text(t) => self.group(t.flattened(), opacity),
+                Node::Group(c) => {
+                    let inner = within.map(|t| t.pre_concat(c.transform()));
+                    self.group(c, opacity, inner)
+                }
+                Node::Path(p) => {
+                    let t = match within {
+                        Some(t) => t.pre_concat(p.abs_transform()),
+                        None => p.abs_transform(),
+                    };
+                    self.path(p, opacity, t)
+                }
+                Node::Text(t) => self.group(t.flattened(), opacity, Some(t.abs_transform())),
                 Node::Image(_) => {}
             }
         }
@@ -224,7 +237,7 @@ pub fn from_svg(svg: &str, pt_per_unit: f32) -> Result<Vec<u8>> {
     };
     w.record(EMR_SETMAPMODE, &[1]); // MM_TEXT
     w.record(EMR_SETBKMODE, &[1]); // TRANSPARENT
-    w.group(tree.root(), 1.);
+    w.group(tree.root(), 1., None);
     w.record(EMR_EOF, &[0, 16, 20]);
     let size = tree.size();
     let (wl, hl) = (

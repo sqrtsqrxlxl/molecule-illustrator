@@ -1272,13 +1272,14 @@ impl Editor {
             // Sequence display settings (R12-H2).
             MonomerPalette => self.bio.open,
             BioTermini => self.doc.display.bio.termini,
-            BioResidueIds => self.doc.display.bio.ids,
+            // Per residue when residues are picked (R16-3).
+            BioResidueIds => crate::residue_display::ids_checked(self),
             BioColorByType => self.doc.display.bio.color_by_type,
             BioZigZag => self.doc.display.bio.zigzag,
             BioBlocks => crate::bio_display::block_mode(&self.doc.display.bio),
             BioShowBonds => self.doc.display.bio.bonds,
             BioLinearPeptide => self.bio_linear_on(),
-            BioToggleStyle => self.doc.display.bio.one_letter,
+            BioToggleStyle => crate::residue_display::style_checked(self),
             BioUnlinkedBranches => self.doc.display.bio.unlinked_branches,
             FixedLengths => self.bond_tools.fixed_lengths,
             FixedAngles => self.bond_tools.fixed_angles,
@@ -1647,7 +1648,7 @@ impl Editor {
             BioContractResidues => self.bio_contract(),
             BioCleanUp => self.bio_clean_up(),
             BioTermini => self.bio_toggle(crate::biopoly::Setting::Termini),
-            BioResidueIds => self.bio_toggle(crate::biopoly::Setting::Ids),
+            BioResidueIds => self.bio_residue_ids(),
             BioColorByType => self.bio_toggle(crate::biopoly::Setting::Colors),
             BioZigZag => self.bio_toggle(crate::biopoly::Setting::ZigZag),
             BioBlocks => self.bio_toggle(crate::biopoly::Setting::Blocks),
@@ -1750,6 +1751,7 @@ impl Editor {
             b = b.shortcut_text(s)
         }
         let r = ui.add_enabled(self.enabled(cmd), b);
+        crate::menu_fit::record_cmd(ui, cmd, r.rect);
         let r = if let Some(why) = unavailable(cmd) {
             r.on_disabled_hover_text(why)
         } else {
@@ -1816,7 +1818,9 @@ impl Editor {
     fn menu_contents(&mut self, ui: &mut Ui, ctx: &Context, menu: Menu) {
         ui.set_min_width(230.);
         let items = crate::menus::menu_layout(self, menu);
-        self.show_items(ui, ctx, &items)
+        crate::menu_fit::enter(menu.title());
+        crate::menu_fit::body(ui, false, |ui| self.show_items(ui, ctx, &items));
+        crate::menu_fit::leave();
     }
     /// Colors menu body (WP-C); also for the context menus (WP-D).
     pub fn colors_submenu(&mut self, ui: &mut Ui, ctx: &Context) {

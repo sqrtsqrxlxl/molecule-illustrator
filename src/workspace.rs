@@ -227,7 +227,7 @@ impl Workspace {
                                 let name = format!(
                                     "{}  {}{}",
                                     i + 1,
-                                    t.filename(),
+                                    crate::ole_ui::tab_name(t),
                                     if t.doc != t.saved { " *" } else { "" }
                                 );
                                 let tab = ui.selectable_label(i == self.current, name);
@@ -259,7 +259,7 @@ impl Workspace {
         let names: Vec<String> = self
             .tabs
             .iter()
-            .map(|t| format!("{}{}", t.filename(), if t.doc != t.saved { " *" } else { "" }))
+            .map(|t| format!("{}{}", crate::ole_ui::tab_name(t), if t.doc != t.saved { " *" } else { "" }))
             .collect();
         let editor = &mut self.tabs[self.current];
         editor.cmds.tabs = names;
@@ -269,7 +269,6 @@ impl Workspace {
             editor.request("Close", ctx)
         }
         editor.draw_ui(ctx);
-        crate::ole_ui::title(editor, ctx);
         self.clip = std::mem::take(&mut editor.clip);
         // Expand Generic Structure opens its result in a new document (R4-5).
         let spawn = editor.query_search.expand_spawn.take();

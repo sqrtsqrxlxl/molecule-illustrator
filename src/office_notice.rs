@@ -130,7 +130,12 @@ pub fn ui(e: &mut Editor, ctx: &Context) {
     if let Some(a) = answer {
         let exe = std::env::current_exe().unwrap_or_default();
         let mut p = crate::prefs::get();
-        let line = state().answer(a, &mut ole_reg::Hkcu, &exe, &mut p);
+        let mut line = state().answer(a, &mut ole_reg::Hkcu, &exe, &mut p);
+        // R16-4: say so when the registration went to a packaged app's
+        // private registry, where Office cannot see it.
+        if a == Answer::Register {
+            line = crate::reg_visibility::after_register(line, &crate::reg_visibility::check());
+        }
         if p.office_notice_off {
             crate::prefs::set(|q| q.office_notice_off = true)
         }

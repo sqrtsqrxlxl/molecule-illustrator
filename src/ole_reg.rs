@@ -20,7 +20,10 @@ pub const PROGID: &str = "Bondpaper.Drawing.1";
 pub const PROGID_ANY: &str = "Bondpaper.Drawing";
 /// Full user type name (Insert ▸ Object list, Word's Edit menu).
 pub const USER_TYPE: &str = "Bondpaper Drawing";
-pub const SHORT_TYPE: &str = "Drawing";
+/// Short user type (`AuxUserType\2`, `USERCLASSTYPE_SHORT`). ChemDraw
+/// registers its full name here, and Office builds the "<name> Object"
+/// context-menu item from it, so Bondpaper does the same (R16-2, E3).
+pub const SHORT_TYPE: &str = USER_TYPE;
 pub const APP_NAME: &str = "Bondpaper";
 /// Registry root of per-user classes, relative to HKEY_CURRENT_USER.
 pub const CLASSES: &str = r"Software\Classes";
@@ -76,6 +79,8 @@ pub fn entries(exe: &Path) -> Vec<Entry> {
         v(format!(r"{c}\InprocHandler32"), None, "ole32.dll"),
         empty(format!(r"{c}\Insertable")),
         v(format!(r"{c}\DefaultIcon"), None, &format!("{exe},0")),
+        // Short type = full name and the application name, as ChemDraw
+        // registers them (R16-2, E3).
         v(format!(r"{c}\AuxUserType\2"), None, SHORT_TYPE),
         v(format!(r"{c}\AuxUserType\3"), None, APP_NAME),
         v(format!(r"{c}\MiscStatus"), None, "0"),
@@ -266,14 +271,24 @@ pub fn run(cli: Cli) -> i32 {
         Cli::Unregister { quiet } => (unregister_current_user(), quiet),
         Cli::Embedding => return 0,
     };
-    let (code, text) = match result {
-        Ok(t) => (0, t),
-        Err(e) => (1, format!("Bondpaper registration failed: {e}")),
-    };
+    let (code, text) = cli_outcome(cli, result, &crate::reg_visibility::check());
     if !quiet {
         message_box(&text, code != 0)
     }
     code
+}
+
+/// Exit code and message of a command-line (un)registration. A
+/// registration made from inside a packaged app's container (the case
+/// `reg_visibility` explains) says that Office will not see it, as the
+/// Preferences button does (review of round 16: `--register` run from such
+/// an app's terminal reported plain success).
+fn cli_outcome(cli: Cli, result: Result<String, String>, v: &crate::reg_visibility::Visibility) -> (i32, String) {
+    match result {
+        Ok(t) if matches!(cli, Cli::Register { .. }) => (0, crate::reg_visibility::after_register(t, v)),
+        Ok(t) => (0, t),
+        Err(e) => (1, format!("Bondpaper registration failed: {e}")),
+    }
 }
 
 #[cfg(windows)]
@@ -580,5 +595,22 @@ mod tests {
         assert!(h.set(r"Software\Classes\BondpaperTest", None, "x").is_err());
         assert!(h.delete_tree(r"Software\Classes\BondpaperTest").is_err());
         assert!(!offer_embed());
+    }
+
+    /// `--register` from a packaged app's terminal warns as the
+    /// Preferences button does; unregistering and failures are unchanged.
+    #[test]
+    fn a_command_line_registration_in_a_package_warns() {
+        use crate::reg_visibility::Visibility;
+        let ok = || Ok::<String, String>(format!("Registered Bondpaper Drawing for this user ({})", exe().display()));
+        let pkg = Visibility::PrivateCopy("Vendor.App_1.0.0.0_x64__abc".into());
+        let reg = Cli::Register { quiet: false };
+        assert_eq!(cli_outcome(reg, ok(), &Visibility::SystemWide), (0, ok().unwrap()));
+        let (code, text) = cli_outcome(reg, ok(), &pkg);
+        assert_eq!(code, 0);
+        assert!(text.starts_with("Registered, but Word and PowerPoint will not see it") && text.contains("Vendor.App"), "{text}");
+        let un = Cli::Unregister { quiet: true };
+        assert_eq!(cli_outcome(un, Ok("Unregistered".into()), &pkg), (0, "Unregistered".to_string()));
+        assert_eq!(cli_outcome(reg, Err("denied".into()), &pkg).0, 1);
     }
 }

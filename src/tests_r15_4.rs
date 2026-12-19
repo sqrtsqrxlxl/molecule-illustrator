@@ -43,9 +43,11 @@ fn a_system_drag_offers_the_formats_of_copy_plus_the_drag_token() {
     let mut want = clipboard::formats(&p);
     want.push(dragdrop::DRAG_FORMAT);
     assert_eq!(plain, want);
-    for f in [clipboard::TEXT_FORMAT, clipboard::CDX_FORMAT, clipboard::MOL_FORMAT, clipboard::EMF_FORMAT, clipboard::PNG_FORMAT] {
+    // R16-2: no plain text by default (ChemDraw puts none on the clipboard).
+    for f in [clipboard::CDX_FORMAT, clipboard::MOL_FORMAT, clipboard::EMF_FORMAT, clipboard::MFPICT_FORMAT, clipboard::PNG_FORMAT] {
         assert!(plain.contains(&f), "{f} missing from {plain:?}")
     }
+    assert!(!plain.contains(&clipboard::TEXT_FORMAT));
     let embedded = dragdrop::offered_formats(&p, true);
     assert_eq!(&embedded[..2], &["Embed Source", "Object Descriptor"]);
     assert_eq!(&embedded[2..], &plain[..]);
@@ -368,6 +370,7 @@ mod ole {
         match name {
             clipboard::TEXT_FORMAT => CF_UNICODETEXT,
             clipboard::EMF_FORMAT => CF_ENHMETAFILE,
+            clipboard::MFPICT_FORMAT => crate::ole_com::CF_METAFILEPICT,
             clipboard::DIB_FORMAT => CF_DIB,
             n => cf(n),
         }
@@ -397,7 +400,9 @@ mod ole {
 
     #[test]
     fn the_drag_data_object_holds_every_offered_format() {
-        let p = clipboard::payload(&aspirin(), true, true);
+        let mut p = clipboard::payload(&aspirin(), true, true);
+        // With "Copy CDXML as text" on, the text is offered too (R16-2).
+        p.text = true;
         for embed in [false, true] {
             let (data, taken) = DragData::object(drag_items(&p, &dragdrop::token(5), embed));
             let names = dragdrop::offered_formats(&p, embed);

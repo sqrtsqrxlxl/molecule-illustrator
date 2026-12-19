@@ -379,9 +379,11 @@ fn drag_data_of_a_selected_part_of_a_strand_is_that_part() {
     assert_eq!(formula(&piece), want);
     let p = crate::clipboard::payload(&piece, true, true);
     let offered = crate::dragdrop::offered_formats(&p, false);
-    for f in [crate::clipboard::TEXT_FORMAT, crate::clipboard::CDX_FORMAT, crate::clipboard::MOL_FORMAT, crate::clipboard::PNG_FORMAT, crate::dragdrop::DRAG_FORMAT] {
+    // R16-2: ChemDraw offers no plain text; the CDXML text is opt-in.
+    for f in [crate::clipboard::CDX_FORMAT, crate::clipboard::MOL_FORMAT, crate::clipboard::PNG_FORMAT, crate::dragdrop::DRAG_FORMAT] {
         assert!(offered.contains(&f), "{f} missing from {offered:?}");
     }
+    assert!(!offered.contains(&crate::clipboard::TEXT_FORMAT));
     let x = Doc::parse(&p.cdxml, "cdxml").unwrap();
     assert_eq!((formula(&x), copied(&x)), (want.clone(), part.into()), "CDXML");
     let x = Doc::from_cdx(p.cdx.as_ref().unwrap()).unwrap();

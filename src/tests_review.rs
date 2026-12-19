@@ -4419,7 +4419,22 @@ fn review12_a_d_peptide_is_never_read_as_its_l_form() {
     // A D form missing from the library is still never taken as L.
     let lib = crate::monomers::Library { monomers: crate::monomers::Library::built_in().monomers.into_iter().filter(|m| m.symbol != "dF").collect(), ..Default::default() };
     let ix = crate::helm_read::Index::new(&lib);
-    assert!(crate::helm_read::recognize(&d, &lib, &ix).is_err());
+    // (Since verify-16 such a residue is written as an inline-SMILES
+    // monomer, which keeps the drawn configuration.)
+    match crate::helm_read::recognize(&d, &lib, &ix) {
+        Err(_) => {}
+        Ok(h) => {
+            let h = h.write();
+            assert!(h.contains("[*:1]") && !h.contains(".F}"), "{h}");
+            let back = crate::helm_build::structure(&h, &lib).unwrap();
+            assert_eq!(back.analyze().formula(), d.analyze().formula(), "{h}");
+            let mut a = labels(&back);
+            let mut b = labels(&d);
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{h}: the D configuration is kept");
+        }
+    }
     // Undefined centres still read (a drawing without wedges).
     let mut flat = l.clone();
     for b in &mut flat.bonds {
@@ -4759,11 +4774,15 @@ fn r13_library_residue_edits_never_panic() {
                 ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|err| panic!("{what} step {step}: {err}"))),
             ] {
                 assert_eq!(back.analyze().formula(), f, "{what} step {step}: {how}");
-                // The style is written on a sequence's fragment (two or more
-                // residues).
-                if crate::biopoly::chains(&d).iter().any(|c| c.len() > 1) {
-                    assert_eq!(back.display.bio.one_letter, d.display.bio.one_letter, "{what} step {step}: {how}");
-                }
+                // The style is each residue's own since R16-3 (fixtures 41f,
+                // 41g: ChemDraw keeps it per monomer node), so what each
+                // residue of a sequence shows comes back, not one document
+                // style (the document's default is the style most nodes
+                // show).
+                let shows = |x: &Doc| -> Vec<Vec<Option<String>>> {
+                    crate::biopoly::chains(x).iter().filter(|c| c.len() > 1).map(|c| c.residues.iter().map(|&i| crate::residue_lib::shown(x, i)).collect()).collect()
+                };
+                assert_eq!(shows(&back), shows(&d), "{what} step {step}: {how}");
                 if let Ok(h) = &helm {
                     assert_eq!(crate::biopoly::helm_of(&back).as_ref(), Ok(h), "{what} step {step}: {how}");
                 }
@@ -5535,7 +5554,8 @@ fn r14_0_read_label_structures_never_panic() {
     let mut r = Rng(0x5EED_1400);
     let mut base = Editor::default();
     base.paste_text(Cmd::PasteHelm, "PEPTIDE1{A.[Nle].G}$$$$V2.0").unwrap();
-    let xml = base.doc.cdxml();
+    // The text-label form, whose node text names the residue (R16-1).
+    let xml = crate::monomer_write::text_label_form(|| base.doc.cdxml());
     let start = xml.find(">Nle</s>").unwrap();
     let node = xml[..start].rfind("NodeType=\"Nickname\"").unwrap();
     let frag = xml[node..].find("<fragment").unwrap() + node;
@@ -7258,4 +7278,873 @@ fn review15_a_mirrored_drawing_is_not_the_helm_it_was_drawn_from() {
     }
     // Not vacuous: some mirrored drawing did come back as a HELM.
     assert!(read_back > 0, "no mirrored drawing was read as a biopolymer");
+}
+
+/// R16-1: random chains (peptides of L, D and unusual residues with caps,
+/// rings and bridges; DNA, RNA and modified strands; a BLOB on a side
+/// chain) pasted from HELM, written as CDXML and CDX and read back give
+/// the same HELM and formula; most are written as ChemDraw's monomer
+/// nodes, and none names a Bondpaper attribute below the root.
+#[test]
+fn r16_1_monomer_form_round_trips() {
+    let rounds = std::env::var("FUZZ_R16_1").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut r = Rng(0x5EED_1601);
+    crate::monomer_libs::reset_test_state();
+    crate::tests_r15_3::install();
+    let peptide = ["A", "C", "D", "E", "F", "G", "K", "L", "P", "S", "W", "Y", "[dA]", "[dF]", "[Aib]", "[Nle]"];
+    let sugars = ["R", "[dR]", "[mR]", "[LR]", "[MOE]"];
+    let bases = ["A", "C", "G", "U", "T", "[5meC]"];
+    let links = ["P", "[sP]"];
+    let mut monomer_form = 0;
+    for round in 0..rounds {
+        let helm = match r.below(3) {
+            0 | 1 => {
+                let n = 2 + r.below(7);
+                let mut units: Vec<String> = (0..n).map(|_| peptide[r.below(peptide.len())].to_string()).collect();
+                match r.below(5) {
+                    // A ring.
+                    0 => format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,{n}:R2-1:R1$$$V2.0", units.join(".")),
+                    // A disulfide bridge.
+                    1 if n >= 3 => {
+                        units[0] = "C".into();
+                        units[n - 1] = "C".into();
+                        format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,1:R3-{n}:R3$$$V2.0", units.join("."))
+                    }
+                    // Caps.
+                    2 => {
+                        units.insert(0, "[ac]".into());
+                        if r.below(2) == 0 {
+                            units.push("[am]".into())
+                        }
+                        format!("PEPTIDE1{{{}}}$$$$V2.0", units.join("."))
+                    }
+                    // A BLOB on a cysteine.
+                    3 => {
+                        units[n - 1] = "C".into();
+                        format!("PEPTIDE1{{{}}}|BLOB1{{Bead}}$PEPTIDE1,BLOB1,{n}:R3-?:?$$$V2.0", units.join("."))
+                    }
+                    _ => format!("PEPTIDE1{{{}}}$$$$V2.0", units.join(".")),
+                }
+            }
+            _ => {
+                let n = 1 + r.below(6);
+                let dna = r.below(2) == 0;
+                let parts: Vec<String> = (0..n)
+                    .map(|k| {
+                        let sugar = if dna { "[dR]" } else { sugars[r.below(sugars.len())] };
+                        let base = bases[r.below(bases.len())];
+                        let link = if k + 1 < n { links[r.below(links.len())] } else { "" };
+                        format!("{sugar}({base}){link}")
+                    })
+                    .collect();
+                format!("RNA1{{{}}}$$$$V2.0", parts.join("."))
+            }
+        };
+        let what = format!("round {round}: {helm}");
+        let Ok((d, true)) = crate::residue_lib::paste(&helm, &Doc::default()) else { continue };
+        let want = crate::biopolymer::helm_text(&d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let f = crate::labels::expanded(&d).analyze().formula();
+        let xml = d.cdxml();
+        if xml.contains("NodeType=\"Monomer\"") {
+            monomer_form += 1
+        }
+        let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 4_000_000 };
+        let doc = roxmltree::Document::parse_with_options(&xml, opts).unwrap();
+        for n in doc.descendants().filter(|n| n.is_element() && *n != doc.root_element()) {
+            assert!(n.attributes().all(|a| !a.name().starts_with("Bondpaper")), "{what}: {}", n.tag_name().name());
+        }
+        for (how, back) in [
+            ("cdxml", Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}"))),
+            ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"))),
+        ] {
+            assert_eq!(crate::biopolymer::helm_text(&back).as_deref(), Ok(want.as_str()), "{what}: {how}");
+            assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what}: {how}");
+            assert_eq!(back.atoms.len(), d.atoms.len(), "{what}: {how}");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(monomer_form * 4 >= rounds * 3, "only {monomer_form} of {rounds} in the monomer form");
+}
+
+/// R16-2 (E1): random drawings with heteroatom labels, moved anywhere and
+/// in either style: the EMF's label outlines stay on their atoms and inside
+/// the frame (`FUZZ_R16_2` rounds, default 40).
+#[test]
+fn r16_2_emf_labels_follow_their_atoms() {
+    let pool = ["O", "N", "Cl", "Br", "S", "F", "I"];
+    let mut r = Rng(0x16_2e_f1);
+    let rounds: usize = std::env::var("FUZZ_R16_2").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    for round in 0..rounds {
+        let len = 2 + r.below(6);
+        let mut smiles = String::new();
+        for i in 0..len {
+            smiles.push('C');
+            if r.below(2) == 0 && i + 1 < len {
+                smiles += &format!("({})", pool[r.below(pool.len())]);
+            }
+        }
+        smiles += pool[r.below(pool.len())];
+        let mut d = Doc::from_smiles(&smiles).unwrap();
+        let shift = vec2(r.below(2000) as f32 - 1000., r.below(2000) as f32 - 1000.);
+        for a in &mut d.atoms {
+            a.p += shift;
+        }
+        if r.below(2) == 0 {
+            crate::docstyle::apply_preset(&mut d, crate::docstyle::preset("ACS Document 1996").unwrap());
+        }
+        let labels = d.atoms.iter().filter(|a| a.e != "C").count();
+        let emf = d.emf(r.below(2) == 0).unwrap();
+        assert_eq!(crate::tests_r16_2::labels_sit_on_their_atoms(&d, &emf), labels, "round {round}: {smiles}");
+    }
+}
+
+/// R16-4 (`FUZZ_R16_4`, default 300 rounds): random Structure menus
+/// (shuffled commands, submenus, separators and context actions) through
+/// `menu_fit::arrange` keep every command exactly once, open each group as
+/// a submenu, and leave no leading, trailing or doubled separator; random
+/// editors' real menus keep every command of their `commands::TABLE` rows.
+#[test]
+fn r16_4_menu_regrouping_keeps_every_command() {
+    use crate::commands::{menu_of, Cmd, Menu, TABLE};
+    use crate::menus::{flat_cmds, menu_layout, Act, Item};
+    let rounds: usize = std::env::var("FUZZ_R16_4").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut r = Rng(0x5eed_1604);
+    let pool: Vec<Cmd> = TABLE.iter().map(|row| row.0).filter(|&c| menu_of(c) == Menu::Structure).collect();
+    let sorted = |v: Vec<Cmd>| {
+        let mut v: Vec<String> = v.into_iter().map(|c| format!("{c:?}")).collect();
+        v.sort();
+        v
+    };
+    for round in 0..rounds {
+        let mut v = vec![];
+        for _ in 0..r.below(40) {
+            v.push(match r.below(6) {
+                0 => Item::Sep,
+                1 => Item::Sub(["Biopolymer", "Reaction Numbering", "Query", "Other"][r.below(4)], vec![Item::Cmd(pool[r.below(pool.len())])], true),
+                2 => Item::Act { text: "R-Logic…".into(), act: Act::RLogic, on: None, enabled: true },
+                _ => Item::Cmd(pool[r.below(pool.len())]),
+            })
+        }
+        let before = sorted(flat_cmds(&v));
+        let mut after = v.clone();
+        crate::menu_fit::arrange(Menu::Structure, &mut after);
+        assert_eq!(sorted(flat_cmds(&after)), before, "round {round}: {v:?}");
+        assert!(after.first() != Some(&Item::Sep) && after.last() != Some(&Item::Sep), "round {round}");
+        assert!(after.windows(2).all(|w| !(w[0] == Item::Sep && w[1] == Item::Sep)), "round {round}");
+        // Regrouping twice changes nothing more than the first time did,
+        // apart from groups nested inside themselves, which never happens.
+        let mut again = after.clone();
+        crate::menu_fit::arrange(Menu::Structure, &mut again);
+        assert_eq!(sorted(flat_cmds(&again)), before, "round {round}");
+        // Other menus are left alone.
+        let mut other = v.clone();
+        crate::menu_fit::arrange(Menu::Edit, &mut other);
+        assert_eq!(other, v);
+    }
+    // Real menus of random editors.
+    for round in 0..(rounds / 30).max(3) {
+        let mut e = Editor::default();
+        for k in 0..r.below(4) {
+            let a = e.doc.add(vec2(60. * k as f32, 0.), "C");
+            let b = e.doc.add(vec2(60. * k as f32 + 40., 10.), "O");
+            e.doc.link(a, b, 1);
+        }
+        random_selection(&mut r, &mut e);
+        for menu in Menu::ALL {
+            let cmds = flat_cmds(&menu_layout(&e, menu));
+            for row in TABLE.iter().filter(|row| menu_of(row.0) == menu && row.0 != Cmd::ZoomOther) {
+                assert!(cmds.contains(&row.0), "round {round}: {:?} left the {} menu", row.0, menu.title());
+            }
+        }
+    }
+}
+
+/// R16-3 fuzz: random peptides (standard residues, D forms, Aib, Nle, an
+/// acetyl cap), random per-residue style toggles (a residue, a selection,
+/// a terminus, nothing picked), per-residue Show Residue ID from the residue
+/// menu and Structure ▸ Biopolymer, document defaults changed, and undo.
+/// Each step keeps the molecule, is one undo step, and what each residue
+/// shows (code or name, number) survives CDXML, CDX, .bond and the
+/// text-label form.
+#[test]
+fn r16_3_per_residue_display_round_trips() {
+    use crate::bio_display::{BioAct, Field};
+    use crate::biopoly;
+    let rounds: usize = std::env::var("FUZZ_R16_3").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let mut r = Rng(0x16_3d15);
+    const LABELS: &[&str] = &["Ala", "Gly", "Leu", "Phe", "Cys", "Lys", "Ser", "D-Ala", "D-Phe", "Aib", "Nle"];
+    let ctx = Context::default();
+    let shows = |d: &Doc| -> Vec<Vec<(String, String)>> {
+        biopoly::chains(d)
+            .iter()
+            .map(|c| c.residues.iter().map(|&i| (crate::residue_lib::shown(d, i).unwrap_or_else(|| d.atoms[i].e.clone()), d.atoms[i].number.text.clone())).collect())
+            .collect()
+    };
+    for round in 0..rounds {
+        let n = 2 + r.below(9);
+        let labels: Vec<String> = (0..n).map(|_| LABELS[r.below(LABELS.len())].to_string()).collect();
+        let what = format!("round {round}: {labels:?}");
+        let helm = format!(
+            "PEPTIDE1{{{}{}}}$$$$V2.0",
+            if r.below(3) == 0 { "[ac]." } else { "" },
+            labels
+                .iter()
+                .map(|l| {
+                    let m = crate::residue_lib::monomer_of(l).unwrap();
+                    if m.symbol.chars().count() == 1 { m.symbol.clone() } else { format!("[{}]", m.symbol) }
+                })
+                .collect::<Vec<_>>()
+                .join(".")
+        );
+        let mut e = Editor::default();
+        if e.paste_text(Cmd::PasteHelm, &helm).is_err() {
+            continue;
+        }
+        e.selection = Default::default();
+        let f0 = e.doc.analyze().formula();
+        for step in 0..1 + r.below(7) {
+            let Some(c) = biopoly::chains(&e.doc).first().cloned() else { break };
+            let pick = c.residues[r.below(c.len())];
+            let before = e.doc.clone();
+            e.selection = Default::default();
+            e.error = None;
+            let op = r.below(8);
+            let what = format!("{what} op {op}");
+            match op {
+                0 => {
+                    e.selection.atoms = vec![pick];
+                    e.exec(Cmd::BioToggleStyle, &ctx);
+                }
+                1 => {
+                    e.selection.atoms = c.residues.iter().copied().filter(|_| r.below(2) == 0).collect();
+                    e.exec(Cmd::BioToggleStyle, &ctx);
+                }
+                2 => {
+                    e.selection.atoms = c.n_term.into_iter().collect();
+                    e.exec(Cmd::BioToggleStyle, &ctx);
+                }
+                3 => {
+                    e.exec(Cmd::BioToggleStyle, &ctx);
+                }
+                4 => e.bio_act(BioAct::Toggle(pick, Field::ResidueIds)),
+                5 => {
+                    if r.below(2) == 0 {
+                        e.selection.atoms = vec![pick];
+                    }
+                    e.exec(Cmd::BioResidueIds, &ctx);
+                }
+                6 => {
+                    let old = e.doc.display.bio.clone();
+                    let mut d = e.doc.clone();
+                    d.display.bio.one_letter = r.below(2) == 0;
+                    d.display.bio.number_blocks = r.below(3) == 0;
+                    d.display.bio.block_count = 1 + r.below(4) as u8;
+                    crate::bio_display::doc_changed(&mut d, &old);
+                    e.change(d)
+                }
+                _ => e.bio_act(BioAct::Toggle(pick, Field::BlockNumbers)),
+            }
+            assert!(e.error.is_none(), "{what} step {step}: {:?}", e.error);
+            let d = e.doc.clone().validate().unwrap_or_else(|err| panic!("{what} step {step}: {err}"));
+            assert_eq!(d.analyze().formula(), f0, "{what} step {step}");
+            let want = shows(&d);
+            let text_label = crate::monomer_write::text_label_form(|| d.cdxml());
+            for (how, back) in [
+                ("cdxml", Doc::parse(&d.cdxml(), "cdxml").unwrap_or_else(|err| panic!("{what} step {step}: {err}"))),
+                ("cdx", Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|err| panic!("{what} step {step}: {err}"))),
+                ("bond", Doc::parse(&serde_json::to_string(&d).unwrap(), "bond").unwrap_or_else(|err| panic!("{what} step {step}: {err}"))),
+                ("text-label", Doc::parse(&text_label, "cdxml").unwrap_or_else(|err| panic!("{what} step {step}: {err}"))),
+            ] {
+                assert_eq!(back.analyze().formula(), f0, "{what} step {step}: {how}");
+                assert_eq!(shows(&back), want, "{what} step {step}: {how}");
+            }
+            // One undo step back.
+            if e.doc != before && r.below(3) == 0 {
+                e.exec(Cmd::Undo, &ctx);
+                assert_eq!(e.doc, before, "{what} step {step}: undo");
+            }
+        }
+    }
+}
+
+/// R16-5 (`FUZZ_R16_5`, default 120 rounds): random page counts in a
+/// ChemDraw page (0, 1…99, above the maximum, above 255, signs, junk) read
+/// within 1…`print::MAX_PAGES`, a file whose count is in range resaves it
+/// unchanged, and random HELM with repeat ranges, counts and `?` never
+/// panics: a range is always refused with its message, and a chain with `?`
+/// is never written as monomer nodes yet reads back to the same HELM.
+#[test]
+fn r16_5_page_counts_ranges_and_unknowns_never_panic() {
+    let rounds: usize = std::env::var("FUZZ_R16_5").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let mut r = Rng(0x5eed_1605);
+    let base = Doc::from_smiles("CC(=O)O").unwrap().cdxml();
+    assert!(base.contains(r#"WidthPages="1""#) && base.contains(r#"HeightPages="1""#), "{base}");
+    let max = crate::print::MAX_PAGES;
+    let (mut big, mut unknowns) = (0, 0);
+    for round in 0..rounds {
+        let pick = |r: &mut Rng| -> String {
+            match r.below(6) {
+                0 => "0".into(),
+                1 => (1 + r.below(usize::from(max))).to_string(),
+                2 => (usize::from(max) + 1 + r.below(150)).to_string(),
+                3 => (256 + r.below(70_000)).to_string(),
+                4 => format!("-{}", r.below(40)),
+                _ => ["", " 12 ", "3.5", "x", "1e2"][r.below(5)].into(),
+            }
+        };
+        let (w, h) = (pick(&mut r), pick(&mut r));
+        let xml = base
+            .replacen(r#"WidthPages="1""#, &format!(r#"WidthPages="{w}""#), 1)
+            .replacen(r#"HeightPages="1""#, &format!(r#"HeightPages="{h}""#), 1);
+        let Ok(d) = Doc::parse(&xml, "cdxml") else { continue };
+        assert!((1..=max).contains(&d.print.across) && (1..=max).contains(&d.print.down), "round {round}: {w} {h}");
+        assert!(d.print.valid(), "round {round}");
+        big += usize::from(d.print.across > 10 || d.print.down > 10);
+        let back = Doc::parse(&d.cdxml(), "cdxml").unwrap();
+        assert_eq!((back.print.across, back.print.down), (d.print.across, d.print.down), "round {round}: {w} {h}");
+        let _ = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap();
+        // HELM with ranges, counts and unknowns.
+        let units = ["A", "G", "C", "[dA]", "?", "K"];
+        let mut seq: Vec<String> = (0..1 + r.below(5)).map(|_| units[r.below(units.len())].to_string()).collect();
+        let range = r.below(3) == 0;
+        if range {
+            let k = r.below(seq.len());
+            let a = 1 + r.below(3);
+            seq[k] = format!("({})'{}-{}'", seq[k], a, a + 1 + r.below(3));
+        } else if r.below(3) == 0 {
+            let k = r.below(seq.len());
+            seq[k] = format!("({})'{}'", seq[k], 1 + r.below(3));
+        }
+        let h = format!("PEPTIDE1{{{}}}$$$$V2.0", seq.join("."));
+        match crate::residue_lib::paste(&h, &Doc::default()) {
+            Err(e) => assert!(!range || e.contains("is a range"), "round {round}: {h}: {e}"),
+            Ok((d, _)) => {
+                assert!(!range, "round {round}: {h} drew a range");
+                let Ok(copied) = crate::biopolymer::helm_text(&d) else { continue };
+                let xml = d.cdxml();
+                if copied.contains('?') {
+                    unknowns += 1;
+                    assert!(!xml.contains(r#"NodeType="Monomer""#), "round {round}: {h}");
+                }
+                let again = Doc::parse(&xml, "cdxml").unwrap();
+                assert_eq!(crate::biopolymer::helm_text(&again).ok().as_deref(), Some(copied.as_str()), "round {round}: {h}");
+            }
+        }
+    }
+    assert!(rounds < 60 || (big > 0 && unknowns > 0), "pages above 10: {big}, chains with ?: {unknowns}");
+}
+
+// ------------------------------------------------- review of round 16
+
+/// HELM edge cases for the R16-1 writer: single residues, two chains, a
+/// bridge between chains, a branch on a side chain, 5' and 3' phosphates,
+/// a ring with a bridge, two BLOBs, one BLOB on two chains, a
+/// peptide–oligo conjugate. Each pasted chain written as CDXML and CDX
+/// reads back (also in a fresh session) to the same HELM, formula and
+/// atoms, and a second save is the same file.
+#[test]
+fn review16_monomer_writer_edge_chains_round_trip() {
+    const EDGE: &[&str] = &[
+        "PEPTIDE1{A}$$$$V2.0",
+        "PEPTIDE1{[dA]}$$$$V2.0",
+        "PEPTIDE1{A.G}|PEPTIDE2{K.L}$$$$V2.0",
+        "PEPTIDE1{A.C}|PEPTIDE2{G.C}$PEPTIDE1,PEPTIDE2,2:R3-2:R3$$$V2.0",
+        "PEPTIDE1{K.A}|PEPTIDE2{G}$PEPTIDE1,PEPTIDE2,1:R3-1:R1$$$V2.0",
+        "PEPTIDE1{C.A.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3|PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0",
+        "PEPTIDE1{A.G.L}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0",
+        "PEPTIDE1{[ac].A}$$$$V2.0",
+        "PEPTIDE1{A.[am]}$$$$V2.0",
+        "PEPTIDE1{[ac].K.[am]}$$$$V2.0",
+        "PEPTIDE1{A.G}|BLOB1{Bead}|BLOB2{Resin}$PEPTIDE1,BLOB1,2:R2-?:?|PEPTIDE1,BLOB2,1:R1-?:?$$$V2.0",
+        "PEPTIDE1{A.C}|PEPTIDE2{G.C}|BLOB1{Bead}$PEPTIDE1,BLOB1,2:R3-?:?|PEPTIDE2,BLOB1,2:R3-?:?$$$V2.0",
+        "PEPTIDE1{A.G.K}|RNA1{R(A)P.R(C)}$PEPTIDE1,RNA1,3:R3-1:R1$$$V2.0",
+        "RNA1{R(A)}$$$$V2.0",
+        "RNA1{P.R(A)P.R(C)}$$$$V2.0",
+        "RNA1{R(A)P.R(C)P}$$$$V2.0",
+        "RNA1{R(A)P.R(C)}|RNA2{R(G)P.R(U)}$$$$V2.0",
+        "RNA1{[dR](A)P.[dR](C)}|PEPTIDE1{A.G}$$$$V2.0",
+        "RNA1{R(A)P.R(C)P.R(G)}$RNA1,RNA1,7:R2-1:R1$$$V2.0",
+        "PEPTIDE1{C.C}$PEPTIDE1,PEPTIDE1,1:R3-2:R3$$$V2.0",
+    ];
+    crate::monomer_libs::reset_test_state();
+    let mut monomer_form = 0;
+    for &h in EDGE {
+        crate::monomer_libs::reset_test_state();
+        let Ok((d, _)) = crate::residue_lib::paste(h, &Doc::default()) else { continue };
+        let Ok(want) = crate::biopolymer::helm_text(&d) else { continue };
+        let f = crate::labels::expanded(&d).analyze().formula();
+        let xml = d.cdxml();
+        monomer_form += usize::from(xml.contains(r#"NodeType="Monomer""#));
+        let cdx = d.to_cdx().unwrap();
+        for how in ["cdxml", "cdx"] {
+            crate::monomer_libs::reset_test_state();
+            let back = if how == "cdx" { Doc::from_cdx(&cdx) } else { Doc::parse(&xml, "cdxml") }.unwrap_or_else(|e| panic!("{h} ({how}): {e}"));
+            assert_eq!(crate::biopolymer::helm_text(&back).as_deref(), Ok(want.as_str()), "{h} ({how})");
+            assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{h} ({how})");
+            assert_eq!(back.atoms.len(), d.atoms.len(), "{h} ({how})");
+            assert_eq!(back.bonds.len(), d.bonds.len(), "{h} ({how})");
+            // Saves settle: a coordinate computed inside a monomer node can
+            // round once more (1e-4) on the first resave, never after.
+            let once = Doc::parse(&back.cdxml(), "cdxml").unwrap().cdxml();
+            let twice = Doc::parse(&once, "cdxml").unwrap().cdxml();
+            let at = once.bytes().zip(twice.bytes()).position(|(a, b)| a != b).unwrap_or(once.len().min(twice.len()));
+            assert!(once == twice, "{h} ({how}): a second save differs:\n{}\n---\n{}", &once[at.saturating_sub(300)..(at + 300).min(once.len())], &twice[at.saturating_sub(300)..(at + 300).min(twice.len())]);
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(monomer_form >= 12, "only {monomer_form} edge chains in the monomer form");
+}
+
+/// Edits after a paste (move, delete a residue, delete a terminus, change
+/// a residue's label, bond a plain atom to a residue, undo) never write a
+/// fragment that reads back as another molecule: the expanded formula of
+/// what was written is what was drawn, through CDXML and CDX.
+#[test]
+fn review16_edited_chains_save_as_what_is_drawn() {
+    let mut r = Rng(0x16_e1);
+    let rounds: usize = std::env::var("FUZZ_R16_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(80);
+    let pool = [
+        "PEPTIDE1{A.C.D.E.F.G}$$$$V2.0",
+        "PEPTIDE1{[ac].A.G.L.[am]}$$$$V2.0",
+        "PEPTIDE1{C.[dA].K.C}$PEPTIDE1,PEPTIDE1,1:R3-4:R3$$$V2.0",
+        "PEPTIDE1{G.A.F.L}$PEPTIDE1,PEPTIDE1,4:R2-1:R1$$$V2.0",
+        "RNA1{[dR](A)P.[dR](C)P.[dR](G)}$$$$V2.0",
+        "RNA1{R(A)[sP].R(U)P.R(G)}$$$$V2.0",
+        "PEPTIDE1{A.G.C}|BLOB1{Bead}$PEPTIDE1,BLOB1,3:R3-?:?$$$V2.0",
+    ];
+    crate::monomer_libs::reset_test_state();
+    for round in 0..rounds {
+        let h = pool[r.below(pool.len())];
+        let Ok((mut d, _)) = crate::residue_lib::paste(h, &Doc::default()) else { continue };
+        let mut what = format!("round {round}: {h}");
+        for _ in 0..1 + r.below(3) {
+            if d.atoms.is_empty() {
+                break;
+            }
+            let i = r.below(d.atoms.len());
+            match r.below(6) {
+                0 => d.atoms[i].p += vec2(r.f(-30., 30.), r.f(-30., 30.)),
+                1 => {
+                    what += &format!(" delete {}", d.atoms[i].e);
+                    let mut e = Editor { doc: d.clone(), ..Default::default() };
+                    e.selection.atoms = vec![i];
+                    e.delete();
+                    d = e.doc;
+                }
+                // (A BLOB keeps its name here: renaming one is
+                // `review16_a_blob_named_like_an_element_stays_a_blob`.)
+                2 if !d.atoms[i].extra.blob => {
+                    let l = ["Gly", "Ala", "D-Ala", "Xyz", "OH", "H", "NH2", "Ac", "dA", "C"][r.below(10)];
+                    what += &format!(" relabel {}→{l}", d.atoms[i].e);
+                    d.atoms[i].e = l.into();
+                }
+                2 => {}
+                3 => {
+                    let p = d.atoms[i].p + vec2(0., 40.);
+                    let c = d.add(p, "C");
+                    d.link(i, c, 1);
+                    what += &format!(" bond C to {}", d.atoms[c.min(i)].e);
+                }
+                4 => {
+                    if let Some(k) = (!d.bonds.is_empty()).then(|| r.below(d.bonds.len())) {
+                        what += " delete a bond";
+                        let mut e = Editor { doc: d.clone(), ..Default::default() };
+                        e.selection.bonds = vec![k];
+                        e.delete();
+                        d = e.doc;
+                    }
+                }
+                _ => {
+                    if let Some(k) = (!d.bonds.is_empty()).then(|| r.below(d.bonds.len())) {
+                        d.bonds[k].2 = 2;
+                        what += " double a bond";
+                    }
+                }
+            }
+        }
+        let Ok(d) = d.validate() else { continue };
+        let f = crate::labels::expanded(&d).analyze().formula();
+        let xml = d.cdxml();
+        let back = Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what}: cdxml");
+        assert_eq!(back.atoms.len(), d.atoms.len(), "{what}: cdxml");
+        let back = Doc::from_cdx(&d.to_cdx().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what}: cdx");
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Mutation fuzz of Bondpaper's own monomer-node files (CDXML text and CDX
+/// bytes): hostile values in the monomer attributes and object tags,
+/// swapped node and connection types, cut files, flipped bytes. Reading
+/// never panics or hangs, and whatever reads saves and reads again.
+#[test]
+fn review16_damaged_monomer_node_files_never_panic() {
+    let mut r = Rng(0x16_da_3a);
+    let rounds: usize = std::env::var("FUZZ_R16_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(80);
+    crate::monomer_libs::reset_test_state();
+    let seeds: Vec<Doc> = [
+        "PEPTIDE1{[ac].C.[dA].K.C.[am]}$PEPTIDE1,PEPTIDE1,2:R3-5:R3$$$V2.0",
+        "RNA1{[dR](A)P.[dR](C)[sP].R(G)}$$$$V2.0",
+        "PEPTIDE1{A.G.C}|BLOB1{Bead}$PEPTIDE1,BLOB1,3:R3-?:?$$$V2.0",
+        "PEPTIDE1{G.A.F}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0",
+    ]
+    .iter()
+    .map(|h| crate::residue_lib::paste(h, &Doc::default()).unwrap().0)
+    .collect();
+    let texts: Vec<String> = seeds.iter().map(|d| d.cdxml()).collect();
+    let cdxs: Vec<Vec<u8>> = seeds.iter().map(|d| d.to_cdx().unwrap()).collect();
+    for t in &texts {
+        assert!(t.contains(r#"NodeType="Monomer""#));
+    }
+    const HOSTILE: &[&str] = &[
+        "", "0", "-1", "99999999", "4294967296", "1e30", "NaN", "R9", "R0", "R1 H,R1 OH,", "R255 H,", "x", "&amp;", "Peptide", "RNA", "Terminus",
+        "UnlinkedBranch", "Monomer", "Fragment", "Bridged", "Cyclic", "Staggered", "Linear", "1 1 1 1", "2 2", "&lt;CDXML&gt;", "C(", "[*:1]C[*:1]",
+    ];
+    const NAMES: &[&str] = &[
+        "NodeType", "ExternalConnectionType", "ExternalConnectionNum", "ConnectionOrder", "BondOrdering", "Connectivity", "ResidueID", "ShowResidueID",
+        "Value", "Name", "TagType", "B", "E", "Element", "id", "p", "SequenceType",
+    ];
+    let check = |what: &str, d: Doc| {
+        let t = std::time::Instant::now();
+        let xml = d.cdxml();
+        let _ = d.to_cdx();
+        let _ = crate::biopolymer::helm_text(&d);
+        let _ = Doc::parse(&xml, "cdxml").unwrap_or_else(|e| panic!("{what}: a save does not read: {e}"));
+        assert!(t.elapsed().as_secs() < 20, "{what}: {:?}", t.elapsed());
+    };
+    for round in 0..rounds {
+        let k = r.below(texts.len());
+        let mut x = texts[k].clone();
+        for _ in 0..1 + r.below(4) {
+            match r.below(4) {
+                0 | 1 => {
+                    // A hostile value for some attribute.
+                    let name = NAMES[r.below(NAMES.len())];
+                    let key = format!(" {name}=\"");
+                    let hits: Vec<usize> = x.match_indices(&key).map(|m| m.0).collect();
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    let at = hits[r.below(hits.len())] + key.len();
+                    let end = at + x[at..].find('"').unwrap();
+                    x.replace_range(at..end, HOSTILE[r.below(HOSTILE.len())]);
+                }
+                2 => {
+                    // Drop an element's text span.
+                    let n = x.len();
+                    let a = r.below(n);
+                    let b = (a + r.below(400)).min(n);
+                    if x.is_char_boundary(a) && x.is_char_boundary(b) {
+                        x.replace_range(a..b, "");
+                    }
+                }
+                _ => {
+                    // Duplicate a monomer node.
+                    if let Some(a) = x.find(r#"<n id=""#) {
+                        if let Some(len) = x[a..].find("</n>") {
+                            let piece = x[a..a + len + 4].to_string();
+                            x.insert_str(a, &piece);
+                        }
+                    }
+                }
+            }
+        }
+        let what = format!("round {round} (cdxml {k})");
+        let t = std::time::Instant::now();
+        if let Ok(d) = Doc::parse(&x, "cdxml") {
+            check(&what, d);
+        }
+        assert!(t.elapsed().as_secs() < 30, "{what}: {:?}", t.elapsed());
+        // CDX bytes.
+        let mut b = cdxs[r.below(cdxs.len())].clone();
+        for _ in 0..1 + r.below(8) {
+            let i = r.below(b.len());
+            match r.below(3) {
+                0 => b[i] = r.below(256) as u8,
+                1 => b[i] ^= 1 << r.below(8),
+                _ => b.truncate(i.max(22)),
+            }
+        }
+        let what = format!("round {round} (cdx)");
+        let t = std::time::Instant::now();
+        if let Ok(d) = Doc::from_cdx(&b) {
+            check(&what, d);
+        }
+        assert!(t.elapsed().as_secs() < 30, "{what}: {:?}", t.elapsed());
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// E1 with rotated, scaled and nested text, subscripts and captions: the
+/// EMF's glyph outlines lie where usvg places the text (its absolute
+/// bounding box), whatever transforms the groups around the text carry.
+#[test]
+fn review16_emf_text_follows_every_transform() {
+    let cases = [
+        r#"<text x="50" y="50" font-size="12">OH</text>"#,
+        r#"<g transform="translate(100,80)"><text x="0" y="0" font-size="12">NH<tspan baseline-shift="sub" font-size="8">2</tspan></text></g>"#,
+        r#"<g transform="translate(120,120) rotate(35)"><text x="0" y="0" font-size="14">Cl</text></g>"#,
+        r#"<g transform="translate(60,140) scale(2.5)"><g transform="rotate(-90)"><text x="0" y="0" font-size="6">Br</text></g></g>"#,
+        r#"<g transform="matrix(1,0.3,-0.2,1,30,30)"><text x="10" y="20" font-size="10">Caption text</text></g>"#,
+        r#"<text x="20" y="180" font-size="10" transform="rotate(10 20 180)">Rotated caption</text>"#,
+    ];
+    for (n, body) in cases.iter().enumerate() {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">{body}</svg>"#);
+        let tree = crate::style::parse_svg(&svg).unwrap();
+        let mut boxes = vec![];
+        fn walk(g: &resvg::usvg::Group, out: &mut Vec<resvg::usvg::Rect>) {
+            for c in g.children() {
+                match c {
+                    resvg::usvg::Node::Group(g) => walk(g, out),
+                    resvg::usvg::Node::Text(t) => out.push(t.abs_bounding_box()),
+                    _ => {}
+                }
+            }
+        }
+        walk(tree.root(), &mut boxes);
+        assert_eq!(boxes.len(), 1, "case {n}");
+        let want = boxes[0];
+        let emf = crate::emf::from_svg(&svg, 1.).unwrap();
+        // Every point of every path, in SVG units (20 twips per unit here).
+        let u32_at = |i: usize| u32::from_le_bytes(emf[i..i + 4].try_into().unwrap());
+        let i32_at = |i: usize| i32::from_le_bytes(emf[i..i + 4].try_into().unwrap());
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let mut add = |x: i32, y: i32| {
+            let q = [x as f32 / 20., y as f32 / 20.];
+            for i in 0..2 {
+                lo[i] = lo[i].min(q[i]);
+                hi[i] = hi[i].max(q[i]);
+            }
+        };
+        let mut at = u32_at(4) as usize;
+        while at + 8 <= emf.len() {
+            let (ty, size) = (u32_at(at), u32_at(at + 4) as usize);
+            match ty {
+                27 | 54 => add(i32_at(at + 8), i32_at(at + 12)),
+                5 => {
+                    for k in 0..u32_at(at + 24) as usize {
+                        add(i32_at(at + 28 + 8 * k), i32_at(at + 32 + 8 * k))
+                    }
+                }
+                _ => {}
+            }
+            at += size.max(8);
+        }
+        // usvg's box is the text's metric box (ascent to descent): the
+        // outlines lie inside it and fill most of it.
+        let tol = 1.0;
+        assert!(lo[0] < hi[0], "case {n}: nothing drawn");
+        assert!(
+            lo[0] > want.left() - tol && lo[1] > want.top() - tol && hi[0] < want.right() + tol && hi[1] < want.bottom() + tol,
+            "case {n}: EMF {lo:?}–{hi:?} outside usvg's {want:?}"
+        );
+        assert!(
+            (hi[0] - lo[0]).max(hi[1] - lo[1]) > 0.5 * want.width().max(want.height()),
+            "case {n}: EMF {lo:?}–{hi:?} much smaller than usvg's {want:?}"
+        );
+    }
+}
+
+/// Clipboard and drag formats: with or without the picture, the bitmap
+/// or the molfile, the order is ChemDraw's (CDX, MDLCT, EMF, metafile
+/// picture, bitmaps) with no text unless asked for; the OLE item list
+/// matches `formats` after its two object formats and every metafile
+/// picture item is made from the EMF.
+#[cfg(windows)]
+#[test]
+fn review16_clipboard_formats_keep_chemdraws_order() {
+    use crate::clipboard as cb;
+    let rank = |f: &str| [cb::CDX_FORMAT, cb::MOL_FORMAT, cb::EMF_FORMAT, cb::MFPICT_FORMAT, cb::DIB_FORMAT, cb::PNG_FORMAT, cb::TEXT_FORMAT].iter().position(|x| *x == f).unwrap();
+    for smiles in ["CCO", "c1ccccc1[N+](=O)[O-]", ""] {
+        let d = if smiles.is_empty() { Doc::default() } else { Doc::from_smiles(smiles).unwrap() };
+        for image in [false, true] {
+            for text in [false, true] {
+                let mut p = cb::payload(&d, true, image);
+                p.text = text;
+                let f = cb::formats(&p);
+                assert!(f.windows(2).all(|w| rank(w[0]) < rank(w[1])), "{smiles} {image} {text}: {f:?}");
+                assert_eq!(f.contains(&cb::TEXT_FORMAT), text);
+                assert_eq!(f.contains(&cb::MFPICT_FORMAT), p.emf.is_some());
+                let items = crate::ole_com::clip_items(&p);
+                let plain = if p.emf.is_some() { &items[2..] } else { &items[..] };
+                assert_eq!(plain.len(), f.len(), "{smiles} {image} {text}");
+                for (cf, item) in plain {
+                    if let crate::ole_com::ClipItem::MfPict(b) = item {
+                        assert_eq!(Some(b), p.emf.as_ref());
+                        assert_eq!(*cf, crate::ole_com::CF_METAFILEPICT);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A BLOB named like an element (a gold surface `Au`, `Si`, `C`) stays a
+/// BLOB in the text-label form too (a chain with `?`, a chain bonded to a
+/// drawn atom, a ChemDraw text-label document): it was written as a plain
+/// atom of that element and read back as gold, silicon or carbon, changing
+/// the formula and the HELM (review of round 16).
+#[test]
+fn review16_a_blob_named_like_an_element_stays_a_blob() {
+    crate::monomer_libs::reset_test_state();
+    for sym in ["Au", "Si", "C", "Bead"] {
+        let h = format!("PEPTIDE1{{A.G.C}}|BLOB1{{{sym}}}$PEPTIDE1,BLOB1,3:R3-?:?$$$V2.0");
+        let d = crate::residue_lib::paste(&h, &Doc::default()).unwrap().0;
+        let want = crate::biopolymer::helm_text(&d).unwrap();
+        let f = crate::labels::expanded(&d).analyze().formula();
+        // A drawn methyl on the alanine's terminus: not a pure chain.
+        let mut loose = d.clone();
+        let t = loose.atoms.iter().position(|a| a.e == "H").unwrap();
+        let o = loose.add(loose.atoms[t].p + vec2(0., 60.), "O");
+        let c = loose.add(loose.atoms[t].p + vec2(30., 60.), "C");
+        loose.link(o, c, 1);
+        let lf = crate::labels::expanded(&loose).analyze().formula();
+        for (how, xml, f, helm) in [
+            ("monomer form", d.cdxml(), &f, Some(&want)),
+            ("text-label form", crate::monomer_write::text_label_form(|| d.cdxml()), &f, Some(&want)),
+            ("with a loose molecule", loose.cdxml(), &lf, None),
+        ] {
+            for back in [Doc::parse(&xml, "cdxml").unwrap(), Doc::from_cdx(&crate::cdx::from_cdxml(&xml).unwrap()).unwrap()] {
+                assert_eq!(back.atoms.iter().filter(|a| a.extra.blob).count(), 1, "{sym}: {how}");
+                assert_eq!(&crate::labels::expanded(&back).analyze().formula(), f, "{sym}: {how}");
+                if let Some(w) = helm {
+                    assert_eq!(&crate::biopolymer::helm_text(&back).unwrap(), w, "{sym}: {how}");
+                }
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Per-residue display on every ChemDraw-authored sequence fixture
+/// (41a–41h, 43, 44, CDXML and CDX): random style toggles and residue IDs
+/// on random residues, termini, BLOBs and selections keep the molecule and
+/// the HELM; what each residue shows survives a save in a fresh session;
+/// undoing every step gives back the document as read, which saves as it
+/// did before (ChemDraw's own nodes kept).
+#[test]
+fn review16_per_residue_display_on_chemdraw_fixtures_undoes_cleanly() {
+    use crate::bio_display::{BioAct, Field};
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chemdraw_authored");
+    let mut r = Rng(0x16_3f_1e);
+    let ctx = Context::default();
+    let shows = |d: &Doc| -> Vec<(String, String)> {
+        crate::biopoly::chains(d)
+            .iter()
+            .flat_map(|c| c.residues.clone())
+            .map(|i| (crate::residue_lib::shown(d, i).unwrap_or_else(|| d.atoms[i].e.clone()), d.atoms[i].number.text.clone()))
+            .collect()
+    };
+    let rounds: usize = std::env::var("FUZZ_R16_REVIEW").ok().and_then(|v| v.parse().ok()).map_or(1, |n: usize| (n / 100).max(1));
+    for name in (0..rounds).flat_map(|_| ["41a_helm_dna", "41b_helm_rna", "41c_helm_peptide_bridges", "41d_helm_cyclic", "41e_helm_caps_repeat", "41f_display_per_residue", "41g_display_toggle_all", "41h_helm_inline_smiles", "43_helm_blob", "44_helm_modified_strand"]) {
+        for ext in ["cdxml", "cdx"] {
+            crate::monomer_libs::reset_test_state();
+            let bytes = std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+            let d = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), "cdxml") }.unwrap();
+            let saved = d.cdxml();
+            let f = crate::labels::expanded(&d).analyze().formula();
+            let helm = crate::biopolymer::helm_text(&d).ok();
+            let mut e = Editor { doc: d.clone(), ..Default::default() };
+            let mut steps = 0;
+            for _ in 0..6 {
+                if e.doc.atoms.is_empty() {
+                    break;
+                }
+                let pick = r.below(e.doc.atoms.len());
+                let before = e.doc.clone();
+                e.selection = Default::default();
+                e.error = None;
+                match r.below(4) {
+                    0 => {
+                        e.selection.atoms = vec![pick];
+                        e.exec(Cmd::BioToggleStyle, &ctx);
+                    }
+                    1 => {
+                        e.selection.atoms = (0..e.doc.atoms.len()).filter(|_| r.below(2) == 0).collect();
+                        e.exec(Cmd::BioToggleStyle, &ctx);
+                    }
+                    2 => e.bio_act(BioAct::Toggle(pick, Field::ResidueIds)),
+                    _ => {
+                        e.selection.atoms = vec![pick];
+                        e.exec(Cmd::BioResidueIds, &ctx);
+                    }
+                }
+                let what = format!("{name}.{ext} step {steps} (selection {:?}, pick {pick} {})", e.selection.atoms, e.doc.atoms[pick].e);
+                if e.doc != before {
+                    steps += 1;
+                }
+                assert_eq!(crate::labels::expanded(&e.doc).analyze().formula(), f, "{what}");
+                assert_eq!(crate::biopolymer::helm_text(&e.doc).ok(), helm, "{what}");
+                let want = shows(&e.doc);
+                let (xml, cdx) = (e.doc.cdxml(), e.doc.to_cdx().unwrap());
+                // Read in a fresh session (the file carries its monomers),
+                // then the session is the one the drawing was opened in
+                // again (Bondpaper's session library only grows while it
+                // runs).
+                for how in ["cdxml", "cdx"] {
+                    crate::monomer_libs::reset_test_state();
+                    let back = if how == "cdx" { Doc::from_cdx(&cdx) } else { Doc::parse(&xml, "cdxml") }.unwrap_or_else(|err| panic!("{what} {how}: {err}"));
+                    assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what} {how}");
+                    assert_eq!(shows(&back), want, "{what} {how}");
+                }
+                crate::monomer_libs::reset_test_state();
+                let _ = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), "cdxml") };
+            }
+            for _ in 0..steps {
+                e.exec(Cmd::Undo, &ctx);
+            }
+            assert_eq!(e.doc, d, "{name}.{ext}: undo all");
+            assert!(e.doc.cdxml() == saved, "{name}.{ext}: saves differently after undo");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Bondpaper's own older files (the text-label form with its root markers,
+/// as rounds before 16 wrote every chain) read to the same chain and, saved
+/// now in the monomer-node form, read back to the same HELM and formula,
+/// also in a fresh session; a user monomer the old file carried keeps its
+/// structure.
+#[test]
+fn review16_older_bondpaper_text_label_files_still_read_and_upgrade() {
+    // (Each old file is written in the session its drawing was made in: a
+    // merged monomer lives in the session's document library until saved.)
+    let old_file = |d: &Doc| {
+        let want = crate::biopolymer::helm_text(d).unwrap();
+        let f = crate::labels::expanded(d).analyze().formula();
+        (crate::monomer_write::text_label_form(|| d.cdxml()), want, f)
+    };
+    crate::monomer_libs::reset_test_state();
+    crate::tests_r15_3::install();
+    let mut files: Vec<(String, (String, String, String))> =
+        crate::tests_r16_1::CHAINS.iter().map(|h| (h.to_string(), old_file(&crate::residue_lib::paste(h, &Doc::default()).unwrap().0))).collect();
+    crate::monomer_libs::reset_test_state();
+    let (mut e, lys) = crate::tests_r14_9::methyl_lysine();
+    e.selection.atoms = vec![lys];
+    e.bio_merge();
+    assert!(e.error.is_none(), "{:?}", e.error);
+    files.push(("user monomer".into(), old_file(&e.doc)));
+    for (what, (old, want, f)) in files {
+        assert!(!old.contains(r#"ExternalConnectionType="RNA""#), "{what}: an old file");
+        let session = || {
+            crate::monomer_libs::reset_test_state();
+            if what != "user monomer" {
+                crate::tests_r15_3::install();
+            }
+        };
+        session();
+        let read = Doc::parse(&old, "cdxml").unwrap();
+        assert_eq!(crate::biopolymer::helm_text(&read).as_deref(), Ok(want.as_str()), "{what}: old file read");
+        assert_eq!(crate::labels::expanded(&read).analyze().formula(), f, "{what}: old file read");
+        let now = read.cdxml();
+        let cdx = read.to_cdx().unwrap();
+        assert!(now.contains(r#"NodeType="Monomer""#), "{what}: resaved in the monomer form");
+        session();
+        for back in [Doc::parse(&now, "cdxml").unwrap(), Doc::from_cdx(&cdx).unwrap()] {
+            assert_eq!(crate::biopolymer::helm_text(&back).as_deref(), Ok(want.as_str()), "{what}: upgraded");
+            assert_eq!(crate::labels::expanded(&back).analyze().formula(), f, "{what}: upgraded");
+        }
+    }
+    crate::monomer_libs::reset_test_state();
 }
