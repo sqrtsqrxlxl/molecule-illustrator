@@ -8613,7 +8613,9 @@ fn review17_strand_layout_at_extreme_sizes_and_lengths() {
             let mut d = e.doc.clone();
             let _ = crate::biopoly::clean_up(&mut d);
             let _ = d.cdxml();
-            assert!(t.elapsed().as_secs() < 20, "size {size}: clean up {:?}", t.elapsed());
+            // R23-0: about 1 s unloaded for the 100-mer (was 1.5–4 s, over
+            // 20 s under the parallel suite).
+            assert!(t.elapsed().as_secs() < 10, "size {size}: clean up {:?}", t.elapsed());
             assert!(d.atoms.iter().all(|a| a.p.x.is_finite() && a.p.y.is_finite()) || !size.is_finite() || size > 1e6, "size {size}: non-finite positions");
             if (1. ..=72.).contains(&size) && helm.len() < 400 {
                 assert_eq!(crate::strand_layout::overlaps(&d), vec![], "{helm} size {size}");
@@ -11460,4 +11462,323 @@ fn review22_four_ligand_heteroatom_centres_are_never_written_first() {
     }
     // A first carbon or silicon centre is written as before.
     assert_eq!(Doc::from_smiles("[C@@](F)(O)(C)CC").unwrap().smiles().unwrap(), "[C@@](F)(O)(C)CC");
+}
+
+/// Review of round 23 (R23-0): random strands (LNA, MOE, 2'-OMe, DNA and
+/// RNA units, phosphorothioates) and peptides (linear, head-to-tail and
+/// disulfide rings) pasted at random label sizes and cleaned up expand to
+/// the same layout, bit for bit, whether `expansion_layout::flip_branches`
+/// keeps its grid, branches and clash scan between rounds or rebuilds them
+/// every round as before; their CDXML is the same either way, and a second
+/// CDXML (the label nodes' expansion now made only when needed) is the same
+/// as the first. `FUZZ_R23_0` sets the rounds (24 by default).
+#[test]
+fn review23_kept_flip_state_changes_no_expansion_layout() {
+    crate::monomer_libs::reset_test_state();
+    crate::tests_r15_3::install();
+    let rounds: usize = std::env::var("FUZZ_R23_0").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+    let nucleotides = ["[LR](A)[sP]", "[LR](G)P", "[MOE]([5meC])P", "[MOE](T)[sP]", "R(U)[sP]", "[dR](T)P", "[mR](G)P", "R(A)P", "[dR](C)[sP]"];
+    let residues = ["A", "G", "L", "K", "F", "[dA]", "[Aib]", "P", "S", "V", "W", "Y"];
+    let sizes = [0.0f32, 0.01, 1., 7., 10., 14., 72., 400., f32::NAN, 1e7, 1e30];
+    let mut g = Rng(0x2323_0000);
+    let (mut laid, mut compared) = (0, 0);
+    for round in 0..rounds {
+        let helm = match g.below(3) {
+            0 => {
+                let n = 2 + g.below(14);
+                let mut u: Vec<&str> = (0..n).map(|_| nucleotides[g.below(nucleotides.len())]).collect();
+                u.push(["R(A)", "[LR](T)", "[dR](G)"][g.below(3)]);
+                format!("RNA1{{{}}}$$$$V2.0", u.join("."))
+            }
+            1 => {
+                let n = 5 + g.below(10);
+                let u: Vec<&str> = (0..n).map(|_| residues[g.below(residues.len())]).collect();
+                format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,{n}:R2-1:R1$$$V2.0", u.join("."))
+            }
+            _ => {
+                let n = 4 + g.below(10);
+                let mut u: Vec<&str> = (0..n).map(|_| residues[g.below(residues.len())]).collect();
+                let (a, b) = (g.below(n / 2), n / 2 + g.below(n - n / 2));
+                u[a] = "C";
+                u[b] = "C";
+                format!("PEPTIDE1{{{}}}$PEPTIDE1,PEPTIDE1,{}:R3-{}:R3$$$V2.0", u.join("."), a + 1, b + 1)
+            }
+        };
+        let size = sizes[g.below(sizes.len())];
+        let Some(mut d) = crate::tests_r23_0::pasted(&helm, size) else { continue };
+        let _ = crate::biopoly::clean_up(&mut d);
+        let fast = crate::expansion_layout::with_reference(false, || crate::residue_export::configured(&d).map(|x| crate::tests_r23_0::exact(&x.0)));
+        let slow = crate::expansion_layout::with_reference(true, || crate::residue_export::configured(&d).map(|x| crate::tests_r23_0::exact(&x.0)));
+        assert_eq!(fast, slow, "round {round} {helm} size {size}: expansion layout");
+        laid += usize::from(fast.is_some());
+        let a = crate::expansion_layout::with_reference(false, || d.cdxml());
+        let b = crate::expansion_layout::with_reference(true, || d.cdxml());
+        assert!(a == b, "round {round} {helm} size {size}: CDXML");
+        assert!(d.cdxml() == a, "round {round} {helm} size {size}: second CDXML");
+        compared += 1;
+    }
+    eprintln!("R23-0 fuzz: {compared} compared, {laid} expanded");
+    assert!(compared * 2 >= rounds, "{compared} of {rounds}");
+    crate::monomer_libs::reset_test_state();
+}
+
+/// R23-1 (X9d) fuzz: random chains of one to four inline residues (no
+/// library residue), with or without `[ac]` / `[am]` (one residue only
+/// between both caps), pasted: each copies back as its units and InChI, is
+/// saved as one `Monomer` node per HELM unit and nothing else, and its
+/// CDXML and CDX reopen as the same HELM, InChI and formula and save in the
+/// same form again. Random N-acyl amino amides and acids that are no capped
+/// residue (another acyl, an ester or N-alkyl amide end, a β-amine, one
+/// cap only) are never saved as monomers. `FUZZ_R23_1` sets the rounds (40
+/// by default).
+#[test]
+fn review23_inline_only_chains_save_as_monomer_nodes() {
+    use crate::tests_r21_1::{copied, HCHA, NME_ALA, NME_GLN, NME_LEU};
+    let rounds: usize = std::env::var("FUZZ_R23_1").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let units = |helm: &str| -> Vec<String> {
+        let h = crate::helm::Helm::parse(helm).unwrap();
+        h.polymers[0].expanded(crate::helm_build::MAX_MONOMERS).unwrap().iter().map(|e| if e.id.contains("[*:") { "*".into() } else { e.id.clone() }).collect()
+    };
+    let inchi = |d: &Doc| crate::inchi::inchi(d).unwrap_or_else(|e| format!("ERR {e}"));
+    let formula = |d: &Doc| crate::labels::expanded(d).analyze().formula();
+    let nodes = |d: &Doc| crate::tests_r23_1::top_nodes(&d.cdxml());
+    let inline = [NME_ALA, NME_LEU, HCHA, NME_GLN, "[CCC[C@H](N(C)[*:1])C([*:2])=O]", "[CCN([*:1])[C@@H](CC(C)C)C([*:2])=O]"];
+    let mut g = Rng(0x2323_0001);
+    let mut problems = vec![];
+    let (mut chains, mut single) = (0, 0);
+    for _ in 0..rounds {
+        let n = 1 + g.below(4);
+        let (ac, am) = if n == 1 { (true, true) } else { (g.below(2) == 0, g.below(2) == 0) };
+        let mut all = vec![];
+        if ac {
+            all.push("[ac]".to_string())
+        }
+        all.extend((0..n).map(|_| inline[g.below(inline.len())].to_string()));
+        if am {
+            all.push("[am]".to_string())
+        }
+        let helm = format!("PEPTIDE1{{{}}}$$$$V2.0", all.join("."));
+        crate::monomer_libs::reset_test_state();
+        let Ok(full) = crate::helm_build::structure(&helm, crate::monomers::global()) else {
+            problems.push(format!("{helm}: does not build"));
+            continue;
+        };
+        let want = inchi(&full);
+        let Ok((d, _)) = crate::residue_lib::paste(&helm, &Doc::default()) else {
+            problems.push(format!("{helm}: no paste"));
+            continue;
+        };
+        let h = match copied(&d) {
+            Ok(h) if units(&h) == units(&helm) && crate::helm_build::structure(&h, crate::monomers::global()).is_ok_and(|b| inchi(&b) == want) => h,
+            got => {
+                problems.push(format!("{helm}: copied as {got:?}"));
+                continue;
+            }
+        };
+        chains += 1;
+        single += usize::from(n == 1);
+        let top = nodes(&d);
+        if top.len() != all.len() || top.iter().any(|t| t != "Monomer") {
+            problems.push(format!("{helm}: saved as {top:?}"));
+        }
+        let f = formula(&d);
+        for ext in ["cdxml", "cdx"] {
+            let bytes = crate::savefmt::encode(&d, ext, true, "").unwrap();
+            crate::monomer_libs::reset_test_state();
+            let r = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), ext) };
+            match r {
+                Ok(r) if copied(&r).as_deref() == Ok(h.as_str()) && formula(&r) == f && inchi(&crate::labels::expanded(&r)) == want => {
+                    if nodes(&r).len() != all.len() {
+                        problems.push(format!("{helm} {ext}: second save {:?}", nodes(&r)));
+                    }
+                }
+                Ok(r) => problems.push(format!("{helm} {ext}: reopened as {:?} {}", copied(&r), formula(&r))),
+                Err(e) => problems.push(format!("{helm} {ext}: {e}")),
+            }
+        }
+    }
+    // Shapes that are no chain of inline residues only.
+    let starts = ["CCC(=O)N(C)", "c1ccccc1C(=O)N(C)", "CC(C)(C)OC(=O)N(C)", "CC(=O)N(C)", "CC(=O)NC", "CN"];
+    let ends = ["C(N)=O", "C(=O)NC", "C(=O)OC", "C(=O)O", "CC(N)=O"];
+    let sides = ["C", "CC(C)C", "CCC(N)=O", "C1CCCCC1"];
+    let mut small = 0;
+    for _ in 0..rounds {
+        let (s, e) = loop {
+            let (s, e) = (starts[g.below(starts.len())], ends[g.below(ends.len())]);
+            // An acetyl on an α-amino acid amide is `[ac].[X].[am]`.
+            if !(s.starts_with("CC(=O)N") && e == "C(N)=O") {
+                break (s, e);
+            }
+        };
+        let side = sides[g.below(sides.len())];
+        let smi = format!("{s}[C@@H]({side}){e}");
+        let Ok(d) = Doc::from_smiles(&smi) else { continue };
+        small += 1;
+        crate::monomer_libs::reset_test_state();
+        let top = nodes(&d);
+        if top.iter().any(|t| t == "Monomer") {
+            problems.push(format!("{smi}: saved as {top:?}"));
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(chains == rounds && single > 0 && small == rounds, "{chains} chains, {single} single, {small} small");
+}
+
+/// Review of round 23 (X9d): Copy As HELM reads many peptidomimetic drugs
+/// and protected peptides drawn as atoms as chains of inline units only
+/// (bortezomib as `[pyrazinoyl].[Phe-boroLeu]`, saquinavir, boceprevir,
+/// telaprevir); `inline_chain::inline_only` saved all of them as monomer
+/// nodes, so ChemDraw opened a drug as a biopolymer. Only chains whose
+/// every inline unit is an α-amino acid (N-alkyl or free amine at the
+/// start, `[*:2]` or a free acid at the end) are now. 40+ drugs keep their
+/// atoms, alone and together on one page (the save stays quick), and random
+/// N-acyl, N-sulfonyl, Boc and Cbz peptides with ester, nitrile, boronic,
+/// ketone, alcohol or N-alkyl amide ends are never saved as monomers; a
+/// random chain of N-alkyl amino acids with a free amine and an acid or
+/// aldehyde end (as a pasted chain ends) still is, and reopens as the same
+/// molecule. `FUZZ_R23_REVIEW` sets the rounds (200 by default).
+#[test]
+fn review23_peptidomimetic_drugs_are_never_saved_as_monomers() {
+    const DRUGS: &[(&str, &str)] = &[
+        ("bortezomib", "CC(C)C[C@@H](NC(=O)[C@H](Cc1ccccc1)NC(=O)c1cnccn1)B(O)O"),
+        ("ixazomib", "CC(C)C[C@@H](NC(=O)CNC(=O)c1cc(Cl)ccc1Cl)B(O)O"),
+        ("carfilzomib", "CC(C)C[C@H](NC(=O)[C@H](Cc1ccccc1)NC(=O)[C@H](CC(C)C)NC(=O)[C@H](CCc1ccccc1)NC(=O)CN1CCOCC1)C(=O)[C@@]1(C)CO1"),
+        ("saquinavir", "CC(C)(C)NC(=O)[C@@H]1C[C@@H]2CCCC[C@@H]2CN1C[C@@H](O)[C@H](Cc1ccccc1)NC(=O)[C@H](CC(N)=O)NC(=O)c1ccc2ccccc2n1"),
+        ("atazanavir", "COC(=O)N[C@H](C(=O)N[C@@H](Cc1ccccc1)[C@@H](O)CN(Cc1ccc(cc1)-c1ccccn1)NC(=O)[C@@H](NC(=O)OC)C(C)(C)C)C(C)(C)C"),
+        ("ritonavir", "CC(C)[C@H](NC(=O)N(C)Cc1csc(n1)C(C)C)C(=O)N[C@@H](C[C@@H](O)[C@H](Cc1ccccc1)NC(=O)OCc1cncs1)Cc1ccccc1"),
+        ("lopinavir", "CC(C)[C@H](N1CCCNC1=O)C(=O)N[C@@H](C[C@H](O)[C@H](Cc1ccccc1)NC(=O)COc1c(C)cccc1C)Cc1ccccc1"),
+        ("boceprevir", "CC(C)(C)NC(=O)N[C@H](C(=O)N1C[C@H]2[C@@H]([C@H]1C(=O)NC(CC1CCC1)C(=O)C(N)=O)C2(C)C)C(C)(C)C"),
+        ("nirmatrelvir", "CC1([C@@H]2[C@H]1[C@H](N(C2)C(=O)[C@H](C(C)(C)C)NC(=O)C(F)(F)F)C(=O)N[C@@H](C[C@@H]3CCNC3=O)C#N)C"),
+        ("sitagliptin", "N[C@@H](CC(=O)N1CCn2c(C1)nnc2C(F)(F)F)Cc1cc(F)c(F)cc1F"),
+        ("saxagliptin", "N[C@H](C(=O)N1[C@H]2C[C@H]2C[C@H]1C#N)C12CC3CC(CC(O)(C3)C1)C2"),
+        ("vildagliptin", "N#C[C@@H]1CCCN1C(=O)CNC12CC3CC(CC(O)(C3)C1)C2"),
+        ("captopril", "C[C@H](CS)C(=O)N1CCC[C@H]1C(O)=O"),
+        ("lisinopril", "NCCCC[C@H](N[C@@H](CCc1ccccc1)C(O)=O)C(=O)N1CCC[C@H]1C(O)=O"),
+        ("enalapril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1CCC[C@H]1C(O)=O"),
+        ("acetylcysteine", "CC(=O)N[C@@H](CS)C(O)=O"),
+        ("glutathione", "N[C@@H](CCC(=O)N[C@@H](CS)C(=O)NCC(O)=O)C(O)=O"),
+        ("carnosine", "NCCC(=O)N[C@@H](Cc1cnc[nH]1)C(O)=O"),
+        ("neotame", "CC(C)(C)CCN[C@@H](CC(O)=O)C(=O)N[C@@H](Cc1ccccc1)C(=O)OC"),
+        ("alitame", "C[C@@H](C(=O)NC1C(C)(C)SC1(C)C)NC(=O)[C@@H](N)CC(O)=O"),
+        ("valaciclovir", "CC(C)[C@H](N)C(=O)OCCOCn1cnc2c1nc(N)[nH]c2=O"),
+        ("ubenimex", "CC(C)C[C@H](NC(=O)[C@@H](O)[C@H](N)Cc1ccccc1)C(O)=O"),
+        ("cilastatin", "CC1(C)C[C@@H]1C(=O)N/C(=C\\CCCCSC[C@H](N)C(O)=O)C(O)=O"),
+        ("methotrexate", "CN(Cc1cnc2nc(N)nc(N)c2n1)c1ccc(cc1)C(=O)N[C@@H](CCC(O)=O)C(O)=O"),
+        ("aliskiren", "COCCCOc1cc(C[C@@H](C[C@H](N)[C@@H](O)C[C@@H](C(C)C)C(=O)NCC(C)(C)C(N)=O)C(C)C)ccc1OC"),
+        ("sacubitril", "CCOC(=O)[C@H](C)C[C@@H](Cc1ccc(cc1)-c1ccccc1)NC(=O)CCC(O)=O"),
+        ("daclatasvir", "COC(=O)N[C@@H](C(C)C)C(=O)N1CCC[C@H]1c1ncc([nH]1)-c1ccc(cc1)-c1ccc(cc1)-c1cnc([nH]1)[C@@H]1CCCN1C(=O)[C@@H](NC(=O)OC)C(C)C"),
+        ("ampicillin", "CC1(C)S[C@@H]2[C@H](NC(=O)[C@H](N)c3ccccc3)C(=O)N2[C@H]1C(O)=O"),
+        ("cefalexin", "CC1=C(N2[C@@H](SC1)[C@H](NC(=O)[C@H](N)c1ccccc1)C2=O)C(O)=O"),
+        ("thalidomide", "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"),
+        ("lacosamide", "COC[C@@H](NC(C)=O)C(=O)NCc1ccccc1"),
+        ("levetiracetam", "CC[C@H](C(N)=O)N1CCCC1=O"),
+        ("aspartame", "COC(=O)[C@H](Cc1ccccc1)NC(=O)[C@@H](N)CC(=O)O"),
+        ("mmae", "CC[C@H](C)[C@@H]([C@@H](CC(=O)N1CCC[C@H]1[C@H](OC)[C@@H](C)C(=O)N[C@H](C)[C@@H](O)c1ccccc1)OC)N(C)C(=O)[C@@H](NC(=O)[C@H](C(C)C)NC)C(C)C"),
+        ("perindopril", "CCC[C@H](N[C@@H](C)C(=O)N1[C@H]2CCCC[C@H]2C[C@H]1C(O)=O)C(=O)OCC"),
+        ("telaprevir", "CCC[C@H](NC(=O)[C@@H]1[C@H]2CCC[C@H]2CN1C(=O)[C@@H](NC(=O)[C@@H](NC(=O)c1cnccn1)C1CCCCC1)C(C)(C)C)C(=O)C(=O)NC1CC1"),
+        ("zofenopril", "C[C@H](CSC(=O)c1ccccc1)C(=O)N1C[C@H](Sc2ccccc2)C[C@H]1C(O)=O"),
+        ("bivalirudin_frag", "N[C@H](Cc1ccccc1)C(=O)N1CCC[C@H]1C(=O)N[C@@H](CCCNC(N)=N)C(=O)N1CCC[C@H]1C(O)=O"),
+        ("pomalidomide", "Nc1cccc2C(=O)N(C3CCC(=O)NC3=O)C(=O)c12"),
+        ("penicillin_g", "CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(O)=O"),
+        ("oseltamivir", "CCOC(=O)C1=C[C@@H](OC(CC)CC)[C@H](NC(C)=O)[C@@H](N)C1"),
+        ("ac_leu_nh2_like", "CC(=O)N[C@@H](CC(C)C)C(N)=O"),
+        ("nme_dipeptide_amide", "CN[C@@H](C)C(=O)N(C)[C@@H](CC(C)C)C(N)=O"),
+        ("dipeptide_ester_boc", "CC(C)(C)OC(=O)N(C)[C@@H](C)C(=O)N(C)[C@@H](CC(C)C)C(=O)OC"),
+    ];
+    crate::monomer_libs::reset_test_state();
+    let mono = |xml: &str| xml.matches(r#"NodeType="Monomer""#).count();
+    let mut bad = vec![];
+    let mut page = Doc::default();
+    for (name, smi) in DRUGS {
+        let d = Doc::from_smiles(smi).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if mono(&d.cdxml()) > 0 {
+            bad.push(format!("{name}: saved as monomers ({:?})", crate::tests_r21_1::copied(&d)));
+        }
+        let (off, dx) = (page.atoms.len(), page.bounds().1.x + 100.);
+        page.atoms.extend(d.atoms.into_iter().map(|mut a| {
+            a.p.x += dx;
+            a
+        }));
+        page.bonds.extend(d.bonds.into_iter().map(|mut b| {
+            b.0 += off;
+            b.1 += off;
+            b
+        }));
+    }
+    let t = std::time::Instant::now();
+    let xml = page.cdxml();
+    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    assert_eq!(mono(&xml), 0, "drugs on one page");
+    let rounds: usize = std::env::var("FUZZ_R23_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let mut g = Rng(0x2323_5ca1);
+    let starts = ["", "", "CC(=O)", "CCC(=O)", "c1ccccc1C(=O)", "CC(C)(C)OC(=O)", "O=C(OCc1ccccc1)", "CS(=O)(=O)", "n1ccncc1C(=O)"];
+    let nsub = ["N", "N(C)", "N(CC)", "N(C(C)C)"];
+    let sides = ["C", "CC(C)C", "C(C)C", "CCC(N)=O", "C1CCCCC1", "Cc1ccccc1", "CCSC", "CO", "C(C)(C)C", "CCCCN", "CC(=O)O"];
+    let ends = ["C(=O)O", "C(=O)O", "C(=O)NC", "C(=O)OC", "C(=O)N(C)C", "C#N", "B(O)O", "C(=O)C", "CO", "C(=O)NCc1ccccc1", "C(=O)C(N)=O", "C=O"];
+    let (mut chains, mut small) = (0, 0);
+    for _ in 0..rounds {
+        let (s, e) = (starts[g.below(starts.len())], ends[g.below(ends.len())]);
+        let n = 2 + g.below(3);
+        let mut smi = s.to_string();
+        for k in 0..n {
+            let chir = ["[C@@H]", "[C@H]"][g.below(2)];
+            smi += &format!("{}{chir}({})", nsub[g.below(nsub.len())], sides[g.below(sides.len())]);
+            if k + 1 < n {
+                smi += "C(=O)";
+            }
+        }
+        smi += e;
+        let Ok(d) = Doc::from_smiles(&smi) else { continue };
+        crate::monomer_libs::reset_test_state();
+        let saved = mono(&d.cdxml());
+        // An amino acid chain: free amine start (no acyl), free acid end or
+        // the aldehyde end a pasted chain of inline residues has (each
+        // inline point capped with H).
+        let chain = s.is_empty() && matches!(e, "C(=O)O" | "C=O");
+        if !chain {
+            small += 1;
+            if saved > 0 {
+                bad.push(format!("{smi}: saved as {saved} monomers ({:?})", crate::tests_r21_1::copied(&d)));
+            }
+            continue;
+        }
+        if saved == 0 {
+            continue;
+        }
+        chains += 1;
+        let want = crate::inchi::inchi(&d).unwrap_or_default();
+        let h = crate::tests_r21_1::copied(&d);
+        for ext in ["cdxml", "cdx"] {
+            let bytes = crate::savefmt::encode(&d, ext, true, "").unwrap();
+            crate::monomer_libs::reset_test_state();
+            let r = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), ext) };
+            match r {
+                Ok(r) if crate::inchi::inchi(&crate::labels::expanded(&r)).unwrap_or_default() == want && crate::tests_r21_1::copied(&r) == h && mono(&r.cdxml()) == saved => {}
+                Ok(r) => bad.push(format!("{smi} {ext}: reopened as {:?}", crate::tests_r21_1::copied(&r))),
+                Err(e) => bad.push(format!("{smi} {ext}: {e}")),
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    eprintln!("review-23 drugs: {chains} amino acid chains saved as monomers, {small} small molecules");
+    assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(small * 2 > rounds, "{small} of {rounds}");
+}
+
+/// Review of round 23 (R23-0): `expansion_layout::tidy` leaves a molecule
+/// as placed only where f32 cannot tell its atoms apart. The first bound
+/// (one f32 step under 1 % of a bond) also skipped strands pasted at label
+/// size 1e5–1e7 and drawings moved 1e7 out, whose expansions were laid out
+/// before (their label nodes' inner fragments and MOL export changed).
+#[test]
+fn review23_far_drawings_are_still_laid_out() {
+    use emath::vec2;
+    let r = crate::expansion_layout::resolvable;
+    for (p, median) in [(vec2(1e5, -1e5), 14.4f32), (vec2(2e6, 0.), 14.4), (vec2(1e7, -1e7), 14.4), (vec2(0., 1e8), 14.4), (vec2(3e6, 3e6), 1.)] {
+        assert!(r(p, median), "{p:?} {median}");
+    }
+    for (p, median) in [(vec2(1e30, 0.), 14.4f32), (vec2(0., -1e12), 14.4), (vec2(2e8, 0.), 14.4), (vec2(1e9, 0.), 50.)] {
+        assert!(!r(p, median), "{p:?} {median}");
+    }
 }

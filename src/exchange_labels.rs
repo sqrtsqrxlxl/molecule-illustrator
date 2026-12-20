@@ -10,7 +10,10 @@ use emath::Vec2 as V;
 /// Expanded view of a drawing used to write label nodes.
 pub struct Labels<'a> {
     doc: &'a Doc,
-    exp: Option<(Doc, Vec<usize>)>,
+    /// The expansion with the residues' configuration, made once when a
+    /// label node needs it (R23-0: a strand written in the monomer form
+    /// never does, and its layout costs most of a 100-mer's CDXML).
+    exp: std::cell::OnceCell<Option<(Doc, Vec<usize>)>>,
     /// Biopolymer chains, made once when a residue node needs them.
     chains: std::cell::OnceCell<Vec<crate::biopoly::Chain>>,
     /// For each written residue node, the drawing's bond at each of its
@@ -20,21 +23,29 @@ pub struct Labels<'a> {
     /// needs them (R15-2: written in ChemDraw's monomer form).
     carried: std::cell::OnceCell<Vec<crate::monomer_libs::Entry>>,
     /// Residues written as their label text alone: their expansion would
-    /// hold an over-full atom (R20-1, `residue_export::overfull_residues`).
-    overfull: Vec<usize>,
+    /// hold an over-full atom (R20-1, `residue_export::overfull_residues`),
+    /// made once when needed.
+    overfull: std::cell::OnceCell<Vec<usize>>,
 }
 
 impl<'a> Labels<'a> {
     pub fn new(doc: &'a Doc) -> Self {
         Self {
             doc,
-            // With the residues' configuration (R19-P), same atom order.
-            exp: crate::residue_export::configured(doc),
+            exp: Default::default(),
             chains: Default::default(),
             orders: Default::default(),
             carried: Default::default(),
-            overfull: crate::residue_export::overfull_residues(doc),
+            overfull: Default::default(),
         }
+    }
+    /// The expanded drawing and the drawing atom of each of its atoms.
+    fn exp(&self) -> Option<&(Doc, Vec<usize>)> {
+        // With the residues' configuration (R19-P), same atom order.
+        self.exp.get_or_init(|| crate::residue_export::configured(self.doc)).as_ref()
+    }
+    fn overfull(&self) -> &[usize] {
+        self.overfull.get_or_init(|| crate::residue_export::overfull_residues(self.doc))
     }
     /// ` BondOrdering="…"` for residue node `j` once its outer bonds have
     /// ids (`id_of` gives the id of the bond between two atoms), or nothing
@@ -48,8 +59,8 @@ impl<'a> Labels<'a> {
     }
     /// Atoms of the expansion of label atom `j` (the attachment atom first).
     pub fn members(&self, j: usize) -> Option<Vec<usize>> {
-        let (e, origin) = self.exp.as_ref()?;
-        if !is_label(self.doc, j) || e.atoms[j].e == "R" && self.doc.atoms[j].e != "R" || self.overfull.contains(&j) {
+        let (e, origin) = self.exp()?;
+        if !is_label(self.doc, j) || e.atoms[j].e == "R" && self.doc.atoms[j].e != "R" || self.overfull().contains(&j) {
             return None;
         }
         let n = self.doc.atoms.len();
@@ -111,7 +122,7 @@ impl<'a> Labels<'a> {
                 escape(&a.e)
             ));
         };
-        let (e, _) = self.exp.as_ref()?;
+        let (e, _) = self.exp()?;
         let kind = if crate::nicknames::nickname(&a.e).is_some() {
             "Nickname"
         } else {
@@ -141,7 +152,7 @@ impl<'a> Labels<'a> {
         }
         // One external connection point per outer bond, in bond order (a
         // residue's in R order, with its `BondOrdering`, R14-2).
-        let (_, origin) = self.exp.as_ref()?;
+        let (_, origin) = self.exp()?;
         let chains = || self.chains.get_or_init(|| crate::biopoly::chains(self.doc)).clone();
         let ports = crate::bio_forms::ports(self.doc, e, origin, j, &members, &chains);
         if self.doc.source.is_none() && crate::biopoly::is_residue(self.doc, j) {
@@ -231,7 +242,7 @@ fn latin_nickname(s: String) -> String {
 /// atom order of `labels::expand_all` (which `to_mol` writes).
 pub fn mol_sgroups(doc: &Doc) -> String {
     let labels = Labels::new(doc);
-    let Some((e, origin)) = labels.exp.as_ref() else {
+    let Some((e, origin)) = labels.exp() else {
         return String::new();
     };
     let owner = |x: usize| if x < doc.atoms.len() { x } else { origin[x] };

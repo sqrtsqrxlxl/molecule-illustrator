@@ -1325,7 +1325,7 @@ fn contract_selected(d: &mut Doc, ids: &[usize]) -> Result<()> {
     let built = match read.and_then(|h| contracted(&h, sub.bounds().0, &d.display.bio, step(d))) {
         Ok(b) => b,
         // Library residues with atoms drawn on them (R17-3).
-        Err(e) => match crate::residue_expand::contracted_with_extras(&sub, sub.bounds().0, &d.display.bio, step(d)) {
+        Err(e) => match crate::residue_expand::contracted_with_extras(&sub, sub.bounds().0, &d.display.bio, step(d), Some(text.as_deref().ok())) {
             Some(b) => b,
             // Inline-SMILES residues (no library monomer fits them): the
             // library residues contracted and the inline ones left as their

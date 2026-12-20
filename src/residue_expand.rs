@@ -490,13 +490,17 @@ pub(crate) fn plain_inchi(d: &Doc) -> Option<String> {
 
 /// Contract Residues' reading of `sub` (a full-atom drawing) as library
 /// residues with atoms drawn on them; the contracted chains from `at`.
-/// `None` when the drawing is no such chain.
-pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32) -> Option<Doc> {
+/// `None` when the drawing is no such chain. `whole` is the HELM text of
+/// all of `sub` when the caller has already read it (`Some(None)`: it does
+/// not read), so each reading starts from it instead of reading `sub` again
+/// (R23 review: a protected 120-mer was read three times per right-click,
+/// 0.3 s each).
+pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32, whole: Option<Option<&str>>) -> Option<Doc> {
     if sub.atoms.len() > 1500 || amides(sub) == 0 {
         return None;
     }
     let mut mismatch = false;
-    if let Some(d) = attempt(sub, at, display, step, false, &mut mismatch) {
+    if let Some(d) = attempt(sub, at, display, step, false, &mut mismatch, whole) {
         return Some(d);
     }
     // R18-1: a group whose shape also fits a smaller monomer (NH-Boc off
@@ -504,7 +508,7 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
     // answer did not expand to the drawing: each drawn group is then
     // peeled off whole instead (Boc off Lys's Nε).
     if mismatch {
-        return attempt(sub, at, display, step, true, &mut false);
+        return attempt(sub, at, display, step, true, &mut false, whole);
     }
     None
 }
@@ -512,12 +516,13 @@ pub fn contracted_with_extras(sub: &Doc, at: V, display: &BioDisplay, step: f32)
 /// One reading for [`contracted_with_extras`]: `peel_only` skips the
 /// search by monomer shapes. `mismatch` is set when an answer was built but
 /// does not expand to the drawing.
-fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, mismatch: &mut bool) -> Option<Doc> {
-    let read = |keep: &[usize]| -> Option<(Helm, Vec<Vec<Elem>>)> {
-        let h = Helm::parse(&crate::helm_read::helm_of(&sub.subset(keep)).ok()?).ok()?;
+fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, mismatch: &mut bool, whole: Option<Option<&str>>) -> Option<Doc> {
+    let parsed = |text: &str| -> Option<(Helm, Vec<Vec<Elem>>)> {
+        let h = Helm::parse(text).ok()?;
         let f = flat(&h)?;
         Some((h, f))
     };
+    let read = |keep: &[usize]| -> Option<(Helm, Vec<Vec<Elem>>)> { parsed(&crate::helm_read::helm_of(&sub.subset(keep)).ok()?) };
     let mut keep: Vec<usize> = (0..sub.atoms.len()).collect();
     let mut tries = 0;
     // Inline residues left as atoms (R18-1): (polymer, position).
@@ -533,7 +538,12 @@ fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, m
     };
     // (Branch in `sub`'s atoms, polymer, position.)
     let mut found: Vec<(Branch, usize, usize)> = vec![];
-    let mut now = match read(&keep) {
+    // (`keep` is every atom, and `sub.subset` of every atom is `sub`.)
+    let first = match whole {
+        Some(text) => text.and_then(parsed),
+        None => read(&keep),
+    };
+    let mut now = match first {
         Some((_, f)) => f,
         // A drawn group can keep the drawing from being read at all (the
         // carbamate of a Boc on Lys is cut as if it were a peptide bond).

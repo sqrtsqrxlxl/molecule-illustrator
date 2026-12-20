@@ -903,3 +903,9 @@ mod tests_r22_1_chains;
 // R22-1: (R)/(S) on free P/S acids, P-H/S-H lone-pair centres, crossed sulfoximines.
 #[cfg(test)]
 mod tests_r22_1;
+// R23-0: Clean Up of long strands is quick.
+#[cfg(test)]
+mod tests_r23_0;
+// R23-1 (X9d): chains of inline residues only saved as monomer nodes.
+#[cfg(test)]
+mod tests_r23_1;

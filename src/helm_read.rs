@@ -1013,6 +1013,19 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool, centres: &O
                 fixed = true;
             }
         }
+        // R23-1: a piece joined only to an N-terminal cap, whose backbone
+        // carbonyl ends in a primary amide (`[ac].[NMeGln].[am]`): the
+        // amide's NH2 is the C-terminal cap when the rest then reads as one
+        // inline residue between the two caps (`c_cap_split`).
+        if !fixed && relaxed {
+            if let Some(piece) = bads.iter().find_map(|&bad| {
+                n_capped_only(&g, &bonds, &inc, &cut, &parts[bad], &parts, &matches, lib, ix).then_some(())?;
+                c_cap_split(&g, &bonds, &secondary, &parts[bad], &mut cut, &inline, &mut m, lib, ix)
+            }) {
+                inline.push(piece);
+                fixed = true;
+            }
+        }
         // A protecting group on a side chain (R18-1: the carbamate of a Boc
         // or Fmoc on Lys, a trityl thioether on Cys) is cut off like a
         // peptide bond; it joins its residue again when that makes one
@@ -1400,7 +1413,20 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], inc: &[Vec<usize>], c
         }
     }
     let in_backbone = ends.len() == 2 && ends.iter().any(|&(k, _)| backbone_cut(g, bonds, inc, cut, k)) && ends.iter().all(|&(k, _)| backbone_cut(g, bonds, inc, cut, k) || capped(k));
-    if !(residue_next || in_backbone || ends.len() == 1 && free_amine_start(g, bonds, inc, cut, piece, ends[0], parts, matches, inline, lib, ix)) || ends.is_empty() {
+    // R23-1: one α-amino acid between two terminal caps (`[ac].[NMeGln].[am]`:
+    // its nitrogen and its carbonyl carbon on one α-carbon), as Paste
+    // Special ▸ HELM draws such a chain (an `Ac` and an `NH2` beside the
+    // residue's atoms). Before, it was read as a small molecule.
+    let between_caps = ends.len() == 2
+        && ends.iter().all(|&(k, _)| capped(k))
+        && match ends[..] {
+            [(k1, r1), (k2, _)] => {
+                let (n, c) = if r1 == 1 { (end_atom(k1), end_atom(k2)) } else { (end_atom(k2), end_atom(k1)) };
+                g.adj[n].iter().any(|&ca| ca != c && g.elem[ca] == "C" && piece.binary_search(&ca).is_ok() && g.adj[ca].contains(&c))
+            }
+            _ => false,
+        };
+    if !(residue_next || in_backbone || between_caps || ends.len() == 1 && free_amine_start(g, bonds, inc, cut, piece, ends[0], parts, matches, inline, lib, ix)) || ends.is_empty() {
         return None;
     }
     // A piece at a chain end must itself be an amino acid there (its end
@@ -1428,6 +1454,25 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], inc: &[Vec<usize>], c
         }
     }
     Some(ends)
+}
+
+/// R23-1: `piece` is joined to the rest by one cut only, its nitrogen's
+/// amide bond to a matched N-terminal cap (a peptide monomer with R2 and no
+/// R1, `[ac]`).
+#[allow(clippy::too_many_arguments)] // the recogniser's state
+fn n_capped_only(g: &Graph, bonds: &[(usize, usize, u8)], inc: &[Vec<usize>], cut: &[bool], piece: &[usize], parts: &[Vec<usize>], matches: &[Option<Match>], lib: &Library, ix: &Index) -> bool {
+    let inside = |a: usize| piece.binary_search(&a).is_ok();
+    let leaving: Vec<usize> = touching(piece, inc).into_iter().filter(|&k| cut[k] && inside(bonds[k].0) != inside(bonds[k].1)).collect();
+    let [k] = leaving[..] else { return false };
+    let (x, y, _) = bonds[k];
+    let (n, c) = if inside(x) { (x, y) } else { (y, x) };
+    if g.elem[n] != "N" || g.elem[c] != "C" || !double_o(g, bonds, inc, c) {
+        return false;
+    }
+    parts.iter().position(|p| p.binary_search(&c).is_ok()).and_then(|p| matches[p].as_ref()).is_some_and(|mt| {
+        let mono = &lib.monomers[ix.variants[mt.variant].monomer];
+        mono.polymer == PolymerType::Peptide && mono.has_r(2) && !mono.has_r(1)
+    })
 }
 
 /// R22-1 (X9b): `piece` starts a chain of inline residues only: its one

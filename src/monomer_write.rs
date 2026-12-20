@@ -605,8 +605,12 @@ pub fn chain_xml(d: &Doc, group: &[usize], frag: usize, next: &mut usize, pos: &
     let start = *next;
     let library = plan(d, group);
     let inline = library.is_none();
+    // R23-1 (X9d): a group with no residue label is tried only when it
+    // reads as a chain of inline residues only (read once for the four ways).
+    let labelled = group.iter().any(|&j| biopoly::is_residue(d, j));
+    let bare = inline && !labelled && crate::inline_chain::inline_only(d, group);
     let ways = [(false, true), (false, false), (true, true), (true, false)];
-    let tries = library.into_iter().chain(ways.into_iter().filter(|_| inline).filter_map(|(split, caps)| crate::inline_chain::plan_with(d, group, split, caps)));
+    let tries = library.into_iter().chain(ways.into_iter().filter(|_| inline && (labelled || bare)).filter_map(|(split, caps)| crate::inline_chain::plan_with(d, group, split, caps, bare)));
     for plan in tries {
         let mut n = start;
         let Some(made) = write(d, group, &plan, frag, &mut n, pos) else { continue };

@@ -827,12 +827,12 @@ fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
         }
         let push = |pos: &[V], delta: &mut Vec<V>, i: usize, j: usize, target: f32, w: f32| {
             let v = pos[j] - pos[i];
-            let dir = if v.length() < 0.001 {
-                V::angled((i * 37 + j * 11) as f32)
-            } else {
-                v.normalized()
-            };
-            let f = dir * (v.length() - target) * w;
+            // One length per spring (R23-0: `hypot` three times was most
+            // of a step on a 2000-atom strand); the same values as
+            // `normalized`, which divides by the same length.
+            let l = v.length();
+            let dir = if l < 0.001 { V::angled((i * 37 + j * 11) as f32) } else { v / l };
+            let f = dir * (l - target) * w;
             delta[i] += f;
             delta[j] -= f
         };
@@ -883,10 +883,11 @@ fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
                 _ => continue,
             };
             let v = p(d, b) - p(d, a);
-            if v.length() < 1e-3 {
+            let l = v.length();
+            if l < 1e-3 {
                 continue;
             }
-            let fix = v.normalized() * (v.length() - len);
+            let fix = v / l * (l - len);
             d.atoms[g.atoms[a]].p += fix * ma;
             d.atoms[g.atoms[b]].p -= fix * mb
         }

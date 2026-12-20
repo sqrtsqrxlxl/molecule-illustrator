@@ -211,7 +211,8 @@ fn protected_chains_read_the_same_quickly() {
 
 /// Files for the ChemScript oracle and the lead's window check
 /// (`BONDPAPER_CHECK_DIR`), each as CDXML and CDX: X9b chains of inline
-/// residues only with a free amine end (`r22_1_x9b_<name>`, drawn as atoms)
+/// residues only with a free amine end (`r22_1_x9b_<name>`, drawn as atoms;
+/// since R23-1 saved as inline and cap monomer nodes)
 /// and X9c capped chains (`r22_1_x9c_<name>`, in the monomer form with cap
 /// nodes). `r22_1_want.tsv` gives each file's InChI (the HELM build's) and
 /// Bondpaper's Copy As HELM. Run `tests_verify17::write_r17_check_index`

@@ -44,6 +44,26 @@ thread_local! {
     static LAST: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`flip_branches`] as before R23-0: grid, branches and the scan for
+    /// a clash made again every round (`with_reference`).
+    static REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with no layout kept from before and, with `on`,
+/// [`flip_branches`] rebuilding everything every round as it did before
+/// R23-0, to check that the kept parts change nothing.
+#[cfg(test)]
+pub fn with_reference<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    LAST.with(|c| c.borrow_mut().clear());
+    let was = REFERENCE.with(|r| r.replace(on));
+    let out = f();
+    REFERENCE.with(|r| r.set(was));
+    LAST.with(|c| c.borrow_mut().clear());
+    out
+}
+
 fn fingerprint(d: &Doc, new: &[bool]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -90,6 +110,12 @@ pub fn tidy(d: &mut Doc, new: &[bool]) {
         c.insert(0, (key, pos, kinds));
         c.truncate(KEEP);
     });
+}
+
+/// Whether f32 still tells apart points a bond of `median` apart near `p`
+/// (one f32 step there is under a bond; R23-0, review-23).
+pub(crate) fn resolvable(p: V, median: f32) -> bool {
+    p.x.abs().max(p.y.abs()) * f32::EPSILON < median
 }
 
 fn tidy_uncached(d: &mut Doc, new: &[bool]) {
@@ -150,7 +176,15 @@ fn tidy_uncached(d: &mut Doc, new: &[bool]) {
             bad[part[i]] = true;
         }
     }
-    let todo: Vec<usize> = (0..parts.len()).filter(|&k| bad[k] && parts[k].iter().any(|&i| is_new(i))).collect();
+    // A molecule so far out that f32 no longer tells its atoms apart (a
+    // strand spread by labels of size 1e30) cannot be laid out: its atoms
+    // would all land on one point, and the springs then cost n² per step
+    // for a result the configuration check throws away (R23-0). Only
+    // where one f32 step is about a bond (review-23: a bound of 1 % of a
+    // bond skipped strands at label size 1e5–1e7 and drawings moved 1e7
+    // out, whose layout was kept before).
+    let resolved = |k: usize| parts[k].iter().all(|&i| resolvable(d.atoms[i].p, median));
+    let todo: Vec<usize> = (0..parts.len()).filter(|&k| bad[k] && parts[k].iter().any(|&i| is_new(i)) && resolved(k)).collect();
     if todo.is_empty() {
         return;
     }
@@ -515,14 +549,30 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
     };
     let singles: HashSet<(usize, usize)> = d.bonds.iter().filter(|b| crate::model::bond_order(b.2) == 1.).map(|b| (b.0.min(b.1), b.0.max(b.1))).collect();
     let mut tried: HashSet<(usize, usize)> = HashSet::new();
+    // R23-0: what depends on the bonds alone (each branch, the atoms near
+    // each atom) is made once, and while nothing turns the grid and the
+    // scan for the next clash go on from where they were (every clash
+    // before it was tried, at the same positions): the same turns as
+    // before, without rebuilding them hundreds of times on a 100-mer.
+    let mut branches: std::collections::HashMap<(usize, usize), Option<std::rc::Rc<Vec<usize>>>> = std::collections::HashMap::new();
+    let mut near_of: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut cached: Option<crate::layout::Grid> = None;
+    let mut from = 0;
     for _ in 0..4 * atoms.len().min(100) {
-        let grid = crate::layout::Grid::new(atoms.iter().map(|&i| (i, d.atoms[i].p)), l);
+        #[cfg(test)]
+        if REFERENCE.with(|r| r.get()) {
+            (cached, from) = (None, 0);
+            branches.clear();
+            near_of.clear();
+        }
+        let grid = cached.get_or_insert_with(|| crate::layout::Grid::new(atoms.iter().map(|&i| (i, d.atoms[i].p)), l));
         // The first clash not tried yet.
         let mut clash = None;
-        'find: for &i in atoms {
+        'find: for (at, &i) in atoms.iter().enumerate().skip(from) {
             for j in grid.around(d.atoms[i].p) {
                 if j < i && !mol.bonded(i, j) && (d.atoms[i].p - d.atoms[j].p).length() < CLASH * l && !tried.contains(&(i, j)) {
                     clash = Some((i, j));
+                    from = at;
                     break 'find;
                 }
             }
@@ -532,23 +582,28 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
         // Bonds within a few bonds of the clash.
         let mut near: HashSet<usize> = HashSet::new();
         for s in [i, j] {
-            let mut dist = std::collections::HashMap::from([(s, 0usize)]);
-            let mut q = std::collections::VecDeque::from([s]);
-            while let Some(x) = q.pop_front() {
-                near.insert(x);
-                let dx = dist[&x];
-                if dx >= 4 {
-                    continue;
-                }
-                for &y in &adj[x] {
-                    if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(y) {
-                        e.insert(dx + 1);
-                        q.push_back(y);
+            let list = near_of.entry(s).or_insert_with(|| {
+                let mut out = vec![];
+                let mut dist = std::collections::HashMap::from([(s, 0usize)]);
+                let mut q = std::collections::VecDeque::from([s]);
+                while let Some(x) = q.pop_front() {
+                    out.push(x);
+                    let dx = dist[&x];
+                    if dx >= 4 {
+                        continue;
+                    }
+                    for &y in &adj[x] {
+                        if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(y) {
+                            e.insert(dx + 1);
+                            q.push_back(y);
+                        }
                     }
                 }
-            }
+                out
+            });
+            near.extend(list.iter().copied());
         }
-        let mut best: Option<(f32, Vec<usize>, usize, usize)> = None;
+        let mut best: Option<(f32, std::rc::Rc<Vec<usize>>, usize, usize)> = None;
         let mut pairs: Vec<(usize, usize)> = vec![];
         for &x in &near {
             for &y in &adj[x] {
@@ -563,7 +618,7 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
                 continue;
             }
             for (a, u) in [(p, q), (q, p)] {
-                let Some(part) = branch(a, u) else { continue };
+                let Some(part) = branches.entry((a, u)).or_insert_with(|| branch(a, u).map(std::rc::Rc::new)).clone() else { continue };
                 if part.contains(&i) == part.contains(&j) || !part.iter().all(|&x| is_new(x)) {
                     continue;
                 }
@@ -575,7 +630,7 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
                 let moved: HashSet<usize> = part.iter().copied().collect();
                 // Change of the clashes between the branch and the rest.
                 let mut delta = 0.;
-                for &x in &part {
+                for &x in part.iter() {
                     let now = d.atoms[x].p;
                     let then = reflect(now, pa, dir);
                     for y in grid.around(now) {
@@ -597,10 +652,10 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
         if let Some((_, part, a, u)) = best {
             let (pa, pu) = (d.atoms[a].p, d.atoms[u].p);
             let dir = (pu - pa).normalized();
-            for &x in &part {
+            for &x in part.iter() {
                 d.atoms[x].p = reflect(d.atoms[x].p, pa, dir);
             }
-            let moved: HashSet<usize> = part.into_iter().collect();
+            let moved: HashSet<usize> = part.iter().copied().collect();
             for b in d.bonds.iter_mut().filter(|b| moved.contains(&b.0)) {
                 b.2 = match b.2 {
                     4 | 15 | 16 => 5,
@@ -609,6 +664,8 @@ fn flip_branches(d: &mut Doc, atoms: &[usize], mol: &Mol, is_new: &dyn Fn(usize)
                 }
             }
             tried.clear();
+            cached = None;
+            from = 0;
         }
     }
 }

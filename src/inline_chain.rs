@@ -526,6 +526,122 @@ fn backbone_amide(e: &Doc, a: usize, b: usize) -> bool {
     alpha_n && backbone_c
 }
 
+/// R23-1 (X9d): whether `group` (drawn without residue labels) is a chain
+/// of inline residues only, as Paste Special ▸ HELM draws one and as Copy
+/// As HELM reads it back: one linear peptide (no connection, no branch, so
+/// no ring: a 2,5-diketopiperazine such as tadalafil copies as a cyclic
+/// chain and stays a small molecule) whose units are inline residues and
+/// the `[ac]` / `[am]` caps, at least one inline residue. ChemDraw keeps such
+/// a chain as monomer nodes (Paste Special ▸ HELM of
+/// `PEPTIDE1{[NMeAla].[NMeLeu]}`); Bondpaper wrote its atoms, so the file
+/// opened in ChemDraw as a small molecule. A molecule Copy As HELM does not
+/// read as such a chain (every small molecule of the dictionary and the
+/// InChI corpus) is never one; a quick look for a drawn amide or the two cap
+/// labels comes first, so a save reads no other drawing.
+pub(crate) fn inline_only(d: &Doc, group: &[usize]) -> bool {
+    if group.len() < 3 || group.len() > 600 {
+        return false;
+    }
+    let inside: HashSet<usize> = group.iter().copied().collect();
+    if inside.iter().any(|&j| biopoly::is_residue(d, j) || crate::blob::is_blob(d, j) || crate::helm_extra::is_unknown(d, j)) {
+        return false;
+    }
+    let carbonyl = |c: usize| d.atoms[c].e == "C" && d.bonds.iter().any(|b| (b.0 == c || b.1 == c) && crate::model::bond_order(b.2) == 2. && d.atoms[b.0 + b.1 - c].e == "O");
+    let amide = d.bonds.iter().any(|b| {
+        inside.contains(&b.0) && inside.contains(&b.1) && crate::model::bond_order(b.2) == 1. && {
+            let (x, y) = (b.0, b.1);
+            (d.atoms[x].e == "N" && carbonyl(y)) || (d.atoms[y].e == "N" && carbonyl(x))
+        }
+    });
+    let label = |t: &str| group.iter().any(|&j| d.atoms[j].e == t);
+    let caps = label("Ac") && label("NH2");
+    if !(amide || caps) {
+        return false;
+    }
+    let mut ids = group.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let Ok(text) = crate::biopolymer::helm_text(&d.subset(&ids)) else { return false };
+    let Ok(h) = Helm::parse(&text) else { return false };
+    let [p] = &h.polymers[..] else { return false };
+    if p.kind != PolymerType::Peptide || !h.connections.is_empty() {
+        return false;
+    }
+    let Ok(flat) = p.expanded(crate::helm_build::MAX_MONOMERS) else { return false };
+    let last = flat.len() - 1;
+    flat.iter().any(|e| is_inline_id(&e.id))
+        && flat.iter().enumerate().all(|(k, e)| !e.branch && (matches!(e.id.as_str(), "ac" | "am") || is_inline_id(&e.id) && amino_acid_unit(&e.id, k == 0, k == last)))
+}
+
+/// Review-23: whether inline unit `id` of an [`inline_only`] chain is an
+/// α-amino acid residue as a pasted chain of N-alkyl amino acids reads
+/// back: its α-carbon (sp3) carries its nitrogen and its carbonyl carbon;
+/// the nitrogen is at `[*:1]` (or, at the chain's start, a free amine) with
+/// no other group than sp3 carbons (an N-alkyl, a ring back), and the
+/// carbonyl is at `[*:2]` (or, at the chain's end, a free acid or the
+/// aldehyde of a pasted chain's uncapped end). Copy As
+/// HELM also reads peptidomimetic drugs as chains of inline units
+/// (bortezomib as a pyrazinoyl and a Phe-boroLeu unit; saquinavir,
+/// boceprevir, telaprevir, Boc- or Cbz-protected peptides, nitrile or
+/// ketone ends), which are small molecules and keep their atoms.
+fn amino_acid_unit(id: &str, first: bool, last: bool) -> bool {
+    // (`id` is the SMILES, the HELM brackets around it already taken off.)
+    let Ok(u) = Doc::from_smiles(id) else { return false };
+    let n = u.atoms.len();
+    let mut adj: Vec<Vec<(usize, f32)>> = vec![vec![]; n];
+    for b in &u.bonds {
+        let o = crate::model::bond_order(b.2);
+        adj[b.0].push((b.1, o));
+        adj[b.1].push((b.0, o));
+    }
+    let point = |r: u16| (0..n).find(|&i| u.atoms[i].e == "*" && u.atoms[i].map == r);
+    if (0..n).any(|i| u.atoms[i].e == "*" && !matches!(u.atoms[i].map, 1 | 2)) {
+        return false;
+    }
+    let (r1, r2) = (point(1), point(2));
+    if r1.is_none() && !first || r2.is_none() && !last {
+        return false;
+    }
+    let heavy = |i: usize| u.atoms[i].e != "H";
+    let sp3_c = |i: usize| u.atoms[i].e == "C" && u.atoms[i].q == 0 && adj[i].iter().all(|&(_, o)| o == 1.);
+    let single = |a: usize, b: usize| adj[a].iter().any(|&(x, o)| x == b && o == 1.);
+    // The nitrogen: at `[*:1]` or free; its other groups sp3 carbons.
+    let amine = |x: usize, alpha: usize| {
+        u.atoms[x].e == "N"
+            && u.atoms[x].q == 0
+            && single(x, alpha)
+            && adj[x].iter().filter(|&&(y, _)| heavy(y)).count() <= 3
+            && adj[x].iter().all(|&(y, o)| o == 1. && (Some(y) == r1 || y == alpha || !heavy(y) || sp3_c(y)))
+            && (r1.is_none() || adj[x].iter().any(|&(y, _)| Some(y) == r1))
+    };
+    // The carbonyl: =O, the α-carbon and `[*:2]`; at the chain's end a
+    // free acid, or the bare C=O (an aldehyde) a pasted chain ends with
+    // (Paste Special ▸ HELM caps an inline unit's free R2 with H).
+    let carbonyl = |c: usize, alpha: usize| {
+        let others: Vec<(usize, f32)> = adj[c].iter().copied().filter(|&(y, _)| y != alpha && heavy(y)).collect();
+        let oxo = |&(y, o): &(usize, f32)| o == 2. && u.atoms[y].e == "O";
+        let end = |&(y, o): &(usize, f32)| {
+            o == 1.
+                && match r2 {
+                    Some(r) => y == r,
+                    None => u.atoms[y].e == "O" && matches!(u.atoms[y].q, 0 | -1) && adj[y].iter().filter(|&&(z, _)| heavy(z)).count() == 1,
+                }
+        };
+        u.atoms[c].e == "C"
+            && u.atoms[c].q == 0
+            && single(c, alpha)
+            && match others[..] {
+                [a, b] => oxo(&a) && end(&b) || oxo(&b) && end(&a),
+                [a] => r2.is_none() && oxo(&a),
+                _ => false,
+            }
+    };
+    (0..n).filter(|&a| sp3_c(a)).any(|a| {
+        let near: Vec<usize> = adj[a].iter().map(|&(y, _)| y).collect();
+        near.iter().any(|&x| amine(x, a)) && near.iter().any(|&c| carbonyl(c, a))
+    })
+}
+
 /// R17-1: the plan of nodes for a peptide `group` whose residues are
 /// library (or carried) monomers and whose other atoms are inline-SMILES
 /// residues: atoms between residues (a pasted inline residue) or atoms
@@ -551,14 +667,18 @@ fn backbone_amide(e: &Doc, a: usize, b: usize) -> bool {
 /// 41h) and as [`crate::monomer_write`]'s own plan writes them beside
 /// library residues; without, they are atoms of the residue. `None` with
 /// `caps` when there is no such label.
-pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool, caps: bool) -> Option<Plan> {
+///
+/// R23-1 (X9d): with `bare` (the caller's [`inline_only`] answer), a group
+/// with no residue label at all is planned: every unit an inline node (and
+/// the `Ac` / `NH2` labels cap nodes). Without, such a group is `None`.
+pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool, caps: bool, bare: bool) -> Option<Plan> {
     if group.is_empty() || group.len() > 4000 || crate::monomer_write::from_text_labels(d, group) {
         return None;
     }
     let mut ids = group.to_vec();
     ids.sort_unstable();
     ids.dedup();
-    if !ids.iter().any(|&j| biopoly::is_residue(d, j)) || ids.iter().any(|&j| crate::blob::is_blob(d, j) || crate::helm_extra::is_unknown(d, j)) {
+    if !(bare || ids.iter().any(|&j| biopoly::is_residue(d, j))) || ids.iter().any(|&j| crate::blob::is_blob(d, j) || crate::helm_extra::is_unknown(d, j)) {
         return None;
     }
     let sub = d.subset(&ids);
@@ -605,7 +725,12 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool, caps: bool) -> Op
         }
     }
     let is_cap = |i: usize| cap_atoms.iter().any(|c| c.0 == i);
-    let (mut e, origin) = crate::labels::expand_all(&sub)?;
+    // R23-1: a chain drawn as atoms only has nothing to expand.
+    let (mut e, origin) = match crate::labels::expand_all(&sub) {
+        Some(x) => x,
+        None if bare => (sub.clone(), (0..n).collect()),
+        None => return None,
+    };
     // A residue with atoms drawn on it keeps its monomer's configuration in
     // the inline SMILES, as Copy As HELM reads it (`helm_read`, verify-17).
     let residues: Vec<usize> = (0..n).filter(|&i| residue[i]).collect();
@@ -758,7 +883,9 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool, caps: bool) -> Op
     // the one library residue between two inline residues) has no residue
     // label once read back (Paste Special ▸ HELM of such a chain draws every
     // atom), so its second save would change form: it keeps the atoms.
-    if plan.units.iter().all(|u| u.smiles.is_some()) {
+    // R23-1: a group drawn without residue labels that reads as such a
+    // chain ([`inline_only`]) is written so, and reads back so.
+    if !bare && plan.units.iter().all(|u| u.smiles.is_some()) {
         return None;
     }
     // The cap labels' nodes, linked below from their residue's cut.
