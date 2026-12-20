@@ -897,3 +897,9 @@ mod tests_verify20;
 // R21-1: caps after inline residues, CIP labels on lone-pair and P=O centres.
 #[cfg(test)]
 mod tests_r21_1;
+// R22-1 (X9b, X9c) and R22-0: chains of inline residues, their caps, speed.
+#[cfg(test)]
+mod tests_r22_1_chains;
+// R22-1: (R)/(S) on free P/S acids, P-H/S-H lone-pair centres, crossed sulfoximines.
+#[cfg(test)]
+mod tests_r22_1;

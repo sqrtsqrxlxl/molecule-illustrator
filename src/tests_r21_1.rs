@@ -72,7 +72,8 @@ fn c_terminal_cap_after_an_inline_residue_stays_the_terminus() {
         let h = copied(&d).unwrap();
         assert_eq!(units(&h), units(&helm), "{helm}: copied as {h}");
         assert_eq!(inchi(&built(&h)), want, "{helm}: {h}");
-        assert!(d.cdxml().contains("NH2"), "{helm}");
+        // R22-1 (X9c): saved in the monomer form, the cap as an `am` node.
+        assert!(d.cdxml().contains(r#"<s font="3" size="10">am</s>"#), "{helm}");
         for ext in ["cdxml", "cdx"] {
             let r = through(&d, ext);
             assert!(!crate::biopoly::chains(&r).is_empty(), "{helm} {ext}: reopened as atoms");
@@ -106,8 +107,8 @@ fn side_chain_amides_of_inline_residues_stay_whole() {
 /// (b) The named cases of the backlog: (R)-methyl p-tolyl sulfoxide, a
 /// P-stereogenic phosphine oxide and a sulfonium ion show (R)/(S) (equal
 /// to ChemScript's label and to the InChI's parity: the mirror image has
-/// the other label and the other `/m`); achiral DMSO, a free phosphinic
-/// acid and a phosphinate anion show none.
+/// the other label and the other `/m`); achiral DMSO and a phosphinate
+/// anion show none.
 #[test]
 fn lone_pair_and_phosphoryl_centres_are_labelled() {
     for (smi, at, want) in [
@@ -128,7 +129,9 @@ fn lone_pair_and_phosphoryl_centres_are_labelled() {
             assert_eq!(d.cip_rank(at).unwrap().last(), Some(&crate::stereo::Sub::Lp), "{smi}");
         }
     }
-    for smi in ["CS(=O)C", "C[S@@](=O)C", "C[P@@](=O)(O)CC", "C[P@@](=O)([O-])CC", "C[S@@](=O)O", "CS(=O)(=O)CC", "C[N@@](CC)CCC", "C[N@@]1CC1C", "CP(C)C", "C[S+](C)CC", "CP(=O)(C)CC"] {
+    // (R22-1: a free acid, `C[P@@](=O)(O)CC`, is labelled now, as by
+    // ChemScript; `tests_r22_1`.)
+    for smi in ["CS(=O)C", "C[S@@](=O)C", "C[P@@](=O)([O-])CC", "CS(=O)(=O)CC", "C[N@@](CC)CCC", "C[N@@]1CC1C", "CP(C)C", "C[S+](C)CC", "CP(=O)(C)CC"] {
         let d = Doc::from_smiles(smi).unwrap();
         let s = d.stereo();
         assert!(s.centres.iter().all(|c| d.atoms[c.0].e == "C"), "{smi}: {:?}", s.centres);
@@ -201,10 +204,9 @@ fn lone_pair_labels_follow_the_drawing() {
 /// (SMILES, (R)/(S) at each centre in atom order, as ChemScript 23's
 /// `DetectAtomStereoCIP` gives them for the same SMILES and for the molfile
 /// Bondpaper writes of it; checked with `R21_CIP=<dir>` and
-/// `tools/cs_cip.py`, 53 cases, 0 differences). Not listed: a free
-/// phosphinic, phosphonic monoester or sulfinic acid, which ChemScript
-/// labels but whose two oxygens are one tautomeric group (no centre in
-/// the InChI either), so Bondpaper shows no label.
+/// `tools/cs_cip.py`, 53 cases, 0 differences). Free acids and
+/// hydrogen-bearing lone-pair centres (R22-1) are in
+/// `tests_r22_1::CIP_CASES_R22`.
 pub(crate) const CIP_CASES: &[(&str, &str)] = &[
     ("C[S@@](=O)CC", "S2=R"),
     ("C[S@](=O)c1ccc(C)cc1", "S2=S"),
@@ -279,6 +281,7 @@ pub(crate) fn labels(d: &Doc) -> String {
 fn dump_cip_cases() {
     let Ok(dir) = std::env::var("R21_CIP") else { return };
     let mut rows: Vec<(String, String)> = CIP_CASES.iter().enumerate().map(|(k, c)| (format!("cip{k:02}"), c.0.to_string())).collect();
+    rows.extend(crate::tests_r22_1::CIP_CASES_R22.iter().enumerate().map(|(k, c)| (format!("x22_cip{k:02}"), c.0.to_string())));
     if let Ok(f) = std::env::var("R21_CIP_IN") {
         rows = std::fs::read_to_string(f)
             .unwrap()
@@ -293,7 +296,9 @@ fn dump_cip_cases() {
             continue;
         };
         std::fs::write(format!("{dir}/{name}.mol"), d.to_mol().unwrap()).unwrap();
-        tsv += &format!("{name}\t{smi}\t{}\n", labels(&d));
+        // (R22-1: and Bondpaper's own SMILES of the drawing, for inputs
+        // ChemScript cannot read, such as `C[P@H]Ph`.)
+        tsv += &format!("{name}\t{smi}\t{}\t{}\n", labels(&d), d.smiles().unwrap_or_default());
     }
     std::fs::write(format!("{dir}/want.tsv"), tsv).unwrap();
 }
@@ -377,7 +382,7 @@ fn write_r21_1_check_files() {
         ("cyclophosphamide", "ClCCN(CCCl)[P@]1(=O)NCCCO1"),
         ("sulfonium", "C[S@@+](CC)CCC"),
         ("dmso_no_label", "CS(=O)C"),
-        ("phosphinic_acid_no_label", "C[P@@](=O)(O)CC"),
+        ("phosphinic_acid", "C[P@@](=O)(O)CC"),
     ];
     for (name, smi) in sheet {
         let d = Doc::from_smiles(smi).unwrap_or_else(|e| panic!("{smi}: {e}"));

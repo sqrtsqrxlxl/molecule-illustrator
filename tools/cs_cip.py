@@ -11,19 +11,38 @@ case differs.
 
     py -3.9 -I tools/cs_cip.py <folder> [name ...]
 
-Names given after the folder are expected to differ (cases where
-Bondpaper deliberately gives no label, such as a free phosphinic acid whose
-two oxygens are one tautomeric group); they are reported but not counted.
+A fourth column, when present, is Bondpaper's own SMILES of the drawing
+(Copy As SMILES); ChemScript's labels of it must agree too (as a set of
+element and label: the SMILES may list the atoms in another order). An input SMILES
+with a hydrogen on a marked lone-pair centre (`C[P@H]c1ccccc1`,
+`C[S@H]=O`) is not given to ChemScript, which crashes on the first and
+drops the mark of the second; Bondpaper's SMILES, which writes that
+hydrogen as an atom, is checked instead (R22-1).
+
+Names given after the folder are expected to differ; they are reported
+but not counted.
 
 ChemScript is only imported from its installed folder (CHEMSCRIPT_LIB, or
 the default install paths): no ChemDraw window is started, nothing is
 installed or registered, and nothing is written.
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cs_check import load_chemscript  # noqa: E402  (beside this script)
+
+
+# A marked P, As, S, Se or Te written with its hydrogen in the bracket.
+HYDROGEN_LONE_PAIR = re.compile(r"\[(P|As|S|Se|Te)@{1,2}H")
+
+
+def kinds(labels):
+    """Labels without atom numbers, sorted: `S2=R C5=S` -> `C=S S=R`."""
+    if labels is None:
+        return None
+    return " ".join(sorted("".join(c for c in x if not c.isdigit()) for x in labels.split()))
 
 
 def cs_labels(cs, m):
@@ -51,14 +70,21 @@ def main():
     bad = 0
     with open(os.path.join(folder, "want.tsv"), encoding="utf-8") as f:
         rows = [line.rstrip("\r\n").split("\t") for line in f if line.strip()]
-    for name, smi, ours in rows:
+    for row in rows:
+        name, smi, ours = row[:3]
+        own = row[3] if len(row) > 3 and row[3] else None
         mol = cs_labels(cs, cs.StructureData.LoadFile(os.path.join(folder, name + ".mol")))
-        raw = cs_labels(cs, cs.StructureData.LoadData(smi, "smiles"))
-        ok = mol == ours and raw == ours
+        if HYDROGEN_LONE_PAIR.search(smi):
+            raw = "-"
+        else:
+            raw = cs_labels(cs, cs.StructureData.LoadData(smi, "smiles"))
+        mine = cs_labels(cs, cs.StructureData.LoadData(own, "smiles")) if own else "-"
+        # (Bondpaper's SMILES may list the atoms in another order.)
+        ok = mol == ours and raw in (ours, "-") and (mine == "-" or kinds(mine) == kinds(ours)) and not (raw == "-" and mine == "-")
         verdict = "OK" if ok else ("EXPECTED" if name in expected else "DIFF")
         if verdict == "DIFF":
             bad += 1
-        print("%s\t%s\tbondpaper=[%s]\tmol=[%s]\tsmiles=[%s]\t%s" % (verdict, name, ours, mol, raw, smi))
+        print("%s\t%s\tbondpaper=[%s]\tmol=[%s]\tsmiles=[%s]\town=[%s]\t%s\t%s" % (verdict, name, ours, mol, raw, mine, smi, own or ""))
     print("%d cases, %d differences" % (len(rows), bad))
     sys.exit(1 if bad else 0)
 

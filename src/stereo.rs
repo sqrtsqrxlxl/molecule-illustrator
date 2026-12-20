@@ -16,10 +16,15 @@
 //! phosphates, P=S, sulfoximines) are tetrahedral too (R21-1): the lone pair
 //! is a phantom ligand of atomic number 0, ranked last, and such a P=O or
 //! S=O bond adds no duplicate atoms (the charge-separated P+-O- reading
-//! ChemDraw's CIP labels follow: a P=O oxygen ranks below a P-OMe). Two
-//! terminal chalcogens that differ only by where a hydrogen or a charge sits
-//! (P(=O)OH, P(=O)O-, S(=O)OH) are the same ligand, so such a centre is
-//! never labelled.
+//! ChemDraw's CIP labels follow: a P=O oxygen ranks below a P-OMe). A free
+//! phosphinic, phosphonic or sulfinic acid is labelled as ChemDraw's own
+//! library labels it (R22-1: its P-OH ranks above its P=O), though standard
+//! InChI, whose mobile hydrogen makes the two oxygens one group, gives it no
+//! centre; an anion's P=O and P-O- tie, so it has none. Drawn without a
+//! stereo bond such an acid is not listed as an undefined centre (a DNA
+//! strand's phosphodiesters are not stereocentres to fill in). A secondary
+//! phosphine or S(=O)H centre is one when its hydrogen is a drawn atom (an
+//! implicit H and the lone pair cannot both be placed).
 //!
 //! Show Stereochemistry is per object (WP-I): `Atom::stereo_shown` and
 //! `BondMeta::stereo_shown` override the view toggle; forced indicators are
@@ -349,6 +354,9 @@ pub(crate) fn rules_3_to_5(sx: &[(usize, char)], sy: &[(usize, char)]) -> Option
 /// sulfoxide, sulfinamide, sulfinate or selenoxide S/Se (one double bond), a
 /// sulfonium S+/Se+ (single bonds) or a phosphine/arsine (single bonds). Free
 /// amines invert and are never centres (nor, as in ChemDraw, aziridine N).
+/// A hydrogen counts only as a drawn atom (R2P–H, RS(=O)–H): with an
+/// implicit H and the lone pair both unplaced the drawing has no
+/// configuration, and ChemScript reads such a molfile as none too (R22-1).
 fn lone_pair_centre(doc: &Doc, g: &Graph, i: usize) -> bool {
     if g.adj[i].len() != 3 || g.h[i] != 0 || g.adj[i].iter().any(|e| e.1 > 2) || !doc.atoms[i].radical.absent() {
         return false;
@@ -361,12 +369,15 @@ fn lone_pair_centre(doc: &Doc, g: &Graph, i: usize) -> bool {
     }
 }
 
-/// Two ligands of `i` that are the same group in another tautomer or
-/// resonance form: terminal O, S or Se of one element, each double-bonded
-/// or carrying a hydrogen or a negative charge (P(=O)OH, P(=O)O-, S(=O)OH,
-/// P(=S)SH, P(=O)(S-)SH): an acid's proton or charge moves between them. (A P(=S)O- or P(=O)SH phosphorothioate keeps an S and an O
-/// apart, whichever carries the charge: Rp/Sp, as in the InChI; review-21.)
-fn tautomeric_pair(doc: &Doc, g: &Graph, i: usize) -> bool {
+/// Two ligands of `i` that are one group in another tautomer or resonance
+/// form: terminal O, S or Se of one element, each double-bonded or carrying
+/// a hydrogen or a negative charge (P(=O)OH, P(=O)O-, S(=O)OH, P(=S)SH,
+/// P(=O)(S-)SH): an acid's proton or charge moves between them, and
+/// standard InChI makes them one mobile-H group. (A P(=S)O- or P(=O)SH
+/// phosphorothioate keeps an S and an O apart: review-21.) Since R22-1 such
+/// a centre is labelled when drawn with a stereo bond (ChemScript labels
+/// it) and is otherwise not listed at all.
+fn mobile_pair(doc: &Doc, g: &Graph, i: usize) -> bool {
     // Drawn hydrogen atoms (an O–D) count as the atom's hydrogens.
     let drawn_h = |j: usize| g.adj[j].iter().filter(|&&(k, _)| k != i && doc.atoms[k].e == "H").count();
     let terminal: Vec<(usize, u8)> = g.adj[i]
@@ -374,10 +385,6 @@ fn tautomeric_pair(doc: &Doc, g: &Graph, i: usize) -> bool {
         .copied()
         .filter(|&(j, _)| g.adj[j].len() == 1 + drawn_h(j) && matches!(doc.atoms[j].e.as_str(), "O" | "S" | "Se"))
         .collect();
-    // Double-bonded, or carrying an H or a negative charge: the proton,
-    // charge or double bond can move to or from it. (Two such atoms of one
-    // element in the same state tie anyway; S- beside SH in P(=O)(S-)SH is
-    // the pair the double bond is not part of: review-21.)
     let mobile = |y: usize, oy: u8| oy == 2 || g.h[y] > 0 || drawn_h(y) > 0 || doc.atoms[y].q < 0;
     terminal.iter().any(|&(x, ox)| mobile(x, ox) && terminal.iter().any(|&(y, oy)| y != x && doc.atoms[y].e == doc.atoms[x].e && mobile(y, oy)))
 }
@@ -416,7 +423,14 @@ impl Doc {
                 ("S" | "Se", 1) => doubles == 1 && g.h[i] == 0,
                 _ => false,
             };
-        (plain || hypervalent || g.lp[i]) && !tautomeric_pair(self, g, i)
+        // R22-1 (X10a): a free acid's P(=O)OH, S(=O)OH, P(=S)SH drawn with a
+        // stereo bond is a centre too: ChemScript (ChemDraw 23's library)
+        // labels it, the OH ranked above the =O (no duplicate atom on the
+        // P=O, see `build`); where the two are alike (P(=O)O-, P(=S)S-)
+        // they tie and `rank` drops it. Without a stereo bond it is not an
+        // undefined centre: like standard InChI, the phosphodiesters of a
+        // DNA or RNA strand are not stereocentres to fill in.
+        (plain || hypervalent || g.lp[i]) && (self.bonds.iter().any(|b| b.0 == i && matches!(b.2, 4 | 5 | 15 | 16)) || !mobile_pair(self, g, i))
     }
     /// Unit 3D direction from atom i to substituent j, in a right-handed frame
     /// (x right, y up, z toward the viewer).

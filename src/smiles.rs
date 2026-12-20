@@ -389,11 +389,21 @@ impl Doc {
         // the lone pair differently: OpenSMILES (and `from_smiles`) take it
         // as the first neighbour, ChemDraw's engine after the first listed
         // atom, so `[S@](C)(=O)CC` was the other enantiomer in ChemDraw.
+        // Review-22: nor is any other marked centre but carbon or silicon:
+        // ChemScript 23 reads a first `[P@@](=O)(OC)(C)CC`, `[N@@+]([O-])…`
+        // or `[P@@](=O)(O)(C)CC` as the other configuration too (its first
+        // C and Si atoms as OpenSMILES does), so Copy As SMILES of a
+        // drawing whose P or N+ centre came first changed its configuration
+        // in ChemDraw.
         let vals = self.valences();
         let lone_pair_centre = |i: usize| -> bool {
             let Some(f) = chiral else { return false };
             let nb: Vec<usize> = self.bonds.iter().filter(|b| (b.0 == i) != (b.1 == i) && b.2 != 17).map(|b| b.0 + b.1 - i).collect();
-            nb.len() == 3 && self.hydrogens(i, vals[i]) == 0 && f(i, &[Some(nb[0]), None, Some(nb[1]), Some(nb[2])]).is_some()
+            match nb.len() {
+                3 => self.hydrogens(i, vals[i]) == 0 && f(i, &[Some(nb[0]), None, Some(nb[1]), Some(nb[2])]).is_some(),
+                4 => !matches!(self.atoms[i].e.as_str(), "C" | "Si") && f(i, &[Some(nb[0]), Some(nb[1]), Some(nb[2]), Some(nb[3])]).is_some(),
+                _ => false,
+            }
         };
         for first in 0..self.atoms.len() {
             if seen[first] {

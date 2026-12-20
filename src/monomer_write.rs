@@ -600,11 +600,13 @@ pub fn chain_xml(d: &Doc, group: &[usize], frag: usize, next: &mut usize, pos: &
     }
     // Chains of library residues; else (R17-1) with inline-SMILES residues,
     // drawn atoms first as one residue per piece and then (verify-18) cut
-    // at the peptide bonds between them.
+    // at the peptide bonds between them; each first with `Ac` / `NH2`
+    // labels on inline residues as cap nodes (R22-1), then as their atoms.
     let start = *next;
     let library = plan(d, group);
     let inline = library.is_none();
-    let tries = library.into_iter().chain([false, true].into_iter().filter(|_| inline).filter_map(|split| crate::inline_chain::plan_with(d, group, split)));
+    let ways = [(false, true), (false, false), (true, true), (true, false)];
+    let tries = library.into_iter().chain(ways.into_iter().filter(|_| inline).filter_map(|(split, caps)| crate::inline_chain::plan_with(d, group, split, caps)));
     for plan in tries {
         let mut n = start;
         let Some(made) = write(d, group, &plan, frag, &mut n, pos) else { continue };

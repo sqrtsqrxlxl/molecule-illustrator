@@ -2,3 +2,4 @@
 /.installer-backup/
 /build.log
 /.agents/
+__pycache__/

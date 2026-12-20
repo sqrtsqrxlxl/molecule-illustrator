@@ -1318,7 +1318,10 @@ fn contract_selected(d: &mut Doc, ids: &[usize]) -> Result<()> {
     // The monomers come from the HELM the drawing reads as (R12-H1), so
     // the monomer library decides what a residue is.
     // The chains one below the other, the first where the drawing was.
-    let read = crate::helm_read::helm_of(&sub).and_then(|t| crate::helm::Helm::parse(&t));
+    // Read once: the inline-residue fallback below takes the same text
+    // (review-22: a protected 200-mer was read twice per right-click).
+    let text = crate::helm_read::helm_of(&sub);
+    let read = text.clone().and_then(|t| crate::helm::Helm::parse(&t));
     let built = match read.and_then(|h| contracted(&h, sub.bounds().0, &d.display.bio, step(d))) {
         Ok(b) => b,
         // Library residues with atoms drawn on them (R17-3).
@@ -1328,7 +1331,7 @@ fn contract_selected(d: &mut Doc, ids: &[usize]) -> Result<()> {
             // library residues contracted and the inline ones left as their
             // atoms, as Paste Special ▸ HELM draws them (verify-17:
             // "No residue structure for <SMILES>").
-            None => inline_contracted(&sub, d).ok_or(e)?,
+            None => text.ok().and_then(|t| inline_contracted(&sub, d, &t)).ok_or(e)?,
         },
     };
     let mut gone = ids.clone();
@@ -1450,16 +1453,18 @@ fn contract_around_blobs(d: &mut Doc, ids: &[usize]) -> Option<Result<()>> {
 /// Contract Residues of a full-atom peptide `sub` that reads as a HELM with
 /// inline-SMILES residues: `crate::inline_chain::paste`'s drawing of that
 /// HELM, its top left at `sub`'s. `None` when it has no inline residue or
-/// is not drawn so.
-fn inline_contracted(sub: &Doc, target: &Doc) -> Option<Doc> {
-    let text = crate::helm_read::helm_of(sub).ok()?;
+/// is not drawn so. `text` is the HELM `sub` reads as.
+fn inline_contracted(sub: &Doc, target: &Doc, text: &str) -> Option<Doc> {
     if !text.contains("[*:") {
         return None;
     }
-    let h = crate::helm::Helm::parse(&text).ok()?;
+    let h = crate::helm::Helm::parse(text).ok()?;
     let full = crate::helm_build::to_doc(&h, crate::monomers::global()).ok()?;
     let mut out = crate::inline_chain::paste(&h, target, &full, step(target))?;
-    if out.analyze().formula() != sub.analyze().formula() {
+    // A chain of inline residues only is drawn as its atoms: nothing to
+    // contract (R22-1: such a chain now reads as HELM, and Contract
+    // Residues of N-ethyl-Leu-D-allo-Ile redrew the same atoms).
+    if out.analyze().formula() != sub.analyze().formula() || chains(&out).is_empty() {
         return None;
     }
     let shift = sub.bounds().0 - out.bounds().0;

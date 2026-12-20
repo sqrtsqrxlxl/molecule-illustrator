@@ -543,7 +543,15 @@ fn backbone_amide(e: &Doc, a: usize, b: usize) -> bool {
 /// not one: two inline residues side by side, as Paste Special ▸ HELM draws
 /// `[Boc-Ala].[Lys(Boc)].F`. `crate::monomer_write` tries the plan without
 /// the split first.
-pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
+///
+/// With `caps` (R22-1, X9c), an `Ac` label on an inline residue's nitrogen
+/// and an `NH2` label on its carbonyl carbon (Paste Special ▸ HELM draws an
+/// `[ac]` / `[am]` next to an inline residue so) are cap monomer nodes
+/// linked to the residue's node, as ChemDraw writes them (fixtures 41e,
+/// 41h) and as [`crate::monomer_write`]'s own plan writes them beside
+/// library residues; without, they are atoms of the residue. `None` with
+/// `caps` when there is no such label.
+pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool, caps: bool) -> Option<Plan> {
     if group.is_empty() || group.len() > 4000 || crate::monomer_write::from_text_labels(d, group) {
         return None;
     }
@@ -573,6 +581,30 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
             terminus.insert(t, (r, false));
         }
     }
+    // R22-1 (X9c): cap labels on drawn atoms: (atom, at the N end).
+    let mut cap_atoms: Vec<(usize, bool)> = vec![];
+    if caps {
+        for i in 0..n {
+            let n_end = match sub.atoms[i].e.as_str() {
+                "Ac" => true,
+                "NH2" => false,
+                _ => continue,
+            };
+            if residue[i] || terminus.contains_key(&i) {
+                continue;
+            }
+            let at: Vec<&crate::model::Bond> = sub.bonds.iter().filter(|b| b.0 == i || b.1 == i).collect();
+            let [b] = at[..] else { continue };
+            let o = b.0 + b.1 - i;
+            if b.2 == 1 && !residue[o] && !terminus.contains_key(&o) && sub.atoms[o].e == if n_end { "N" } else { "C" } {
+                cap_atoms.push((i, n_end));
+            }
+        }
+        if cap_atoms.is_empty() {
+            return None;
+        }
+    }
+    let is_cap = |i: usize| cap_atoms.iter().any(|c| c.0 == i);
     let (mut e, origin) = crate::labels::expand_all(&sub)?;
     // A residue with atoms drawn on it keeps its monomer's configuration in
     // the inline SMILES, as Copy As HELM reads it (`helm_read`, verify-17).
@@ -606,7 +638,7 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
     let mut parent: Vec<usize> = (0..n).collect();
     for b in &sub.bonds {
         let (x, y) = (b.0, b.1);
-        if terminus.contains_key(&x) || terminus.contains_key(&y) {
+        if terminus.contains_key(&x) || terminus.contains_key(&y) || is_cap(x) || is_cap(y) {
             continue;
         }
         match (residue[x], residue[y]) {
@@ -632,7 +664,7 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
     // A residue's terminus goes with it into an inline residue.
     let mut classes: HashMap<usize, Vec<usize>> = HashMap::new();
     for i in 0..n {
-        if !terminus.contains_key(&i) {
+        if !terminus.contains_key(&i) && !is_cap(i) {
             let c = find(&mut parent, i);
             classes.entry(c).or_default().push(i)
         }
@@ -729,6 +761,13 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
     if plan.units.iter().all(|u| u.smiles.is_some()) {
         return None;
     }
+    // The cap labels' nodes, linked below from their residue's cut.
+    for &(i, n_end) in &cap_atoms {
+        let (sym, has, lacks) = if n_end { ("ac", 2, 1) } else { ("am", 1, 2) };
+        let m = lib.find(PolymerType::Peptide, sym).filter(|m| m.has_r(has) && !m.has_r(lacks))?.clone();
+        unit_of.insert(i, plan.units.len());
+        plan.units.push(Node { text: m.symbol.clone(), m: Some(m), atom: Some(ids[i]), p: sub.atoms[i].p, residue: None, smiles: None });
+    }
     let step = biopoly::step(d);
     // Links from the inline residues' cuts (once per pair).
     for (u, mine) in cuts.iter().enumerate() {
@@ -741,6 +780,10 @@ pub(crate) fn plan_with(d: &Doc, group: &[usize], split: bool) -> Option<Plan> {
             let (a, ra, b, rb) = if r == 2 { (u, r, v, ro) } else { (v, ro, u, r) };
             plan.links.push(Link { a, ra, b, rb, conn: "Staggered" });
         }
+    }
+    // Every cap node is linked to an inline residue's end.
+    if cap_atoms.iter().any(|&(i, _)| unit_of.get(&i).is_none_or(|&u| !plan.links.iter().any(|l| l.a == u || l.b == u))) {
+        return None;
     }
     // Bonds between two library residues.
     for (k, b) in sub.bonds.iter().enumerate() {

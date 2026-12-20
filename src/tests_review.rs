@@ -9259,7 +9259,10 @@ fn review18_protected_side_chains_never_change_the_molecule() {
 /// Contract Residues (the context menu's `helm_extra::contractable`),
 /// quickly, as the same molecule. The reading built each piece's graph from
 /// every bond of the drawing and perceived the stereo twice: a 200-mer took
-/// 4.3 s to copy and 12.9 s to right-click (now 1.7 s and 5.0 s).
+/// 4.3 s to copy and 12.9 s to right-click (1.7 s and 5.0 s after round 18;
+/// 3.15 s and 8.4 s by round 21, when the reading rebuilt every piece per
+/// trial cut and Contract Residues read the chain twice; 0.72 s and 1.65 s
+/// since R22-0).
 #[test]
 fn review18_long_protected_chains_stay_quick() {
     crate::monomer_libs::reset_test_state();
@@ -9285,9 +9288,9 @@ fn review18_long_protected_chains_stay_quick() {
             e.bio_contract();
             assert!(e.error.is_none(), "n={n}: {:?}", e.error);
             assert_eq!(r18_inchi(&e.doc), want, "n={n}");
-            // (Alone, protected: 0.04 / 0.48 / 1.7 s to copy and 0.9 / 2.8 /
-            // 5.0 s for the menu at n = 40 / 120 / 200; the limits leave room
-            // for a loaded machine running the whole suite.)
+            // (Alone, protected, R22-0: 0.05 / 0.30 / 0.72 s to copy and
+            // 1.2 / 1.6 / 1.65 s for the menu at n = 40 / 120 / 200; the
+            // limits leave room for a loaded machine running the whole suite.)
             assert!(th < 6., "n={n}: Copy As HELM {th:.2} s");
             assert!(tc < 4. + n as f32 * 0.05, "n={n}: contractable {tc:.2} s");
         }
@@ -10790,11 +10793,8 @@ fn review21_caps_beside_inline_residues() {
         if !mid.iter().any(|u| u.contains("[*:")) {
             mid[g.below(n)] = inline[g.below(4)].to_string()
         }
-        // Two inline residues alone with a free amine end are a dipeptide
-        // of unknown amino acids, read as a small molecule (as before).
-        if !ac && n == 2 && mid.iter().all(|u| u.contains("[*:")) {
-            mid.insert(0, library[g.below(library.len())].to_string())
-        }
+        // (R22-1, X9b: two inline residues alone with a free amine end are
+        // read as that chain too; they were a small molecule before.)
         let mut all = vec![];
         if ac {
             all.push("[ac]".to_string())
@@ -10917,7 +10917,13 @@ fn review21_lone_pair_centres_are_labelled_only_when_stereogenic() {
         // checked.
         let v = d.valences();
         let next: Vec<usize> = d.bonds.iter().filter(|k| k.0 == centre || k.1 == centre).map(|k| k.0 + k.1 - centre).collect();
-        let judged = !next.iter().any(|&j| d.atoms[j].e == "H" || d.atoms[j].e == "N" && d.hydrogens(j, v[j]) > 0);
+        // (R22-1: nor for a free acid, P(=O)OH, S(=O)OH, P(=S)SH, which
+        // ChemScript labels and standard InChI does not.)
+        let terminal = |j: usize| d.bonds.iter().filter(|k| k.0 == j || k.1 == j).all(|k| k.0 + k.1 - j == centre || d.atoms[k.0 + k.1 - j].e == "H");
+        let acid = next.iter().any(|&x| {
+            terminal(x) && matches!(d.atoms[x].e.as_str(), "O" | "S") && next.iter().any(|&y| y != x && terminal(y) && d.atoms[y].e == d.atoms[x].e && (d.hydrogens(y, v[y]) > 0 || d.bonds.iter().any(|k| (k.0 == y || k.1 == y) && d.atoms[k.0 + k.1 - y].e == "H")))
+        });
+        let judged = !acid && !next.iter().any(|&j| d.atoms[j].e == "H" || d.atoms[j].e == "N" && d.hydrogens(j, v[j]) > 0);
         let got = label(&d, centre);
         let stereogenic = if judged { x != y } else { got.is_some() };
         match (stereogenic, got) {
@@ -11000,10 +11006,458 @@ fn review21_phosphorothioate_oxosulfonium_and_crossed_sulfoximine() {
         assert_eq!(crate::tests_r21_1::labels(&d), want, "{smi}");
         assert!(d.stereo().bonds.is_empty(), "{smi}: {:?}", d.stereo().bonds);
     }
-    // Still no label where only one element's two oxygens trade places.
-    for smi in ["C[P@@](=S)(S)CC", "C[P@@](=S)([S-])CC", "C[P@@](=O)([S-])S", "CC[P@](=S)([O-])O", "C[P@@](=O)([O-])CC", "C[S@@](=O)O", "CS(=O)(=O)CC"] {
+    // R22-1 (X10a): a free acid is labelled as ChemScript labels it (its
+    // OH/SH above its =O/=S); still none where the two are alike (P=O
+    // beside P-O-, P=S beside P-S-), and none on a sulfone.
+    for (smi, want) in [
+        ("C[P@@](=S)(S)CC", "P2=R"),
+        ("C[P@@](=O)([S-])S", "P2=R"),
+        ("CC[P@](=S)([O-])O", "P3=S"),
+        ("C[S@@](=O)O", "S2=S"),
+        ("C[P@@](=S)([S-])CC", ""),
+        ("C[P@@](=O)([O-])CC", ""),
+        ("CS(=O)(=O)CC", ""),
+    ] {
         let d = Doc::from_smiles(smi).unwrap();
-        assert_eq!(crate::tests_r21_1::labels(&d), "", "{smi}");
+        assert_eq!(crate::tests_r21_1::labels(&d), want, "{smi}");
     }
 }
 
+/// R22-1 (X9b, X9c): random chains of 2–5 residues where most or all are
+/// inline residues (N-methyl Ala/Leu/Gln, Hcha, an N-methyl norvaline), with
+/// and without `[ac]` / `[am]`. Paste Special ▸ HELM is the HELM's molecule;
+/// Copy As HELM of the paste and of the chain drawn atom by atom reads the
+/// same units and builds the same InChI; a chain drawn as residues is saved
+/// in the monomer form (one `Monomer` node per HELM monomer, caps
+/// included) and its CDXML and CDX reopen as the same HELM and formula; a
+/// chain drawn as atoms reopens as the same HELM. Every random dipeptide
+/// shape with an acylated, doubly alkylated or charged amine, or ending in
+/// an ester or an N-alkyl amide, stays a small molecule. `FUZZ_R22_1` sets the rounds (40 by default).
+#[test]
+fn review22_inline_chains_and_their_caps() {
+    use crate::tests_r21_1::{copied, HCHA, NME_ALA, NME_GLN, NME_LEU};
+    let rounds: usize = std::env::var("FUZZ_R22_1").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    let units = |helm: &str| -> Vec<String> {
+        let h = crate::helm::Helm::parse(helm).unwrap();
+        h.polymers[0].expanded(crate::helm_build::MAX_MONOMERS).unwrap().iter().map(|e| if e.id.contains("[*:") { "*".into() } else { e.id.clone() }).collect()
+    };
+    let inchi = |d: &Doc| crate::inchi::inchi(d).unwrap_or_else(|e| format!("ERR {e}"));
+    let formula = |d: &Doc| crate::labels::expanded(d).analyze().formula();
+    let inline = [NME_ALA, NME_LEU, HCHA, NME_GLN, "[CCC[C@H](N(C)[*:1])C([*:2])=O]"];
+    let library = ["A", "G", "F", "[dA]"];
+    let mut g = Rng(0x2222_0001);
+    let (mut problems, mut as_residues, mut inline_only) = (vec![], 0, 0);
+    for _ in 0..rounds {
+        let n = 2 + g.below(4);
+        let only = g.below(2) == 0;
+        let mid: Vec<String> = (0..n).map(|_| if only || g.below(3) > 0 { inline[g.below(inline.len())].to_string() } else { library[g.below(library.len())].to_string() }).collect();
+        let (ac, am) = (g.below(2) == 0, g.below(2) == 0);
+        let mut all = vec![];
+        if ac {
+            all.push("[ac]".to_string())
+        }
+        all.extend(mid.iter().cloned());
+        if am {
+            all.push("[am]".to_string())
+        }
+        inline_only += usize::from(mid.iter().all(|u| u.contains("[*:")));
+        let helm = format!("PEPTIDE1{{{}}}$$$$V2.0", all.join("."));
+        crate::monomer_libs::reset_test_state();
+        let Ok(full) = crate::helm_build::structure(&helm, crate::monomers::global()) else {
+            problems.push(format!("{helm}: does not build"));
+            continue;
+        };
+        let want = inchi(&full);
+        let pasted = match crate::residue_lib::paste(&helm, &Doc::default()) {
+            Ok((d, _)) => d,
+            Err(e) => {
+                problems.push(format!("{helm}: paste: {e}"));
+                continue;
+            }
+        };
+        if inchi(&crate::labels::expanded(&pasted)) != want {
+            problems.push(format!("{helm}: pasted another molecule"));
+        }
+        let mut copy = None;
+        for (what, d) in [("paste", &pasted), ("atoms", &full)] {
+            match copied(d) {
+                Ok(h) if units(&h) == units(&helm) && crate::helm_build::structure(&h, crate::monomers::global()).is_ok_and(|b| inchi(&b) == want) => copy = copy.or(Some(h)),
+                got => problems.push(format!("{helm}: {what} copied as {got:?}")),
+            }
+        }
+        let Some(h) = copy else { continue };
+        let residues = !crate::biopoly::chains(&pasted).is_empty();
+        as_residues += usize::from(residues);
+        if residues {
+            let nodes = pasted.cdxml().matches(r#"NodeType="Monomer""#).count();
+            if nodes != all.len() {
+                problems.push(format!("{helm}: {nodes} monomer nodes for {} monomers", all.len()));
+            }
+        }
+        let f = formula(&pasted);
+        for ext in ["cdxml", "cdx"] {
+            let bytes = crate::savefmt::encode(&pasted, ext, true, "").unwrap();
+            crate::monomer_libs::reset_test_state();
+            let r = if ext == "cdx" { Doc::from_cdx(&bytes) } else { Doc::parse(&String::from_utf8_lossy(&bytes), ext) };
+            match r {
+                Ok(r) if copied(&r).as_deref() == Ok(h.as_str()) && formula(&r) == f => {}
+                Ok(r) => problems.push(format!("{helm} {ext}: reopened as {:?} {}", copied(&r), formula(&r))),
+                Err(e) => problems.push(format!("{helm} {ext}: {e}")),
+            }
+        }
+    }
+    // Dipeptide shapes that are no chain of amino acids with free ends: an
+    // amine that is not free, or an ester or N-alkyl amide at the end.
+    let amines = ["CN(C)", "CC(=O)N(C)", "C[NH2+]", "O=C(OC)N(C)", "CCN(CC)", "CN"];
+    let ends = ["O", "[O-]", "OC", "NC", "OCC", "N(C)C"];
+    let sides = ["C", "CC(C)C", "Cc1ccccc1", "CCSC"];
+    let mut small = 0;
+    for _ in 0..rounds {
+        let (amine, end) = loop {
+            let (a, e) = (amines[g.below(amines.len())], ends[g.below(ends.len())]);
+            // A free amine with a free acid is a dipeptide (X9b).
+            if !(a == "CN" && matches!(e, "O" | "[O-]")) {
+                break (a, e);
+            }
+        };
+        let smi = format!("{amine}[C@@H]({})C(=O)N(C)[C@@H]({})C(=O){end}", sides[g.below(sides.len())], sides[g.below(sides.len())]);
+        let Ok(d) = Doc::from_smiles(&smi) else { continue };
+        small += 1;
+        crate::monomer_libs::reset_test_state();
+        let got = copied(&d);
+        // An acetyl cap before the chain is a peptide (R21-1); every other
+        // shape stays a small molecule.
+        let capped = smi.starts_with("CC(=O)N(C)");
+        if !capped && matches!(&got, Ok(h) if h.contains("[*:")) {
+            problems.push(format!("{smi}: read as {got:?}"));
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(inline_only * 4 >= rounds && as_residues > 0 && small == rounds, "{inline_only} inline-only, {as_residues} as residues, {small} small");
+}
+
+/// R22-1 (X10a, X10b, X10c): random free phosphinic, phosphonic, sulfinic
+/// and seleninic acids, their anions and thio forms; secondary phosphines,
+/// arsines, sulfonium and S(=O)H centres written with their hydrogen in the
+/// bracket (`C[P@H]Ph`); sulfoximines, sulfonimidamides and sulfonediimines
+/// with ring groups, and secondary phosphine oxides. Each labelled centre
+/// gets the other label in the mirror image, keeps its label when the atoms
+/// are renumbered, through the molfile and through Bondpaper's own SMILES;
+/// a marked hydrogen-bearing lone-pair centre is drawn with its H as an atom
+/// and labelled; a four-ligand centre's stereo bonds are never a lone wedge
+/// in a half circle of plain bonds or a wedge and hash across from each
+/// other (what ChemScript reads as no configuration); and the InChI stays
+/// the standard one (a free acid's mirror image has the same InChI, no
+/// `/t`). `FUZZ_R22_1` sets the rounds (300 by default); with
+/// `R22R_DUMP=<file>` the cases are written as `name<TAB>SMILES` for
+/// `tests_r21_1::dump_cip_cases` and `tools/cs_cip.py` (2000 rounds:
+/// 0 differences from ChemScript 23).
+#[test]
+fn review22_acids_hydrogen_centres_and_crossed_sulfoximines_follow_chemscript() {
+    let rounds: usize = std::env::var("FUZZ_R22_1").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let groups = ["C", "CC", "CCC", "C(C)C", "c1ccccc1", "c1ccc(C)cc1", "CC=C", "C(C)(C)C", "CCO", "CC#N", "CF", "C1CC1", "Cc1ccccc1", "C1CCCCC1", "c1ccncc1", "C1CCOCC1", "c1ccccc1C", "C([2H])([2H])[2H]"];
+    let leading = ["C", "CC", "CCC", "CC(C)", "c1ccccc1", "Cc1ccc(cc1)", "C=CC", "CC(C)(C)", "OCC", "N#CC", "FC", "C1CC1", "c1ccccc1C", "C1CCCCC1", "c1ccncc1", "O1CCC(CC1)", "Cc1ccccc1", "[2H]C([2H])([2H])"];
+    let hetero = ["OC", "OCC", "N(C)C", "NC", "Oc1ccccc1", "SC", "O", "[O-]", "N", "S", "[S-]", "O[2H]", "F"];
+    let mut g = Rng(0x2222_0010);
+    let pick = |g: &mut Rng, v: &[&'static str]| v[g.below(v.len())];
+    let mirror = |d: &Doc| {
+        let mut m = d.clone();
+        for b in &mut m.bonds {
+            b.2 = match b.2 {
+                4 => 5,
+                5 => 4,
+                k => k,
+            }
+        }
+        m
+    };
+    let label = |d: &Doc, i: usize| d.stereo().centres.iter().find(|c| c.0 == i).and_then(|c| c.1);
+    let mut dump = String::new();
+    let (mut problems, mut labelled, mut hydrogen) = (vec![], 0, 0);
+    for round in 0..rounds {
+        let mark = if g.below(2) == 0 { "@" } else { "@@" };
+        let k = g.below(groups.len());
+        let a = leading[k];
+        let b = if g.below(5) == 0 { groups[k] } else { pick(&mut g, &groups) };
+        let c = pick(&mut g, &groups);
+        let (h1, h2) = (pick(&mut g, &hetero), pick(&mut g, &hetero));
+        let kind = g.below(16);
+        let smi = match kind {
+            0 => format!("{a}[P{mark}](=O)(O){b}"),
+            1 => format!("{a}[P{mark}](=O)({h1}){h2}"),
+            2 => format!("{a}[S{mark}](=O){}", if g.below(3) == 0 { "[O-]" } else { "O" }),
+            3 => format!("{a}[P{mark}](=S)({h1}){b}"),
+            4 => format!("{a}[P{mark}H]{b}"),
+            5 => format!("[P{mark}H]({b}){c}"),
+            6 => format!("{a}[S{mark}H]=O"),
+            7 => format!("{a}[As{mark}H]{b}"),
+            8 => format!("{a}[S{mark}H+]{b}"),
+            9 => format!("{a}[S{mark}](=O)(=N{b}){c}"),
+            10 => format!("{a}[S{mark}](=N{b})(=N{c}){}", pick(&mut g, &groups)),
+            11 => format!("{a}[S{mark}](=O)(=N{b}){h1}"),
+            12 => format!("{a}O[P{mark}](=O)({h1}){c}"),
+            13 => format!("{a}[Se{mark}](=O){}", if g.below(2) == 0 { "O" } else { "[O-]" }),
+            14 => format!("{a}[P{mark}H](=O){b}"),
+            _ => format!("{a}[P{mark}](=S)(S){b}"),
+        };
+        let Ok(d) = Doc::from_smiles(&smi) else {
+            problems.push(format!("{smi}: not read"));
+            continue;
+        };
+        let nbrs = |d: &Doc, i: usize| d.bonds.iter().filter(|k| k.0 == i || k.1 == i).map(|k| k.0 + k.1 - i).collect::<Vec<_>>();
+        let Some(centre) = (0..d.atoms.len()).find(|&i| matches!(d.atoms[i].e.as_str(), "S" | "P" | "Se" | "As") && nbrs(&d, i).len() >= 3) else {
+            problems.push(format!("{smi}: no centre drawn"));
+            continue;
+        };
+        dump += &format!("x22_{round:04}\t{smi}\n");
+        let got = label(&d, centre);
+        // A hydrogen written in the bracket of a lone-pair centre is drawn.
+        if matches!(kind, 4..=8) {
+            hydrogen += 1;
+            if !nbrs(&d, centre).iter().any(|&j| d.atoms[j].e == "H") {
+                problems.push(format!("{smi}: H not drawn"))
+            }
+        }
+        let Some(l) = got else { continue };
+        labelled += 1;
+        let other = if l == 'R' { 'S' } else { 'R' };
+        if label(&mirror(&d), centre) != Some(other) {
+            problems.push(format!("{smi}: mirror image not {other}"))
+        }
+        let n = d.atoms.len();
+        let mut perm: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            perm.swap(i, g.below(i + 1));
+        }
+        let order: Vec<usize> = (0..d.bonds.len()).rev().collect();
+        if label(&review20r_permuted(&d, &perm, &order), perm[centre]) != Some(l) {
+            problems.push(format!("{smi}: renumbered"))
+        }
+        let back = Doc::parse(&d.to_mol().unwrap(), "mol").unwrap();
+        if label(&back, centre) != Some(l) {
+            problems.push(format!("{smi}: molfile"))
+        }
+        match d.smiles().map(|s| (Doc::from_smiles(&s), s)) {
+            Ok((Ok(r), s)) => {
+                let theirs: Vec<char> = r.stereo().centres.iter().filter(|c| r.atoms[c.0].e == d.atoms[centre].e && c.1.is_some()).filter_map(|c| c.1).collect();
+                if theirs != [l] {
+                    problems.push(format!("{smi}: own SMILES {s} gives {theirs:?}"))
+                }
+            }
+            _ => problems.push(format!("{smi}: own SMILES")),
+        }
+        // No stereo bond layout ChemScript reads as no configuration.
+        let around = nbrs(&d, centre);
+        if around.len() == 4 {
+            let angle = |j: usize| {
+                let v = d.atoms[j].p - d.atoms[centre].p;
+                v.y.atan2(v.x).to_degrees().rem_euclid(360.)
+            };
+            let stereo: Vec<usize> = d.bonds.iter().filter(|b| b.0 == centre && matches!(b.2, 4 | 5)).map(|b| b.1).collect();
+            let gap = |x: f32, y: f32| {
+                let t = (x - y).rem_euclid(360.);
+                t.min(360. - t)
+            };
+            let bad = match stereo[..] {
+                [w] => {
+                    let mut rest: Vec<f32> = around.iter().filter(|&&j| j != w).map(|&j| angle(j)).collect();
+                    rest.sort_by(f32::total_cmp);
+                    (0..3).any(|i| (rest[(i + 1) % 3] - rest[i]).rem_euclid(360.) >= 170.)
+                }
+                [x, y] => gap(angle(x), angle(y)) >= 150.,
+                _ => false,
+            };
+            if bad {
+                problems.push(format!("{smi}: ambiguous stereo bonds {stereo:?}"))
+            }
+        }
+        // Standard InChI: a free acid (two terminal O/S of one element,
+        // one carrying the H) has no /t, so both mirror images share it.
+        let terminal: Vec<usize> = around.iter().copied().filter(|&j| matches!(d.atoms[j].e.as_str(), "O" | "S" | "Se") && nbrs(&d, j).iter().all(|&x| x == centre || d.atoms[x].e == "H")).collect();
+        let v = d.valences();
+        let acid = terminal.iter().any(|&x| terminal.iter().any(|&y| y != x && d.atoms[x].e == d.atoms[y].e && (d.hydrogens(y, v[y]) > 0 || nbrs(&d, y).len() > 1)));
+        if acid {
+            match (crate::inchi::inchi(&d), crate::inchi::inchi(&mirror(&d))) {
+                (Ok(x), Ok(y)) if x == y && !x.contains("/t") => {}
+                (x, y) => problems.push(format!("{smi}: acid InChI {x:?} / {y:?}")),
+            }
+        }
+    }
+    if let Ok(f) = std::env::var("R22R_DUMP") {
+        std::fs::write(f, dump).unwrap();
+    }
+    assert!(problems.is_empty(), "{} of {rounds}:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(labelled > rounds / 3 && hydrogen > rounds / 8, "{labelled} labelled, {hydrogen} with H");
+}
+
+/// Review-22 (R22-1, X9b): the ACE inhibitors and hydantoin are no
+/// peptides. Ramipril, perindopril, trandolapril, quinapril, moexipril,
+/// imidapril, spirapril, ramiprilat and perindoprilat (an amine carrying a
+/// 1-carboxyalkyl group, the other half a bicyclic or ring amino acid of no
+/// library monomer) were read by Copy As HELM as chains of two inline
+/// residues once a chain of inline residues only could start at a free
+/// amine; hydantoin was a cyclic `PEPTIDE1{G.[[*:1]NC([*:2])=O]}`. The
+/// dictionary's ACE inhibitors built on a library proline (enalapril,
+/// lisinopril) are read as before, and so are inline-only chains starting
+/// at an NH2, an N-methyl, an N-ethyl or a ring amine.
+#[test]
+fn review22_ace_inhibitors_and_hydantoin_stay_small_molecules() {
+    use crate::tests_r21_1::{copied, NME_LEU};
+    crate::monomer_libs::reset_test_state();
+    for (name, smi) in [
+        ("ramipril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1[C@H]2CCC[C@H]2C[C@H]1C(O)=O"),
+        ("perindopril", "CCC[C@H](N[C@@H](C)C(=O)N1[C@H]2CCCC[C@H]2C[C@H]1C(O)=O)C(=O)OCC"),
+        ("trandolapril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1[C@H]2CCCC[C@@H]2C[C@H]1C(O)=O"),
+        ("quinapril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1Cc2ccccc2C[C@H]1C(O)=O"),
+        ("moexipril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1Cc2cc(OC)c(OC)cc2C[C@H]1C(O)=O"),
+        ("imidapril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1[C@H](C(O)=O)CN(C)C1=O"),
+        ("spirapril", "CCOC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1CC2(C[C@H]1C(O)=O)SCCS2"),
+        ("ramiprilat", "OC(=O)[C@H](CCc1ccccc1)N[C@@H](C)C(=O)N1[C@H]2CCC[C@H]2C[C@H]1C(O)=O"),
+        ("perindoprilat", "CCC[C@H](N[C@@H](C)C(=O)N1[C@H]2CCCC[C@H]2C[C@H]1C(O)=O)C(=O)O"),
+        ("N-benzyl", "C(c1ccccc1)N[C@@H](C)C(=O)N[C@@H](CCC)C(=O)O"),
+        ("N-hydroxyethyl", "OCCN[C@@H](C)C(=O)N[C@@H](CCC)C(=O)O"),
+        ("hydantoin", "O=C1CNC(=O)N1"),
+        ("5,5-dimethylhydantoin", "CC1(C)NC(=O)NC1=O"),
+    ] {
+        let d = Doc::from_smiles(smi).unwrap();
+        let got = copied(&d);
+        assert!(got.is_err(), "{name}: read as {got:?}");
+    }
+    for name in ["ramipril", "hydantoin"] {
+        let d = Doc::from_smiles(crate::names::lookup(name).unwrap()).unwrap();
+        assert!(copied(&d).is_err(), "dictionary {name}");
+    }
+    // Still read: Pro-based ACE inhibitors (a library residue beside), and
+    // inline-only chains from an NH2, N-Me, N-Et or ring amine.
+    for name in ["enalapril", "lisinopril"] {
+        let d = Doc::from_smiles(crate::names::lookup(name).unwrap()).unwrap();
+        assert!(copied(&d).is_ok_and(|h| h.contains(".P}")), "dictionary {name}");
+    }
+    for first in ["[CC[C@H](N[*:1])C([*:2])=O]", "[CCN([*:1])[C@@H](CC(C)C)C([*:2])=O]", "[FC1(F)C[C@@H](C([*:2])=O)N([*:1])C1]", "[C1CC[C@@H](C([*:2])=O)N([*:1])C1C]"] {
+        let helm = format!("PEPTIDE1{{{first}.{NME_LEU}}}$$$$V2.0");
+        let full = crate::helm_build::structure(&helm, crate::monomers::global()).unwrap();
+        let want = crate::inchi::inchi(&full).unwrap();
+        let h = copied(&full).unwrap_or_else(|e| panic!("{helm}: {e}"));
+        assert!(h.starts_with("PEPTIDE1{[") && h.matches("].[").count() == 1 && !h.contains('|'), "{helm}: {h}");
+        assert_eq!(crate::inchi::inchi(&crate::helm_build::structure(&h, crate::monomers::global()).unwrap()).unwrap(), want, "{helm}: {h}");
+    }
+}
+
+/// Review-22 mutation fuzz of the X9b guard: random dipeptide shapes whose
+/// two halves are no library amino acids, with a free acid end. The amine's
+/// other group decides: none, a methyl, an ethyl, a propyl or an isopropyl
+/// (a chain, read back as the same molecule) or a carboxyalkyl, an
+/// ester-bearing alkyl, a benzyl, a hydroxyethyl, an aminoethyl or an
+/// allyl (a small molecule, never read as a peptide). `FUZZ_R22_1` sets
+/// the rounds (200 by default).
+#[test]
+fn review22_amine_groups_decide_inline_only_chains() {
+    use crate::tests_r21_1::copied;
+    let rounds: usize = std::env::var("FUZZ_R22_1").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let chain_groups = ["", "C", "CC", "CCC", "CC(C)"];
+    let small_groups = ["OC(=O)C(CCc1ccccc1)", "CCOC(=O)C(CCC)", "c1ccccc1C", "OCC", "NCC", "C=CC", "N#CC", "FC(F)(F)C"];
+    let sides = ["CC", "CCC", "CC1CCCCC1", "C(C)(C)C", "CCOC", "CC1CC1"];
+    let seconds = ["N[C@@H]({s})C(=O)O", "N(C)[C@@H]({s})C(=O)O", "N1[C@H]2CCC[C@H]2C[C@H]1C(=O)O", "N1Cc2ccccc2C[C@H]1C(=O)O", "N[C@@H]({s})C(N)=O"];
+    let mut g = Rng(0x2222_0300);
+    let mut problems = vec![];
+    let (mut chains, mut small) = (0, 0);
+    for _ in 0..rounds {
+        let chain = g.below(2) == 0;
+        let group = if chain { chain_groups[g.below(chain_groups.len())] } else { small_groups[g.below(small_groups.len())] };
+        let s1 = sides[g.below(sides.len())];
+        let second = seconds[g.below(seconds.len())].replace("{s}", sides[g.below(sides.len())]);
+        let smi = format!("{group}N[C@@H]({s1})C(=O){second}");
+        let Ok(d) = Doc::from_smiles(&smi) else {
+            problems.push(format!("{smi}: not read"));
+            continue;
+        };
+        crate::monomer_libs::reset_test_state();
+        let got = copied(&d);
+        if !chain {
+            small += 1;
+            if got.is_ok() {
+                problems.push(format!("{smi}: read as {got:?}"));
+            }
+            continue;
+        }
+        // A chain: when read, it builds the same molecule and has two
+        // inline residues (and an `[am]` for the primary amide).
+        let Ok(h) = got else { continue };
+        chains += 1;
+        let want = crate::inchi::inchi(&d).unwrap();
+        match crate::helm_build::structure(&h, crate::monomers::global()) {
+            Ok(b) if crate::inchi::inchi(&b).as_deref() == Ok(want.as_str()) => {}
+            _ => problems.push(format!("{smi}: {h} is another molecule")),
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(chains * 6 >= rounds && small * 4 >= rounds, "{chains} chains, {small} small");
+}
+
+/// Review-22: Copy As SMILES of a wedged free phosphinic or sulfinic-type
+/// acid whose configuration is a ring's cis/trans (no R/S for Bondpaper, r/s
+/// for ChemScript, no InChI centre: its two oxygens are one mobile-H group)
+/// dropped the marks of the acid and of its ring partner, so cis and trans
+/// copied as the same `CC(C1)CCP(C1)(=O)O`. Both are marked now, cis and
+/// trans copy differently, and each copy reads back as itself (ChemScript
+/// 23 labels the copies as it labels the drawings: P r/s, C r/s). An
+/// open-chain acid and the 1,4-dimethyl analogue copy as before.
+#[test]
+fn review22_ring_acids_keep_their_cis_trans_in_smiles() {
+    let marks = |s: &str| s.matches('@').count() - s.matches("@@").count();
+    for (cis, trans) in [
+        ("C[C@H]1CC[P@](=O)(O)CC1", "C[C@H]1CC[P@@](=O)(O)CC1"),
+        ("C[C@H]1CC[P@](=S)(S)CC1", "C[C@H]1CC[P@@](=S)(S)CC1"),
+        ("C[C@H]1CC[P@](=O)(O)C1C", "C[C@H]1CC[P@@](=O)(O)C1C"),
+    ] {
+        let a = Doc::from_smiles(cis).unwrap().smiles().unwrap();
+        let b = Doc::from_smiles(trans).unwrap().smiles().unwrap();
+        assert_ne!(a, b, "{cis} / {trans}");
+        for (s, own) in [(cis, &a), (trans, &b)] {
+            assert!(marks(own) >= 2, "{s}: {own}");
+            assert_eq!(Doc::from_smiles(own).unwrap().smiles().as_ref(), Ok(own), "{s}: {own} reads back otherwise");
+        }
+    }
+    // Unchanged: an open-chain acid and the carbon analogue.
+    assert_eq!(Doc::from_smiles("C[P@@](=O)(O)CC").unwrap().smiles().unwrap(), "C[P@@](=O)(O)CC");
+    assert_eq!(Doc::from_smiles("C[C@H]1CC[C@@H](C)CC1").unwrap().smiles().unwrap().matches('@').count(), Doc::from_smiles("C[C@H]1CC[C@@H](C)CC1").unwrap().smiles().unwrap().matches('@').count());
+    assert_eq!(Doc::from_smiles("CP(=O)(O)C").unwrap().smiles().unwrap(), "CP(=O)(O)C");
+}
+
+/// Review-22: Copy As SMILES never starts at a marked P, As, N+, S or Se
+/// centre with four drawn neighbours. ChemScript 23 reads such a first atom
+/// (`[P@@](=O)(OC)(C)CC`, `[P@@](=O)(O)(C)CC`, `[N@@+]([O-])(C)(CC)CCC`) as
+/// the other configuration, while its first C or Si atoms read as
+/// OpenSMILES says; a drawing whose P came first was copied so (the
+/// drawing's own atom order decides the start). The copy keeps the labels
+/// and is still read back as the same configuration by Bondpaper.
+#[test]
+fn review22_four_ligand_heteroatom_centres_are_never_written_first() {
+    for smi in [
+        "[P@@](=O)(OC)(C)CC",
+        "[P@@](=O)(O)(C)CC",
+        "[P@@](=O)(C)(O)CC",
+        "[P@@](=S)(O)(C)CC",
+        "[P@](C)(=O)(O)CC",
+        "[N@@+]([O-])(C)(CC)CCC",
+        "[S@](=O)(=NC)(C)CC",
+        "[As@@](=O)(OC)(C)CC",
+    ] {
+        let d = Doc::from_smiles(smi).unwrap();
+        let labels = crate::tests_r21_1::labels(&d);
+        assert!(!labels.is_empty(), "{smi}: no label");
+        let out = d.smiles().unwrap();
+        assert!(!["[P", "[N", "[S", "[As"].iter().any(|p| out.starts_with(p)), "{smi}: {out}");
+        let back = Doc::from_smiles(&out).unwrap();
+        let kinds = |l: &str| {
+            let mut v: Vec<String> = l.split(' ').map(|x| x.chars().filter(|c| !c.is_ascii_digit()).collect()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(kinds(&crate::tests_r21_1::labels(&back)), kinds(&labels), "{smi}: {out}");
+    }
+    // A first carbon or silicon centre is written as before.
+    assert_eq!(Doc::from_smiles("[C@@](F)(O)(C)CC").unwrap().smiles().unwrap(), "[C@@](F)(O)(C)CC");
+}

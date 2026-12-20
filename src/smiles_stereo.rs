@@ -143,6 +143,22 @@ impl Recorder {
                 // the implicit hydrogen: right after the preceding atom.
                 let first_is_prev = a > 0 && matches!(self.order[a].first(), Some(Nb::Atom(j)) if *j < a);
                 order.insert(usize::from(first_is_prev), None);
+            } else if order.len() == 3 && hydrogen_and_lone_pair(d, a) {
+                // R22-1 (X10b): a secondary phosphine `C[P@H]Ph` or an
+                // `R[S@H]=O`: the hydrogen becomes a drawn atom (an implicit
+                // H beside the lone pair leaves the drawing without a
+                // configuration, for Bondpaper and for ChemScript), and the
+                // lone pair follows it in the neighbour order (as RDKit
+                // reads the SMILES: `C[P@H]Ph` is `[H][P@](C)Ph`).
+                let Some(slot) = order.iter().position(Option::is_none) else { continue };
+                let p = d.extend(d.atoms[a].p);
+                let h = d.add(p, "H");
+                d.bonds.push(Bond(a, h, 1));
+                if let Some(n) = d.atoms[a].fixed_h {
+                    d.atoms[a].fixed_h = Some(n.saturating_sub(1))
+                }
+                order[slot] = Some(h);
+                order.insert(slot + 1, None);
             }
             if order.len() != 4 {
                 continue;
@@ -211,12 +227,14 @@ impl Recorder {
     /// Review-21: a centre drawn as a cross whose only two single bonds lie
     /// opposite (a sulfoximine `CS(=O)(=NR)Ar` laid out C, =N, C, =O) can
     /// carry no stereo bond ChemDraw reads: one wedge in a cross is
-    /// ambiguous, and so is a wedge with a hash across from it. A terminal
-    /// double-bonded neighbour (the =O) beside the other single bond then
-    /// trades places with one single-bonded branch (the smaller one, not in
-    /// a ring, turned about the centre as a whole), so the two single bonds
-    /// are neighbours and take a wedge and a hash. Not when the turned
-    /// branch would crowd another atom.
+    /// ambiguous, and so is a wedge with a hash across from it. A
+    /// double-bonded neighbour beside the other single bond then trades
+    /// places with one single-bonded branch (each branch turned about the
+    /// centre as a whole, the smallest pair first, neither in a ring), so the
+    /// two single bonds are neighbours and take a wedge and a hash. R22-1
+    /// (X10c): the double-bonded side may be a whole branch (the =NR of a
+    /// sulfonediimine `RS(=NR)(=NR)R`, which has no terminal =O). Not when a
+    /// turned branch would crowd another atom.
     fn untangle_cross(&self, d: &mut Doc, a: usize) {
         let nbrs: Vec<(usize, u8)> = d.bonds.iter().filter(|b| b.0 == a || b.1 == a).map(|b| (b.0 + b.1 - a, b.2)).collect();
         if nbrs.len() != 4 {
@@ -231,7 +249,6 @@ impl Recorder {
             let t = (angle(d, x) - angle(d, y)).abs() % std::f32::consts::TAU;
             t.min(std::f32::consts::TAU - t).to_degrees()
         };
-        let degree = |j: usize| d.bonds.iter().filter(|b| b.0 == j || b.1 == j).count();
         if singles.len() != 2 || gap(d, singles[0], singles[1]) < 150. {
             return;
         }
@@ -254,35 +271,79 @@ impl Recorder {
             }
             out
         };
-        let mut tries: Vec<(usize, usize, Vec<usize>)> = vec![];
+        let in_ring = |j: usize| d.bonds.iter().position(|b| b.0 == a && b.1 == j || b.0 == j && b.1 == a).is_none_or(|k| ring_bond(d, k));
+        let mut tries: Vec<(usize, Vec<usize>, usize, Vec<usize>)> = vec![];
         for (s, other) in [(singles[0], singles[1]), (singles[1], singles[0])] {
-            let Some(k) = d.bonds.iter().position(|b| b.0 == a && b.1 == s || b.0 == s && b.1 == a) else { continue };
-            if ring_bond(d, k) {
+            if in_ring(s) {
                 continue;
             }
-            let Some(t) = nbrs.iter().find(|n| n.1 == 2 && degree(n.0) == 1 && gap(d, n.0, other) < 150.).map(|n| n.0) else {
-                continue;
-            };
-            tries.push((s, t, branch(s)));
+            for t in nbrs.iter().filter(|n| n.1 == 2 && gap(d, n.0, other) < 150.).map(|n| n.0) {
+                if !in_ring(t) {
+                    tries.push((s, branch(s), t, branch(t)));
+                }
+            }
         }
-        tries.sort_by_key(|x| x.2.len());
-        for (s, t, side) in tries {
-            let turn = angle(d, t) - angle(d, s);
-            let (c, sn) = (turn.cos(), turn.sin());
+        tries.sort_by_key(|x| x.1.len() + x.3.len());
+        for (s, side_s, t, side_t) in tries {
             let o = d.atoms[a].p;
             let mut moved = d.clone();
-            for &x in &side {
-                let v = d.atoms[x].p - o;
-                moved.atoms[x].p = o + eframe::egui::vec2(v.x * c - v.y * sn, v.x * sn + v.y * c);
+            for (side, turn) in [(&side_s, angle(d, t) - angle(d, s)), (&side_t, angle(d, s) - angle(d, t))] {
+                let (c, sn) = (turn.cos(), turn.sin());
+                for &x in side.iter() {
+                    let v = d.atoms[x].p - o;
+                    moved.atoms[x].p = o + eframe::egui::vec2(v.x * c - v.y * sn, v.x * sn + v.y * c);
+                }
             }
-            moved.atoms[t].p = d.atoms[s].p;
-            // No turned atom closer than half a bond to one that stayed.
+            // No turned atom closer than half a bond to one that stayed or
+            // to one of the other turned branch.
             let bond = (d.atoms[s].p - o).length();
-            let crowded = side.iter().any(|&x| (0..d.atoms.len()).any(|y| y != a && !side.contains(&y) && (moved.atoms[x].p - moved.atoms[y].p).length() < 0.5 * bond));
+            let close = |x: usize, y: usize| (moved.atoms[x].p - moved.atoms[y].p).length() < 0.5 * bond;
+            let stayed = |y: usize| y != a && !side_s.contains(&y) && !side_t.contains(&y);
+            let crowded = side_s.iter().chain(&side_t).any(|&x| (0..d.atoms.len()).any(|y| stayed(y) && close(x, y)))
+                || side_s.iter().any(|&x| side_t.iter().any(|&y| close(x, y)));
             if !crowded {
                 *d = moved;
                 return;
             }
+        }
+        // R22-1: when every trade crowds (bulky groups on all four sides), a
+        // double-bonded branch leans 45° toward one single bond instead. A
+        // lone wedge on that bond then has its three plain neighbours spread
+        // over more than a half circle (the others at 45°, 180°, 270°), which
+        // ChemScript reads; bending a single bond would not help (the
+        // wedge and hash would still have a double bond between them). The
+        // lean that keeps its atoms farthest from the others is taken, even
+        // if some come close: a readable configuration matters more than a
+        // clean layout (Clean Up tidies it).
+        let mut best: Option<(f32, Doc)> = None;
+        for &(t, _) in nbrs.iter().filter(|n| n.1 == 2) {
+            if in_ring(t) {
+                continue;
+            }
+            let side = branch(t);
+            for &s in &singles {
+                let toward = angle(d, s) - angle(d, t);
+                let toward = toward.sin().atan2(toward.cos());
+                let turn = 45f32.to_radians().copysign(toward);
+                let (c, sn) = (turn.cos(), turn.sin());
+                let o = d.atoms[a].p;
+                let mut moved = d.clone();
+                for &x in &side {
+                    let v = d.atoms[x].p - o;
+                    moved.atoms[x].p = o + eframe::egui::vec2(v.x * c - v.y * sn, v.x * sn + v.y * c);
+                }
+                let room = side
+                    .iter()
+                    .flat_map(|&x| (0..d.atoms.len()).filter(|&y| y != a && !side.contains(&y)).map(move |y| (x, y)))
+                    .map(|(x, y)| (moved.atoms[x].p - moved.atoms[y].p).length())
+                    .fold(f32::INFINITY, f32::min);
+                if best.as_ref().is_none_or(|b| room > b.0 + 0.01) {
+                    best = Some((room, moved))
+                }
+            }
+        }
+        if let Some((_, moved)) = best {
+            *d = moved
         }
     }
     /// R21-1: adds the opposite stereo bond (a hash beside a wedge, a wedge
@@ -332,6 +393,32 @@ impl Recorder {
                 d.atoms.pop();
             }
         }
+    }
+}
+
+/// A marked atom with one implicit hydrogen, two neighbours and a lone pair
+/// as its fourth ligand (the shapes `stereo::lone_pair_centre` takes once
+/// the H is drawn): a neutral P or As with single bonds, a neutral S, Se or
+/// Te with one double bond, an S+, Se+ or Te+ with single bonds.
+fn hydrogen_and_lone_pair(d: &Doc, a: usize) -> bool {
+    let at = &d.atoms[a];
+    if !at.radical.absent() {
+        return false;
+    }
+    let orders: Vec<u8> = d.bonds.iter().filter(|b| b.0 == a || b.1 == a).map(|b| b.2).collect();
+    if orders.len() != 2 || orders.iter().any(|&o| !matches!(o, 1 | 2)) {
+        return false;
+    }
+    let v = d.valences();
+    if d.hydrogens(a, v[a]) != 1 {
+        return false;
+    }
+    let doubles = orders.iter().filter(|&&o| o == 2).count();
+    match (at.e.as_str(), at.q) {
+        ("P" | "As", 0) => doubles == 0,
+        ("S" | "Se" | "Te", 0) => doubles == 1,
+        ("S" | "Se" | "Te", 1) => doubles == 0,
+        _ => false,
     }
 }
 

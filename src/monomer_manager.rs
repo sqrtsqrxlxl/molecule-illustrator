@@ -135,6 +135,31 @@ impl Captured {
     }
 }
 
+/// `d` with a methyl added on each terminal OH, SH or SeH of a P, As, S or
+/// Se that carries a stereo bond (its acid read as an ester; the atoms of
+/// `d` keep their indices). `None` when there is none.
+fn acid_as_ester(d: &Doc) -> Option<Doc> {
+    let wedge = |k: u8| matches!(k, 4 | 5 | 15 | 16);
+    let degree = |j: usize| d.bonds.iter().filter(|b| b.0 == j || b.1 == j).count();
+    let v = d.valences();
+    let mut e = d.clone();
+    let mut any = false;
+    for i in 0..d.atoms.len() {
+        if !matches!(d.atoms[i].e.as_str(), "P" | "As" | "S" | "Se") || !d.bonds.iter().any(|b| b.0 == i && wedge(b.2)) {
+            continue;
+        }
+        for b in d.bonds.iter().filter(|b| (b.0 == i || b.1 == i) && (b.2 == 1 || wedge(b.2))) {
+            let j = b.0 + b.1 - i;
+            if matches!(d.atoms[j].e.as_str(), "O" | "S" | "Se") && d.atoms[j].q == 0 && degree(j) == 1 && d.hydrogens(j, v[j]) > 0 {
+                let c = e.add(d.atoms[j].p + (d.atoms[j].p - d.atoms[i].p), "C");
+                e.link(j, c, 1);
+                any = true;
+            }
+        }
+    }
+    any.then_some(e)
+}
+
 /// SMILES of `d` with its wedged stereocentres as `@`/`@@` (verify-14: the
 /// SMILES writer refuses wedge bonds, so a monomer drawn with its
 /// configuration could not be made at all). The structure is written
@@ -164,6 +189,18 @@ pub fn stereo_smiles(d: &Doc) -> Result<String> {
         for i in crate::inchi::defined_centres(d) {
             if let Some(m) = marked.get_mut(i) {
                 *m = true
+            }
+        }
+        // Review-22: a wedged free acid P(=O)OH, S(=O)OH whose configuration
+        // has no R/S (a ring's cis/trans, `C[C@H]1CC[P@](=O)(O)CC1`, r/s
+        // for ChemScript) is no InChI centre either (one mobile-H group), so
+        // it and its ring partner lost their marks. Read as its methyl
+        // ester, which the InChI records, the drawing gives those centres.
+        if let Some(e) = acid_as_ester(d) {
+            for i in crate::inchi::defined_centres(&e) {
+                if let Some(m) = marked.get_mut(i) {
+                    *m = true
+                }
             }
         }
     }
