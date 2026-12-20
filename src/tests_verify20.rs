@@ -381,8 +381,7 @@ fn inline_ring_residue_copies_the_same_text_in_any_atom_order() {
 /// inline residue stays the chain's Ac / NH2 terminus, so Ac-Hcha-G-dA-NH2
 /// and Ac-NMeAla-F-NMeLeu paste as residues (they were drawn atom by atom),
 /// copy back as the HELM and save in the monomer form. (An `[am]` right
-/// after an inline residue still reads back as part of that residue, so
-/// such a chain stays drawn as atoms; same molecule.)
+/// after an inline residue: R21-1, `tests_r21_1`.)
 #[test]
 fn caps_beside_inline_residues_stay_termini() {
     let nme_ala = crate::tests_verify18::NME_ALA;

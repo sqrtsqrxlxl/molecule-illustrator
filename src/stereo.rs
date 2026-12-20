@@ -10,6 +10,17 @@
 //! (R precedes S), the last giving pseudo-asymmetric centres the lowercase
 //! descriptors r/s (WP-I) when the two branches are mirror images.
 //!
+//! Centres with a lone pair (sulfoxides, sulfinamides, sulfinates,
+//! selenoxides, sulfonium ions, phosphines, arsines) and P/As/S centres with
+//! a formal double bond (phosphine oxides, phosphinates, phosphonates,
+//! phosphates, P=S, sulfoximines) are tetrahedral too (R21-1): the lone pair
+//! is a phantom ligand of atomic number 0, ranked last, and such a P=O or
+//! S=O bond adds no duplicate atoms (the charge-separated P+-O- reading
+//! ChemDraw's CIP labels follow: a P=O oxygen ranks below a P-OMe). Two
+//! terminal chalcogens that differ only by where a hydrogen or a charge sits
+//! (P(=O)OH, P(=O)O-, S(=O)OH) are the same ligand, so such a centre is
+//! never labelled.
+//!
 //! Show Stereochemistry is per object (WP-I): `Atom::stereo_shown` and
 //! `BondMeta::stereo_shown` override the view toggle; forced indicators are
 //! part of the drawing and can be erased one by one.
@@ -21,11 +32,14 @@ use crate::{
 use eframe::egui::{Color32, Ui, Vec2 as V};
 use std::cmp::Ordering;
 
-/// A substituent of a stereo unit: a drawn atom or an implicit hydrogen.
+/// A substituent of a stereo unit: a drawn atom, an implicit hydrogen or
+/// the lone pair of a three-coordinate S, Se, P or As centre.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sub {
     Atom(usize),
     H,
+    /// Lone pair: a phantom atom (atomic number 0), always ranked last.
+    Lp,
 }
 
 /// Result of stereo perception for a whole drawing.
@@ -89,6 +103,8 @@ struct Graph {
     h: Vec<u8>,
     z: Vec<u16>,
     m: Vec<u16>,
+    /// Centres whose fourth ligand is a lone pair.
+    lp: Vec<bool>,
 }
 
 const BUDGET: usize = 6000;
@@ -124,7 +140,12 @@ impl Graph {
                 };
             }
         }
-        Self { adj, h, z, m }
+        let lp = vec![false; n];
+        let mut g = Self { adj, h, z, m, lp };
+        for i in 0..n {
+            g.lp[i] = lone_pair_centre(doc, &g, i)
+        }
+        g
     }
     fn duplicate(&self, i: usize) -> Node {
         Node {
@@ -149,7 +170,12 @@ impl Graph {
                     self.build(j, at, path, budget)
                 });
             }
-            // Multiple bonds add duplicate atoms on both ends.
+            // Multiple bonds add duplicate atoms on both ends, except the
+            // formal double bond of a P, As, S, Se or Te to O, S, Se, Te or
+            // N (P=O, S=O, P=S, S=N), which counts as the single bond of
+            // its charge-separated form (P+-O-), as in ChemDraw.
+            let ylidic = |x: u16, y: u16| matches!(x, 15 | 33 | 16 | 34 | 52) && matches!(y, 8 | 16 | 34 | 52 | 7);
+            let order = if order == 2 && (ylidic(self.z[at], self.z[j]) || ylidic(self.z[j], self.z[at])) { 1 } else { order };
             for _ in 1..order {
                 node.kids.push(self.duplicate(j))
             }
@@ -170,6 +196,11 @@ impl Graph {
             Sub::H => Node {
                 z: 1,
                 m: 1,
+                kids: vec![],
+            },
+            Sub::Lp => Node {
+                z: 0,
+                m: 0,
                 kids: vec![],
             },
             Sub::Atom(j) => {
@@ -229,6 +260,9 @@ impl Graph {
             .map(|&(j, _)| Sub::Atom(j))
             .collect();
         out.extend((0..self.h[i]).map(|_| Sub::H));
+        if except.is_none() && self.lp[i] {
+            out.push(Sub::Lp)
+        }
         out
     }
     /// Shortest path length between a and b that avoids their direct bond.
@@ -311,6 +345,43 @@ pub(crate) fn rules_3_to_5(sx: &[(usize, char)], sy: &[(usize, char)]) -> Option
     Some((a.1 == 'R', mirror))
 }
 
+/// A three-coordinate centre whose lone pair is its fourth ligand: a
+/// sulfoxide, sulfinamide, sulfinate or selenoxide S/Se (one double bond), a
+/// sulfonium S+/Se+ (single bonds) or a phosphine/arsine (single bonds). Free
+/// amines invert and are never centres (nor, as in ChemDraw, aziridine N).
+fn lone_pair_centre(doc: &Doc, g: &Graph, i: usize) -> bool {
+    if g.adj[i].len() != 3 || g.h[i] != 0 || g.adj[i].iter().any(|e| e.1 > 2) || !doc.atoms[i].radical.absent() {
+        return false;
+    }
+    let doubles = g.adj[i].iter().filter(|e| e.1 == 2).count();
+    match (doc.atoms[i].e.as_str(), doc.atoms[i].q) {
+        ("S" | "Se" | "Te", 0) => doubles == 1,
+        ("S" | "Se" | "Te", 1) | ("P" | "As", 0) => doubles == 0,
+        _ => false,
+    }
+}
+
+/// Two ligands of `i` that are the same group in another tautomer or
+/// resonance form: terminal O, S or Se of one element, each double-bonded
+/// or carrying a hydrogen or a negative charge (P(=O)OH, P(=O)O-, S(=O)OH,
+/// P(=S)SH, P(=O)(S-)SH): an acid's proton or charge moves between them. (A P(=S)O- or P(=O)SH phosphorothioate keeps an S and an O
+/// apart, whichever carries the charge: Rp/Sp, as in the InChI; review-21.)
+fn tautomeric_pair(doc: &Doc, g: &Graph, i: usize) -> bool {
+    // Drawn hydrogen atoms (an O–D) count as the atom's hydrogens.
+    let drawn_h = |j: usize| g.adj[j].iter().filter(|&&(k, _)| k != i && doc.atoms[k].e == "H").count();
+    let terminal: Vec<(usize, u8)> = g.adj[i]
+        .iter()
+        .copied()
+        .filter(|&(j, _)| g.adj[j].len() == 1 + drawn_h(j) && matches!(doc.atoms[j].e.as_str(), "O" | "S" | "Se"))
+        .collect();
+    // Double-bonded, or carrying an H or a negative charge: the proton,
+    // charge or double bond can move to or from it. (Two such atoms of one
+    // element in the same state tie anyway; S- beside SH in P(=O)(S-)SH is
+    // the pair the double bond is not part of: review-21.)
+    let mobile = |y: usize, oy: u8| oy == 2 || g.h[y] > 0 || drawn_h(y) > 0 || doc.atoms[y].q < 0;
+    terminal.iter().any(|&(x, ox)| mobile(x, ox) && terminal.iter().any(|&(y, oy)| y != x && doc.atoms[y].e == doc.atoms[x].e && mobile(y, oy)))
+}
+
 fn det(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
     a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
         + a[2] * (b[0] * c[1] - b[1] * c[0])
@@ -326,13 +397,26 @@ impl Doc {
         g.rank(i, &g.subs(i, None))
     }
     fn tetrahedral(&self, g: &Graph, i: usize) -> bool {
-        self.bonds
-            .iter()
-            .filter(|b| b.0 == i || b.1 == i)
-            .all(|b| !matches!(b.2, 2 | 3 | 7))
-            && g.adj[i].len() + g.h[i] as usize == 4
-            && g.h[i] <= 1
-            && !special(&self.atoms[i].e)
+        let wavy_or_triple = self.bonds.iter().filter(|b| b.0 == i || b.1 == i).any(|b| matches!(b.2, 3 | 7));
+        if wavy_or_triple || special(&self.atoms[i].e) {
+            return false;
+        }
+        let doubles = g.adj[i].iter().filter(|e| e.1 == 2).count();
+        let four = g.adj[i].len() + g.h[i] as usize == 4 && g.h[i] <= 1;
+        let plain = four && doubles == 0;
+        // P=O, P=S, P=N centres (phosphine oxides to phosphates) and
+        // sulfoximines: four drawn ligands, the double bonds duplicated.
+        // (A secondary phosphine oxide's P–H is its fourth ligand.)
+        let hypervalent = four
+            && match (self.atoms[i].e.as_str(), self.atoms[i].q) {
+                ("P" | "As", 0) => doubles == 1,
+                ("S" | "Se", 0) => doubles == 2 && g.h[i] == 0,
+                // Oxosulfonium S+(=O) (review-21: isoelectronic with a
+                // sulfoximine; ChemScript and the InChI give it a centre).
+                ("S" | "Se", 1) => doubles == 1 && g.h[i] == 0,
+                _ => false,
+            };
+        (plain || hypervalent || g.lp[i]) && !tautomeric_pair(self, g, i)
     }
     /// Unit 3D direction from atom i to substituent j, in a right-handed frame
     /// (x right, y up, z toward the viewer).
@@ -357,7 +441,7 @@ impl Doc {
             .iter()
             .filter_map(|s| match s {
                 Sub::Atom(j) => Some(self.direction(i, *j)),
-                Sub::H => None,
+                Sub::H | Sub::Lp => None,
             })
             .collect();
         let sum = explicit
@@ -373,7 +457,7 @@ impl Doc {
             .iter()
             .map(|s| match s {
                 Sub::Atom(j) => self.direction(i, *j),
-                Sub::H => hydrogen,
+                Sub::H | Sub::Lp => hydrogen,
             })
             .collect();
         let rel = |k: usize| [v[k][0] - v[3][0], v[k][1] - v[3][1], v[k][2] - v[3][2]];
@@ -426,6 +510,12 @@ impl Doc {
             if g.ring_size(a, b).is_some_and(|n| n < 8) {
                 continue;
             }
+            // Review-21: the S=N of a sulfilimine (C=S of a sulfonium ylide)
+            // whose S is a configured lone-pair centre is that centre's
+            // ligand, not an E/Z double bond (ChemScript, the InChI).
+            if [a, b].iter().any(|&e| g.lp[e] && out.centres.iter().any(|c| c.0 == e && c.1.is_some())) {
+                continue;
+            }
             let axis = self.atoms[b].p - self.atoms[a].p;
             let mut sides = [0f32; 2];
             let mut ok = true;
@@ -445,11 +535,11 @@ impl Doc {
                         axis.normalized(),
                         (self.atoms[j].p - self.atoms[end].p).normalized(),
                     ),
-                    Sub::H => 0.,
+                    Sub::H | Sub::Lp => 0.,
                 };
                 sides[s] = match top[0] {
                     Sub::Atom(_) => side(top[0]),
-                    Sub::H => -side(top[1]),
+                    Sub::H | Sub::Lp => -side(top[1]),
                 };
                 // Reject drawings where the substituent is collinear with the bond.
                 if sides[s].abs() < 0.1 {
@@ -736,6 +826,7 @@ impl Editor {
                                     .map(|s| match s {
                                         Sub::Atom(j) => format!("{}{}", doc.atoms[*j].e, j + 1),
                                         Sub::H => "H".into(),
+                                        Sub::Lp => "lone pair".into(),
                                     })
                                     .collect();
                                 ui.label(format!("CIP priority: {}", names.join(" > ")));

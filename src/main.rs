@@ -894,3 +894,6 @@ mod tests_r20_s;
 // Verify-20: a medicinal and peptide chemist's session, configuration at every step.
 #[cfg(test)]
 mod tests_verify20;
+// R21-1: caps after inline residues, CIP labels on lone-pair and P=O centres.
+#[cfg(test)]
+mod tests_r21_1;

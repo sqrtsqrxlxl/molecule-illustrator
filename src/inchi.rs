@@ -1531,7 +1531,8 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twi
                 ("N" | "P" | "As", 1) | ("B", -1) => subs == 4 && singles && m.h[k] == 0,
                 ("P" | "As", 0) => m.h[k] == 0 && (heavy == 3 && singles || heavy == 4 && doubles == 1),
                 ("S" | "Se", 0) => m.h[k] == 0 && (heavy == 3 && doubles == 1 || heavy == 4 && doubles == 2),
-                ("S" | "Se", 1) => m.h[k] == 0 && heavy == 3 && singles,
+                // (Review-21: and the oxosulfonium S+=O, four neighbours.)
+                ("S" | "Se", 1) => m.h[k] == 0 && (heavy == 3 && singles || heavy == 4 && doubles == 1),
                 ("N", 0) => m.h[k] == 0 && (heavy == 4 && doubles == 1 || heavy == 3 && singles && m.nb[k].iter().any(|e| ring_size(m, k, e.0, 3).is_some())),
                 _ => false,
             };
@@ -1544,8 +1545,9 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twi
             continue;
         }
         // Two ligands in one mobile-H group (the oxygens of a phosphinic
-        // acid) are the same ligand.
-        let mut gs: Vec<usize> = m.nb[k].iter().filter_map(|e| group_of(e.0)).collect();
+        // acid) are the same ligand; an O and an S of one group are not
+        // (a phosphorothioate P(=S)O- keeps its /t; review-21, ChemScript).
+        let mut gs: Vec<(usize, &str)> = m.nb[k].iter().filter_map(|e| group_of(e.0).map(|g| (g, m.el[e.0].as_str()))).collect();
         gs.sort_unstable();
         if gs.windows(2).any(|w| w[0] == w[1]) {
             continue;
@@ -1760,17 +1762,13 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     } else {
         (mirror, Some(1))
     };
-    // Isotopes break the remaining ties between equivalent numberings.
-    let shown_key = parity_key(&shown);
-    let iso = nums
-        .iter()
-        .filter(|num| {
-            parity_key(&parities(d, &m, num, &st, false)) == shown_key
-                || parity_key(&parities(d, &m, num, &st, true)) == shown_key
-        })
-        .map(|num| isotope_items(&m, num))
-        .min()
-        .unwrap_or_else(|| isotope_items(&m, &num));
+    // Isotopes break the remaining ties between equivalent numberings of
+    // the connection table, whatever the main layer's stereo picked (R21-1,
+    // review-20: a CHD centre whose D sits on one of two symmetric atoms
+    // got the number of the other, `/i8D` with no isotopic /t, where
+    // standard InChI writes `/i7D/t7?,8-,…`); the isotopic stereo layer
+    // below is then read in that numbering.
+    let iso = nums.iter().map(|num| isotope_items(&m, num)).min().unwrap_or_else(|| isotope_items(&m, &num));
     let sign = |p: u8| match p {
         1 => '-',
         2 => '+',

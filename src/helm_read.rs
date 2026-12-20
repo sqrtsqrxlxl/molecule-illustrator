@@ -921,7 +921,8 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool, centres: &O
         // (Second reading only, after the thioether cuts had their chance.)
         if !fixed && relaxed {
             if let Some(&bad) = bads.iter().find(|&&bad| inline_residue(&g, &bonds, &cut, &parts[bad], &parts, &matches, &inline, lib, ix).is_some()) {
-                inline.push(parts[bad].clone());
+                let piece = c_cap_split(&g, &bonds, &secondary, &parts[bad], &mut cut, &inline, &mut m, lib, ix);
+                inline.push(piece.unwrap_or_else(|| parts[bad].clone()));
                 fixed = true;
             }
         }
@@ -931,7 +932,8 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool, centres: &O
         // inline-SMILES residue.
         if !fixed && relaxed {
             if let Some(piece) = bads.iter().find_map(|&bad| side_chain_merge(&g, &bonds, &mut cut, &mut thio, bad, &parts, &matches, &inline, &mut m, lib, ix)) {
-                inline.push(piece);
+                let split = c_cap_split(&g, &bonds, &secondary, &piece, &mut cut, &inline, &mut m, lib, ix);
+                inline.push(split.unwrap_or(piece));
                 fixed = true;
             }
         }
@@ -1263,6 +1265,14 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: 
         let mono = &lib.monomers[ix.variants[mt.variant].monomer];
         (mono.polymer == PolymerType::Peptide && mono.role == Role::Backbone).then_some(mono.has_r(1) && mono.has_r(2))
     };
+    // R21-1: the neighbour is a matched terminal cap (`[ac]`, `[am]`: a
+    // peptide monomer with only one of R1 and R2).
+    let cap_at = |a: usize| {
+        parts.iter().position(|p| p.binary_search(&a).is_ok()).and_then(|p| matches[p].as_ref()).is_some_and(|mt| {
+            let mono = &lib.monomers[ix.variants[mt.variant].monomer];
+            mono.polymer == PolymerType::Peptide && mono.has_r(1) != mono.has_r(2)
+        })
+    };
     let mut residue_next = false;
     let mut ends: Vec<(usize, u8)> = vec![];
     for (k, &(x, y, _)) in bonds.iter().enumerate() {
@@ -1287,7 +1297,13 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: 
     // sides by peptide bonds between amino acids' backbones
     // (`backbone_cut`) sits in a peptide whatever its neighbours are
     // (verify-18: a chain of inline residues only, NMeLeu-Asp(OtBu)-Asp(OtBu)).
-    let in_backbone = ends.len() == 2 && ends.iter().all(|&(k, _)| backbone_cut(g, bonds, cut, k));
+    // R21-1: so does a piece between a terminal cap and a backbone peptide
+    // bond (Ac-NMeAla-Hcha-NH2, a chain of inline residues with both caps).
+    let capped = |k: usize| {
+        let (x, y, _) = bonds[k];
+        cap_at(if piece.binary_search(&x).is_ok() { y } else { x })
+    };
+    let in_backbone = ends.len() == 2 && ends.iter().any(|&(k, _)| backbone_cut(g, bonds, cut, k)) && ends.iter().all(|&(k, _)| backbone_cut(g, bonds, cut, k) || capped(k));
     if !(residue_next || in_backbone) || ends.is_empty() {
         return None;
     }
@@ -1316,6 +1332,66 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: 
         }
     }
     Some(ends)
+}
+
+/// R21-1 (X9): an inline-residue piece whose backbone carbonyl ends in a
+/// primary amide C(=O)–NH2 is the residue with a C-terminal cap monomer
+/// after it (`[am]`, or a library peptide monomer with R1 and no R2 that
+/// the NH2 matches), as `[ac]` before an inline residue is: the amide bond is
+/// cut, the NH2 must match that cap and the rest must still read as an
+/// inline residue, now with an R2 end. Returns the residue's piece (`cut`
+/// keeps the new cut), or None with `cut` unchanged. Before, the NH2 was read
+/// as part of the residue (`[…C(N)=O]`), so Paste Special ▸ HELM of
+/// `G.L.[NMeLeu].[am]` drew every atom.
+#[allow(clippy::too_many_arguments)] // the recogniser's state
+fn c_cap_split(g: &Graph, bonds: &[(usize, usize, u8)], secondary: &[usize], piece: &[usize], cut: &mut [bool], inline: &[Vec<usize>], m: &mut Matcher, lib: &Library, ix: &Index) -> Option<Vec<usize>> {
+    let inside = |a: usize| piece.binary_search(&a).is_ok();
+    // The piece's nitrogen end (R1), when it has one.
+    let leaving = |a: usize| bonds.iter().enumerate().any(|(k, &(x, y, _))| cut[k] && (x == a && !inside(y) || y == a && !inside(x)));
+    let n_end: Option<usize> = piece.iter().copied().find(|&a| g.elem[a] == "N" && leaving(a));
+    // A carbonyl carbon of the piece already joined to the next residue: it
+    // has its R2.
+    if piece.iter().any(|&a| g.elem[a] == "C" && leaving(a) && g.adj[a].iter().any(|&z| !inside(z) && g.elem[z] == "N")) {
+        return None;
+    }
+    let double_o = |c: usize| bonds.iter().any(|&(x, y, k)| (x == c || y == c) && crate::model::bond_order(k) == 2. && g.elem[x + y - c] == "O");
+    for &k in secondary {
+        let (x, y, _) = bonds[k];
+        if cut[k] || !inside(x) || !inside(y) {
+            continue;
+        }
+        let (c, n) = if g.elem[x] == "C" { (x, y) } else { (y, x) };
+        // The backbone carbonyl: its α-carbon carries the residue's
+        // nitrogen (the R1 end when there is one) and no other carbonyl.
+        let alpha = g.adj[c].iter().copied().find(|&ca| {
+            inside(ca)
+                && g.elem[ca] == "C"
+                && g.adj[ca].iter().any(|&z| z != c && inside(z) && g.elem[z] == "N" && n_end.is_none_or(|e| e == z))
+                && !g.adj[ca].iter().any(|&z| z != c && inside(z) && g.elem[z] == "C" && double_o(z))
+        });
+        if g.elem[c] != "C" || g.elem[n] != "N" || g.adj[n].len() != 1 || !double_o(c) || alpha.is_none() {
+            continue;
+        }
+        cut[k] = true;
+        let parts = pieces(g.elem.len(), bonds, cut);
+        let cap = parts.iter().find(|p| p.binary_search(&n).is_ok()).cloned();
+        let rest = parts.iter().find(|p| p.binary_search(&c).is_ok()).cloned();
+        if let (Some(cap), Some(rest)) = (cap, rest) {
+            let cap_ok = m.find(&cap, cut).is_some_and(|mt| {
+                let mono = &lib.monomers[ix.variants[mt.variant].monomer];
+                mono.polymer == PolymerType::Peptide && mono.has_r(1) && !mono.has_r(2)
+            });
+            if cap_ok && m.find(&rest, cut).is_none() {
+                let matches: Vec<Option<Match>> = parts.iter().map(|p| m.find(p, cut)).collect();
+                let ends = inline_residue(g, bonds, cut, &rest, &parts, &matches, inline, lib, ix);
+                if ends.is_some_and(|e| e.iter().any(|x| x.1 == 2 && x.0 == k)) {
+                    return Some(rest);
+                }
+            }
+        }
+        cut[k] = false;
+    }
+    None
 }
 
 /// R20-S: a ring-free piece at a chain end that is an amino acid with its
