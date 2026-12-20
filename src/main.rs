@@ -89,6 +89,10 @@ mod inchi;
 mod insert;
 mod ringsys;
 mod layout;
+// Clean Up's spring relaxation keeps drawn stereo (R20-1).
+mod layout_stereo;
+// Expanded residues laid out without stretched bonds (R20-1, X8).
+mod expansion_layout;
 mod mapping;
 mod model;
 mod name_style;
@@ -881,3 +885,12 @@ mod tests_r19_p;
 // Verify-19: a peptide/oligo chemist's session with every export checked.
 #[cfg(test)]
 mod tests_verify19;
+// R20-1: expanded macrocycles, partial Clean Up, over-full CDXML.
+#[cfg(test)]
+mod tests_r20_1;
+// Stereo without R/S in SMILES/HELM, heteroatom and isotopic InChI stereo (R20-S).
+#[cfg(test)]
+mod tests_r20_s;
+// Verify-20: a medicinal and peptide chemist's session, configuration at every step.
+#[cfg(test)]
+mod tests_verify20;

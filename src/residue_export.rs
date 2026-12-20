@@ -31,87 +31,9 @@ pub fn configured(doc: &Doc) -> Option<(Doc, Vec<usize>)> {
     if !residues.is_empty() {
         crate::residue_expand::configure(&mut d, doc, &origin, &residues);
         let new: Vec<bool> = (0..d.atoms.len()).map(|i| i >= doc.atoms.len()).collect();
-        tidy_small_rings(&mut d, &new);
+        crate::expansion_layout::tidy(&mut d, &new);
     }
     Some((d, origin))
-}
-
-/// Cleans up each molecule of `d` with a ring of at most seven atoms that
-/// has a stretched bond (more than 1.6 times the median bond). Expanding a
-/// two-residue ring (cyclo(Gly-D-Ala), a diketopiperazine) drew the ring
-/// as a zig-zag closed by one long bond; ChemDraw's engine reads such a
-/// six-membered ring as a perspective drawing and gave the wedged Ala the
-/// other configuration (verify-19, ChemScript: L instead of D). Clean Up
-/// keeps every configuration (`layout`), and atom indices do not change.
-/// Only rings with an atom marked in `new` (made by the expansion) count,
-/// so a ring the user drew in perspective is left alone.
-pub fn tidy_small_rings(d: &mut Doc, new: &[bool]) {
-    let n = d.atoms.len();
-    let len = |d: &Doc, a: usize, b: usize| (d.atoms[a].p - d.atoms[b].p).length();
-    let mut lens: Vec<f32> = d.bonds.iter().filter(|b| b.0 < n && b.1 < n && b.0 != b.1).map(|b| len(d, b.0, b.1)).collect();
-    if lens.is_empty() {
-        return;
-    }
-    lens.sort_by(|a, b| a.total_cmp(b));
-    let median = lens[lens.len() / 2];
-    let mut adj = vec![vec![]; n];
-    for b in &d.bonds {
-        if b.0 < n && b.1 < n && b.0 != b.1 {
-            adj[b.0].push(b.1);
-            adj[b.1].push(b.0);
-        }
-    }
-    // Shortest path from a to b without the bond a-b, at most `max` bonds.
-    let ring = |a: usize, b: usize, max: usize| -> Option<Vec<usize>> {
-        let mut prev = vec![usize::MAX; n];
-        let mut dist = vec![usize::MAX; n];
-        dist[a] = 0;
-        let mut q = std::collections::VecDeque::from([a]);
-        while let Some(x) = q.pop_front() {
-            if dist[x] >= max {
-                continue;
-            }
-            for &y in &adj[x] {
-                if (x == a && y == b) || dist[y] != usize::MAX {
-                    continue;
-                }
-                dist[y] = dist[x] + 1;
-                prev[y] = x;
-                if y == b {
-                    let mut path = vec![b];
-                    while *path.last().unwrap() != a {
-                        path.push(prev[*path.last().unwrap()]);
-                    }
-                    return Some(path);
-                }
-                q.push_back(y);
-            }
-        }
-        None
-    };
-    let mut todo: Vec<usize> = vec![];
-    for b in &d.bonds {
-        if b.0 < n && b.1 < n && b.0 != b.1 && len(d, b.0, b.1) > 1.6 * median {
-            if let Some(path) = ring(b.0, b.1, 6).filter(|p| p.iter().any(|&x| new.get(x) == Some(&true))) {
-                todo.extend(path);
-            }
-        }
-    }
-    if todo.is_empty() {
-        return;
-    }
-    // The whole molecule of each such ring, so Clean Up lays it out anew.
-    let mut seen = vec![false; n];
-    let mut stack = todo;
-    let mut part = vec![];
-    while let Some(x) = stack.pop() {
-        if std::mem::replace(&mut seen[x], true) {
-            continue;
-        }
-        part.push(x);
-        stack.extend(adj[x].iter().copied().filter(|&y| !seen[y]));
-    }
-    let _ = d.cleanup(&part);
 }
 
 /// The drawing every export expands: `doc`, or `doc` without the drawn H
@@ -156,6 +78,34 @@ pub fn expanded(doc: &Doc) -> Doc {
         Some((d, _)) => d,
         None => p.into_owned(),
     }
+}
+
+/// The residues of a drawing [`prepared`] refuses whose expansion, as
+/// drawn, has an atom with more bonds than it can take (a group on a Pro
+/// inside a chain); empty for any drawing an export accepts. CDXML and CDX
+/// write such a residue as its label text with no inner structure (R20-1:
+/// the drawing is saved as drawn, and no file holds an over-full atom).
+pub fn overfull_residues(doc: &Doc) -> Vec<usize> {
+    if prepared(doc).is_ok() {
+        return vec![];
+    }
+    let Some((e, origin)) = crate::labels::expand_all(doc) else { return vec![] };
+    let n = doc.atoms.len();
+    let v = e.valences();
+    let mut out: Vec<usize> = e
+        .atoms
+        .iter()
+        .zip(&v)
+        .enumerate()
+        .filter_map(|(x, (a, &vx))| {
+            let i = origin.get(x).copied().unwrap_or(usize::MAX);
+            let max = max_bonds(&a.e).filter(|_| a.q == 0)?;
+            (i < n && vx > max && crate::labels::is_label(doc, i) && crate::biopoly::is_residue(doc, i)).then_some(i)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Most bonds a neutral atom of a residue's expansion can take.

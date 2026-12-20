@@ -413,8 +413,21 @@ fn ring_layout(g: &Graph, rings: &[Vec<usize>], orig: &[V], len: f32) -> Option<
                     }
                 }
                 let (error, _, pts) = best?;
-                if error > 0.15 * len {
-                    return None;
+                // Two rings of one size sharing a longer path fit each
+                // other exactly on top of one another (R20-1).
+                let c = pts.iter().fold(V::ZERO, |a, p| a + *p) / s as f32;
+                let on_top = count > 2 && centers.iter().any(|o| (o.1 - c).length() < 0.3 * len);
+                if error > 0.15 * len || on_top {
+                    // A macrocycle sharing a longer path with the rings
+                    // placed (a head-to-tail ring with a disulfide bridge):
+                    // its other atoms go on an arc outside (R20-1).
+                    let pts = (s >= 8).then(|| crate::expansion_layout::outer_arc(ring, &placed, &pos, len)).flatten()?;
+                    let center = pts.iter().fold(V::ZERO, |a, p| a + *p) / s as f32;
+                    for (k, &i) in ring.iter().enumerate() {
+                        pos.entry(i).or_insert(pts[k]);
+                    }
+                    centers.push((r, center));
+                    continue;
                 }
                 pts
             }
@@ -429,10 +442,15 @@ fn ring_layout(g: &Graph, rings: &[Vec<usize>], orig: &[V], len: f32) -> Option<
 }
 
 /// Ideal coordinates for one molecule, in an arbitrary frame with the
-/// drawing's orientation (never mirrored). `None` when a ring system is
-/// bridged.
-fn build(g: &Graph, orig: &[V], len: f32) -> Option<Vec<V>> {
+/// drawing's orientation (never mirrored). `None` when a small ring system
+/// is bridged. A bridged system with a ring of eight or more atoms and no
+/// template is laid out from as many of its rings as fit as fused polygons (largest first),
+/// the rest closing with stretched bonds that the caller relaxes (R20-1:
+/// a head-to-tail ring with a disulfide bridge). The flag says whether a
+/// system was reduced.
+fn build(g: &Graph, orig: &[V], len: f32) -> Option<(Vec<V>, bool)> {
     let n = g.atoms.len();
+    let mut reduced = false;
     let systems = g.ring_systems();
     let all_rings: Vec<&Vec<usize>> = systems.iter().flatten().flatten().collect();
     let mut layouts = vec![];
@@ -446,7 +464,16 @@ fn build(g: &Graph, orig: &[V], len: f32) -> Option<Vec<V>> {
         let drawn: Vec<V> = atoms.iter().map(|&i| orig[i]).collect();
         let layout = match crate::cage::layout(atoms.len(), edges, &drawn, len) {
             Some(pts) => atoms.iter().copied().zip(pts).collect(),
-            None => ring_layout(g, rings.as_ref()?, orig, len)?,
+            None => match ring_layout(g, rings.as_ref()?, orig, len) {
+                Some(l) => l,
+                // Only macrocyclic systems; small bridged ones relax from
+                // the drawing as before.
+                None if rings.as_ref()?.iter().any(|r| r.len() >= 8) => {
+                    reduced = true;
+                    crate::expansion_layout::fused_subset(rings.as_ref()?, &|r: &[Vec<usize>]| ring_layout(g, r, orig, len))?
+                }
+                None => return None,
+            },
         };
         for &i in layout.keys() {
             member[i] = s
@@ -504,9 +531,13 @@ fn build(g: &Graph, orig: &[V], len: f32) -> Option<Vec<V>> {
                         .iter()
                         .any(|e| e.0 == y && bond_order(g.edges[e.1].2) == 2.)
                 };
-                let drawn = (sine.abs() > 0.1).then_some(sine.signum());
+                // A double bond keeps any side it is drawn on, however
+                // flat (R20-1: a diene drawn nearly straight came out
+                // turned over).
+                let forced = double(p, a) || double(a, u);
+                let drawn = (sine.abs() > if forced { 1e-3 } else { 0.1 }).then_some(sine.signum());
                 let side = match drawn {
-                    Some(s) if double(p, a) || double(a, u) || turn[p] == 0. => s,
+                    Some(s) if forced || turn[p] == 0. => s,
                     _ if turn[p] != 0. => -turn[p],
                     _ => 1.,
                 };
@@ -603,7 +634,7 @@ fn build(g: &Graph, orig: &[V], len: f32) -> Option<Vec<V>> {
             }
         }
     }
-    pos.into_iter().collect()
+    pos.into_iter().collect::<Option<Vec<V>>>().map(|p| (p, reduced))
 }
 
 /// Rotation (never reflection) and translation that best map `from` onto
@@ -668,6 +699,71 @@ impl Grid {
     }
 }
 
+/// [`Grid`] as one array of cells over the bounding box (the relaxation of
+/// a 2000-atom expanded strand rebuilt a hash map every step). Same cells,
+/// same order of atoms within a cell. `None` when the box is far larger
+/// than the atom count or a position is not finite.
+struct FlatGrid {
+    cell: f32,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    start: Vec<u32>,
+    ids: Vec<u32>,
+}
+impl FlatGrid {
+    fn new(pos: &[V], cell: f32) -> Option<Self> {
+        if !(cell.is_finite() && cell > 0.) || pos.is_empty() {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(pos.len());
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for q in pos {
+            let (fx, fy) = ((q.x / cell).floor(), (q.y / cell).floor());
+            if !(fx.abs() < 1e6 && fy.abs() < 1e6) {
+                return None;
+            }
+            let (x, y) = (fx as i32, fy as i32);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            keys.push((x, y));
+        }
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        if (w as i64) * (h as i64) > 16 * pos.len() as i64 + 64 {
+            return None;
+        }
+        let cells = (w * h) as usize;
+        let mut start = vec![0u32; cells + 1];
+        let id = |(x, y): (i32, i32)| ((y - y0) * w + (x - x0)) as usize;
+        for &k in &keys {
+            start[id(k) + 1] += 1;
+        }
+        for c in 0..cells {
+            start[c + 1] += start[c];
+        }
+        let mut fill = start.clone();
+        let mut ids = vec![0u32; pos.len()];
+        for (i, &k) in keys.iter().enumerate() {
+            let c = id(k);
+            ids[fill[c] as usize] = i as u32;
+            fill[c] += 1;
+        }
+        Some(Self { cell, x0, y0, w, h, start, ids })
+    }
+    /// The indices in cell (`x`, `y`) (by [`Grid::key`]), in order.
+    fn cell_ids(&self, x: i32, y: i32) -> &[u32] {
+        let (cx, cy) = (x - self.x0, y - self.y0);
+        if cx < 0 || cy < 0 || cx >= self.w || cy >= self.h {
+            return &[];
+        }
+        let c = (cy * self.w + cx) as usize;
+        &self.ids[self.start[c] as usize..self.start[c + 1] as usize]
+    }
+}
+
 /// Length and angle springs with short-range repulsion. Only `active` atoms
 /// move; rings get their regular interior angle.
 fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
@@ -721,17 +817,16 @@ fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
             springs.push((x, y, 2. * len * (theta / 2.).sin(), 0.1))
         }
     }
-    let bonded: std::collections::HashSet<(usize, usize)> = g
-        .edges
-        .iter()
-        .flat_map(|&(a, b, _)| [(a, b), (b, a)])
-        .collect();
     let reach = 1.25 * len;
     let mut delta = vec![V::ZERO; n];
+    let mut pos: Vec<V> = vec![V::ZERO; n];
     for step in 0..steps {
         delta.fill(V::ZERO);
-        let push = |d: &Doc, delta: &mut Vec<V>, i: usize, j: usize, target: f32, w: f32| {
-            let v = p(d, j) - p(d, i);
+        for (k, q) in pos.iter_mut().enumerate() {
+            *q = p(d, k);
+        }
+        let push = |pos: &[V], delta: &mut Vec<V>, i: usize, j: usize, target: f32, w: f32| {
+            let v = pos[j] - pos[i];
             let dir = if v.length() < 0.001 {
                 V::angled((i * 37 + j * 11) as f32)
             } else {
@@ -742,16 +837,31 @@ fn relax(d: &mut Doc, g: &Graph, active: &[bool], len: f32, steps: usize) {
             delta[j] -= f
         };
         for &(i, j, target, w) in &springs {
-            push(d, &mut delta, i, j, target, w)
+            push(&pos, &mut delta, i, j, target, w)
         }
-        let grid = Grid::new((0..n).map(|i| (i, p(d, i))), reach);
-        for i in 0..n {
-            for j in grid.around(p(d, i)) {
-                if j < i
-                    && !bonded.contains(&(i, j))
-                    && (p(d, i) - p(d, j)).length_sq() < reach * reach
-                {
-                    push(d, &mut delta, i, j, reach, 0.12)
+        let r2 = reach * reach;
+        if let Some(flat) = FlatGrid::new(&pos, reach) {
+            for i in 0..n {
+                let pi = pos[i];
+                let (x, y) = Grid::key(pi, flat.cell);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for &j in flat.cell_ids(x + dx, y + dy) {
+                            let j = j as usize;
+                            if j < i && (pi - pos[j]).length_sq() < r2 && !g.adj[i].iter().any(|&(k, _)| k == j) {
+                                push(&pos, &mut delta, i, j, reach, 0.12)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let grid = Grid::new(pos.iter().copied().enumerate(), reach);
+            for i in 0..n {
+                for j in grid.around(pos[i]) {
+                    if j < i && (pos[i] - pos[j]).length_sq() < r2 && !g.adj[i].iter().any(|&(k, _)| k == j) {
+                        push(&pos, &mut delta, i, j, reach, 0.12)
+                    }
                 }
             }
         }
@@ -837,22 +947,37 @@ impl Doc {
             let orig: Vec<V> = ids.iter().map(|&i| self.atoms[i].p).collect();
             let whole = ids.iter().all(|&i| selected[i] && !frozen[i]);
             if whole {
-                if let Some(ideal) = build(&g, &orig, len) {
+                if let Some((ideal, reduced)) = build(&g, &orig, len) {
                     let bonds: Vec<(usize, usize)> = g.edges.iter().map(|e| (e.0, e.1)).collect();
                     let placed = align(&ideal, &orig, &bonds);
                     for (k, &i) in ids.iter().enumerate() {
                         self.atoms[i].p = placed[k]
                     }
-                    if crowded(&placed, &g, len) {
-                        relax(self, &g, &vec![true; ids.len()], len, 60)
+                    // A bridged system laid out from part of its rings is
+                    // relaxed from there (R20-1); the springs keep the
+                    // stereo of the new layout (`layout_stereo`), and
+                    // `cleanup` turns over what the layout inverted.
+                    let steps = if reduced { 300 } else { 60 };
+                    if reduced || crowded(&placed, &g, len) {
+                        let all = vec![true; ids.len()];
+                        crate::layout_stereo::relax_keeping_stereo(self, &ids, &all, &mut |d: &mut Doc, active: &[bool]| relax(d, &g, active, len, steps))
                     }
                     continue;
                 }
             }
             let active: Vec<bool> = ids.iter().map(|&i| selected[i] && !frozen[i]).collect();
-            relax(self, &g, &active, len, 150)
+            crate::layout_stereo::relax_keeping_stereo(self, &ids, &active, &mut |d: &mut Doc, active: &[bool]| relax(d, &g, active, len, 150))
         }
         Ok(())
+    }
+    /// Spring relaxation of the molecule made of `ids` (every atom moves),
+    /// keeping its stereo arrangement (`layout_stereo`); R20-1 uses it on
+    /// an expanded molecule whose layout still has atoms on one another.
+    pub(crate) fn relax_molecule(&mut self, ids: &[usize], steps: usize) {
+        let len = if self.bond_length() > 1. { self.bond_length() } else { L };
+        let g = Graph::new(self, ids);
+        let all = vec![true; ids.len()];
+        crate::layout_stereo::relax_keeping_stereo(self, ids, &all, &mut |d: &mut Doc, active: &[bool]| relax(d, &g, active, len, steps))
     }
     /// Molecules joined by skeletal bonds (hydrogen bonds do not join).
     fn skeleton_groups(&self) -> Vec<Vec<usize>> {

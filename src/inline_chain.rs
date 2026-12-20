@@ -46,7 +46,7 @@ pub fn canonical(smiles: &str) -> Option<String> {
     for a in &mut d.atoms {
         a.fixed_h = None
     }
-    crate::monomer_manager::stereo_smiles(&crate::helm_read::in_canonical_order(&d)).ok()
+    crate::helm_read::canonical_smiles(&d).ok()
 }
 
 /// The R numbers of the `[*:n]` points of an inline SMILES, ascending.
@@ -143,18 +143,15 @@ pub(crate) fn paste_mapped(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Opt
                 inline.push((k, i + 1, e.id.clone()));
             }
         }
-        // The caps of a chain whose end is an inline residue are the
-        // residue's own: an `[ac]` / `[am]` next to it is left to the
-        // full-atom drawing. Caps at ends away from the inline residues are
-        // the chain's termini (verify-17: any capped chain was drawn atom by
-        // atom, so never written in the monomer form).
+        // An `[ac]` / `[am]` at a chain end is the chain's Ac / NH2 terminus
+        // (verify-17: any capped chain was drawn atom by atom, so never
+        // written in the monomer form). Verify-20: next to an inline residue
+        // too, bonded to the residue's R1 / R2 atom (Ac-Hcha-G-dA-NH2 was
+        // drawn atom by atom); the checks below keep the full-atom drawing
+        // when that does not read back. Caps anywhere else are left to the
+        // full-atom drawing.
         let n = flat.len();
         let cap = |i: usize, id: &str| n > 1 && flat.get(i).is_some_and(|e| e.id == id);
-        let inline_at = |i: usize| flat.get(i).is_some_and(|e| is_inline_id(&e.id));
-        if (cap(0, "ac") && inline_at(1)) || (cap(n.wrapping_sub(1), "am") && inline_at(n.wrapping_sub(2))) {
-            return None;
-        }
-        // Caps anywhere else are left to the full-atom drawing.
         if flat.iter().enumerate().any(|(i, e)| matches!(e.id.as_str(), "ac" | "am") && !(i == 0 && e.id == "ac" || i + 1 == n && e.id == "am")) {
             return None;
         }
@@ -212,16 +209,18 @@ pub(crate) fn paste_mapped(h: &Helm, target: &Doc, full: &Doc, step: f32) -> Opt
         let prev = if ix > 0 { Some(c.residues[ix - 1]) } else if c.cyclic { c.residues.last().copied() } else { c.n_term };
         let next = if ix + 1 < c.len() { Some(c.residues[ix + 1]) } else if c.cyclic { c.residues.first().copied() } else { c.c_term };
         // A terminus beside the inline residue goes: its cap is the
-        // residue's own H (as the full build has it).
+        // residue's own H (as the full build has it). An `[ac]` / `[am]`
+        // cap's terminus stays, bonded to the residue's R1 / R2 atom.
+        let am = h.polymers[*k].expanded(crate::helm_build::MAX_MONOMERS).ok()?.last().is_some_and(|e| e.id == "am");
         let prev = match prev {
-            Some(t) if Some(t) == c.n_term => {
+            Some(t) if Some(t) == c.n_term && !(acetyl[*k] && ix == 0) => {
                 remove.push(t);
                 None
             }
             x => x,
         };
         let next = match next {
-            Some(t) if Some(t) == c.c_term => {
+            Some(t) if Some(t) == c.c_term && !(am && ix + 1 == c.len()) => {
                 remove.push(t);
                 None
             }

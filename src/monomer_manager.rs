@@ -137,11 +137,15 @@ impl Captured {
 
 /// SMILES of `d` with its wedged stereocentres as `@`/`@@` (verify-14: the
 /// SMILES writer refuses wedge bonds, so a monomer drawn with its
-/// configuration could not be made at all). Each perceived centre is
-/// tagged with an atom-map number, the structure is written without the
-/// wedges, and the mark whose reading gives the drawn CIP label is put on
-/// the tagged atom. Since R15-5 the drawn geometry of its double bonds is
-/// written too, as `/` `\` marks (`monomer_stereo::double_bond_marks`).
+/// configuration could not be made at all). The structure is written
+/// without the wedges, and each centre whose configuration the drawing
+/// defines gets the mark of its drawn parity for the neighbour order the
+/// SMILES lists (`Doc::plain_smiles`). Since R20-S that is every centre the
+/// InChI records (`inchi::defined_centres`), not only those with an R/S:
+/// ring cis/trans (trans-1,4-dimethylcyclohexane, inositols), pseudo-
+/// asymmetric r/s, sulfoxides and phosphorus centres, CHD centres. Since
+/// R15-5 the drawn geometry of its double bonds is written too, as `/` `\`
+/// marks (`monomer_stereo::double_bond_marks`).
 pub fn stereo_smiles(d: &Doc) -> Result<String> {
     let wedge = |k: u8| matches!(k, 4 | 5 | 15 | 16);
     let wedged = d.bonds.iter().any(|b| wedge(b.2));
@@ -149,7 +153,20 @@ pub fn stereo_smiles(d: &Doc) -> Result<String> {
     if !wedged && st.bonds.is_empty() {
         return d.smiles();
     }
+    // CIP-labelled centres keep a tag so the double-bond marks can check
+    // they still read the same.
     let centres: Vec<(usize, char)> = if wedged { st.centres.iter().filter_map(|&(i, c)| c.map(|c| (i, c))).collect() } else { vec![] };
+    let mut marked = vec![false; d.atoms.len()];
+    if wedged {
+        for &(i, _) in &centres {
+            marked[i] = true
+        }
+        for i in crate::inchi::defined_centres(d) {
+            if let Some(m) = marked.get_mut(i) {
+                *m = true
+            }
+        }
+    }
     let mut flat = d.clone();
     for b in &mut flat.bonds {
         if wedge(b.2) {
@@ -178,8 +195,10 @@ pub fn stereo_smiles(d: &Doc) -> Result<String> {
             id[i] = t
         }
     };
-    for &(i, _) in &centres {
-        give(i, &mut id)
+    if !st.bonds.is_empty() {
+        for &(i, _) in &centres {
+            give(i, &mut id)
+        }
     }
     for &(k, _) in &st.bonds {
         let Some(&crate::model::Bond(a, b, _)) = flat.bonds.get(k) else { continue };
@@ -197,33 +216,12 @@ pub fn stereo_smiles(d: &Doc) -> Result<String> {
             a.map = id[i]
         }
     }
-    let mut s = flat.smiles()?;
-    for &(i, want) in &centres {
-        if id[i] == 0 {
-            continue;
-        }
-        let tag = id[i];
-        let Some(end) = s.find(&format!(":{tag}]")) else { continue };
-        let Some(start) = s[..end].rfind('[') else { continue };
-        let inner: Vec<char> = s[start + 1..end].chars().collect();
-        let digits = inner.iter().take_while(|c| c.is_ascii_digit()).count();
-        let el = match (inner.get(digits), inner.get(digits + 1)) {
-            (Some(a), Some(b)) if a.is_ascii_uppercase() && b.is_ascii_lowercase() => 2,
-            (Some(_), _) => 1,
-            _ => continue,
-        };
-        let at = start + 1 + digits + el;
-        for mark in ["@", "@@"] {
-            let mut t = s.clone();
-            t.insert_str(at, mark);
-            let Ok(p) = Doc::from_smiles(&t) else { continue };
-            let Some(j) = p.atoms.iter().position(|a| a.map == tag) else { continue };
-            if p.stereo().centres.iter().any(|&(i, c)| i == j && c == Some(want)) {
-                s = t;
-                break;
-            }
-        }
-    }
+    let mut s = if crate::labels::has_custom(&flat) || !flat.arrows.is_empty() {
+        flat.smiles()?
+    } else {
+        let mark = |i: usize, order: &[Option<usize>]| if marked[i] { crate::inchi::handedness(d, i, order) } else { None };
+        flat.plain_smiles(Some(&mark))?
+    };
     if !st.bonds.is_empty() {
         let kept: Vec<(u16, char)> = centres.iter().filter(|c| id[c.0] != 0).map(|&(i, c)| (id[i], c)).collect();
         s = crate::monomer_stereo::double_bond_marks(s, &flat, &id, &kept, &st.bonds);

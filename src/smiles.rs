@@ -3,22 +3,27 @@ use crate::{files::Result, model::*};
 use emath::{vec2, Vec2};
 use std::collections::HashMap;
 /// `monomer_manager::stereo_smiles` of a wedged drawing, refused when the
-/// SMILES does not keep the drawing's stereo (review-19: it writes `@`/`@@`
-/// only for centres with an R/S descriptor, so the ring cis/trans of
+/// SMILES does not keep the drawing's stereo. Review-19 added the check
+/// when only centres with an R/S were written (the ring cis/trans of
 /// trans-1,4-dimethylcyclohexane or of an inositol was dropped without a
-/// word; before verify-19 every wedged drawing was refused). The InChI of
-/// the SMILES read back must equal the drawing's.
+/// word); since R20-S every centre the InChI records is written, so this
+/// is a safety net. The InChI of the SMILES read back must equal the
+/// drawing's.
 fn stereo_checked(d: &Doc) -> Result<String> {
     let out = crate::monomer_manager::stereo_smiles(d)?;
     let Ok(want) = crate::inchi::inchi(d) else { return Ok(out) };
     if want.split('/').any(|l| l.starts_with('t') || l.starts_with('b')) {
         let got = Doc::from_smiles(&out).ok().and_then(|b| crate::inchi::inchi(&b).ok());
         if got.as_deref() != Some(want.as_str()) {
-            return Err("SMILES export cannot keep this drawing's stereo (a centre with no R/S, such as ring cis/trans): use Copy As InChI, MOL or CDXML".into());
+            return Err("SMILES export cannot keep this drawing's stereo: use Copy As InChI, MOL or CDXML".into());
         }
     }
     Ok(out)
 }
+
+/// An atom's `@@` (true) or `@` (false) from its neighbours in SMILES
+/// order (see [`Doc::plain_smiles`]).
+pub(crate) type ChiralMark<'a> = dyn Fn(usize, &[Option<usize>]) -> Option<bool> + 'a;
 
 impl Doc {
     pub fn from_smiles(input: &str) -> Result<Self> {
@@ -316,9 +321,23 @@ impl Doc {
         // of any wedged drawing, an expanded peptide included, refused with
         // "…without annotations or stereo bonds"). `stereo_smiles` writes
         // the drawing without its wedges, so this does not recurse.
-        if self.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16)) {
+        // Verify-20: a drawn E/Z double bond is written as `/` `\` marks
+        // too. Without a wedge in the drawing the plain writer was used and
+        // Copy As SMILES of (Z)-tamoxifen or (E)-cinnamic acid had no marks
+        // (ChemDraw's engine read them with no double-bond stereo; Bondpaper
+        // re-read them by its own layout, which hid the loss).
+        if self.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16)) || (self.bonds.iter().any(|b| b.2 == 2) && !self.stereo().bonds.is_empty()) {
             return stereo_checked(self);
         }
+        self.plain_smiles(None)
+    }
+    /// The SMILES writer. `chiral` gives an atom's mark from its
+    /// neighbours in the order the SMILES lists them (`None`: its implicit
+    /// hydrogen, or the lone pair of a three-connected centre): `Some(true)`
+    /// writes `@@`, `Some(false)` `@` (R20-S: `monomer_manager::
+    /// stereo_smiles` marks every defined centre this way, with or without
+    /// an R/S descriptor).
+    pub(crate) fn plain_smiles(&self, chiral: Option<&ChiralMark<'_>>) -> Result<String> {
         if self.atoms.iter().any(|a| special(&a.e)) {
             return Err("Use CDXML for special atoms".into());
         }
@@ -342,6 +361,8 @@ impl Doc {
         let mut children = vec![vec![]; self.atoms.len()];
         let mut tags = vec![String::new(); self.atoms.len()];
         let mut seen = vec![false; self.atoms.len()];
+        // Ring-closure partners of each atom, in the order of its digits.
+        let mut ring_nb: Vec<Vec<usize>> = vec![vec![]; self.atoms.len()];
         let mut roots = vec![];
         let mut ring = 0;
         // Aromatic (kind 12/13) bonds export as lowercase aromatic atoms.
@@ -363,9 +384,41 @@ impl Doc {
             _ if aromatic[a] && aromatic[b] => "-",
             _ => "",
         };
-        for i in 0..self.atoms.len() {
-            if seen[i] {
+        // Review-20: a marked centre with a lone pair (no H, three bonds)
+        // is never written first. With no atom before it, readers place
+        // the lone pair differently: OpenSMILES (and `from_smiles`) take it
+        // as the first neighbour, ChemDraw's engine after the first listed
+        // atom, so `[S@](C)(=O)CC` was the other enantiomer in ChemDraw.
+        let vals = self.valences();
+        let lone_pair_centre = |i: usize| -> bool {
+            let Some(f) = chiral else { return false };
+            let nb: Vec<usize> = self.bonds.iter().filter(|b| (b.0 == i) != (b.1 == i) && b.2 != 17).map(|b| b.0 + b.1 - i).collect();
+            nb.len() == 3 && self.hydrogens(i, vals[i]) == 0 && f(i, &[Some(nb[0]), None, Some(nb[1]), Some(nb[2])]).is_some()
+        };
+        for first in 0..self.atoms.len() {
+            if seen[first] {
                 continue;
+            }
+            let mut i = first;
+            if lone_pair_centre(first) {
+                // Its molecule, searched for an atom that is not one.
+                let mut list = vec![first];
+                let mut inside = std::collections::HashSet::from([first]);
+                let mut k = 0;
+                while k < list.len() && k < 4096 {
+                    let j = list[k];
+                    for b in self.bonds.iter().filter(|b| (b.0 == j) != (b.1 == j) && b.2 != 17) {
+                        let x = b.0 + b.1 - j;
+                        if inside.insert(x) {
+                            list.push(x)
+                        }
+                    }
+                    k += 1;
+                }
+                list.sort_unstable();
+                if let Some(&j) = list.iter().find(|&&j| !lone_pair_centre(j)) {
+                    i = j
+                }
             }
             roots.push(i);
             seen[i] = true;
@@ -396,14 +449,36 @@ impl Doc {
                         };
                         tags[j] += symbol(j, x, k);
                         tags[j] += &label;
-                        tags[x] += &label
+                        tags[x] += &label;
+                        ring_nb[j].push(x);
+                        ring_nb[x].push(j)
                     }
                 }
             }
         }
-        let vals = self.valences();
+        let mut parent: Vec<Option<usize>> = vec![None; self.atoms.len()];
+        for (j, list) in children.iter().enumerate() {
+            for &(x, _) in list {
+                parent[x] = Some(j)
+            }
+        }
         for (i, a) in self.atoms.iter().enumerate() {
             let h = self.hydrogens(i, vals[i]);
+            // Neighbours in SMILES order: the atom before, the implicit H
+            // (or lone pair), ring closures, then branches and chain.
+            let mark = chiral.and_then(|f| {
+                let drawn = parent[i].iter().count() + ring_nb[i].len() + children[i].len();
+                if !(0..=1).contains(&h) || drawn + h as usize > 4 || drawn + (h as usize) < 3 {
+                    return None;
+                }
+                let mut order: Vec<Option<usize>> = parent[i].map(Some).into_iter().collect();
+                if drawn + h as usize == 3 || h == 1 {
+                    order.push(None)
+                }
+                order.extend(ring_nb[i].iter().map(|&x| Some(x)));
+                order.extend(children[i].iter().map(|&(x, _)| Some(x)));
+                (order.len() == 4).then(|| f(i, &order)).flatten()
+            });
             if h < 0 {
                 return Err("Check valence before exporting SMILES".into());
             }
@@ -423,7 +498,11 @@ impl Doc {
             } else {
                 a.e.clone()
             };
+            if let Some(m) = mark {
+                s += if m { "@@" } else { "@" };
+            }
             if !a.radical.absent()
+                || mark.is_some()
                 || a.fixed_h.is_some()
                 || a.map != 0
                 || a.isotope != 0

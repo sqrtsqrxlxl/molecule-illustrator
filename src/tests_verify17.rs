@@ -498,6 +498,10 @@ fn write_r17_check_index() {
                 let form = text.contains(r#"NodeType="Monomer""#);
                 let d = Doc::parse(&text, "cdxml").unwrap_or_else(|e| panic!("{name}: {e}"));
                 let (f, h) = (formula(&d), copied(&d).unwrap_or_else(|e| format!("- ({e})")));
+                // Verify-20: a drawing every export refuses (R20-1, a group
+                // on a Pro inside a chain) has no formula to check: its
+                // refused residue is written as label text only.
+                let shown = if crate::residue_export::prepared(&d).is_err() { "-".to_string() } else { f.clone() };
                 let twin = p.with_extension("cdx");
                 let cdx = if twin.exists() {
                     plain();
@@ -511,7 +515,7 @@ fn write_r17_check_index() {
                 } else {
                     "-".into()
                 };
-                out += &format!("{name}\t{f}\t{h}\t{form}\t{cdx}\n");
+                out += &format!("{name}\t{shown}\t{h}\t{form}\t{cdx}\n");
             }
             "cdx" if p.with_extension("cdxml").exists() => {}
             _ => out += &format!("{name}\t-\t-\t-\t-\n"),

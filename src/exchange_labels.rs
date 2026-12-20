@@ -19,6 +19,9 @@ pub struct Labels<'a> {
     /// The monomers the document carries, made once when a residue node
     /// needs them (R15-2: written in ChemDraw's monomer form).
     carried: std::cell::OnceCell<Vec<crate::monomer_libs::Entry>>,
+    /// Residues written as their label text alone: their expansion would
+    /// hold an over-full atom (R20-1, `residue_export::overfull_residues`).
+    overfull: Vec<usize>,
 }
 
 impl<'a> Labels<'a> {
@@ -30,6 +33,7 @@ impl<'a> Labels<'a> {
             chains: Default::default(),
             orders: Default::default(),
             carried: Default::default(),
+            overfull: crate::residue_export::overfull_residues(doc),
         }
     }
     /// ` BondOrdering="…"` for residue node `j` once its outer bonds have
@@ -45,7 +49,7 @@ impl<'a> Labels<'a> {
     /// Atoms of the expansion of label atom `j` (the attachment atom first).
     pub fn members(&self, j: usize) -> Option<Vec<usize>> {
         let (e, origin) = self.exp.as_ref()?;
-        if !is_label(self.doc, j) || e.atoms[j].e == "R" && self.doc.atoms[j].e != "R" {
+        if !is_label(self.doc, j) || e.atoms[j].e == "R" && self.doc.atoms[j].e != "R" || self.overfull.contains(&j) {
             return None;
         }
         let n = self.doc.atoms.len();

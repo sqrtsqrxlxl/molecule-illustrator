@@ -659,10 +659,23 @@ pub fn paste(text: &str, target: &Doc) -> Result<(Doc, bool)> {
     // Inline-SMILES residues between library residues (R17-1): the
     // library residues as labels, the inline ones as their atoms.
     if let Some(f) = &full {
-        if let Some(mixed) = crate::inline_chain::paste(&h, target, f, step) {
+        if let Some(mut mixed) = crate::inline_chain::paste(&h, target, f, step) {
+            // Inline residues only: a molecule of atoms, laid out as one
+            // (R20-1: a ring of two inline residues closed by a long bond).
+            if !(0..mixed.atoms.len()).any(|i| biopoly::is_residue(&mixed, i)) {
+                let all = vec![true; mixed.atoms.len()];
+                crate::expansion_layout::tidy(&mut mixed, &all);
+            }
             return Ok((mixed, true));
         }
     }
+    // The full-atom structure, with no stretched ring closure or cross-link
+    // (R20-1).
+    let full = full.map(|mut f| {
+        let all = vec![true; f.atoms.len()];
+        crate::expansion_layout::tidy(&mut f, &all);
+        f
+    });
     full.map(|f| (f, false)).ok_or_else(|| "This HELM has unknown monomers (?) and cannot be drawn as residues".into())
 }
 

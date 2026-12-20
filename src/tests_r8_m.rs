@@ -118,8 +118,8 @@ fn dictionary_report_has_no_errors_and_round_trips() {
         }
     }
     assert!(err.is_empty(), "{err:?}");
-    assert_eq!(other.len(), 1, "{other:#?}");
-    assert!(other[0].starts_with("heme"), "{other:?}");
+    // Heme round-trips since R20-1 (see `tests_r7_2::NO_ROUND_TRIP`).
+    assert!(other.is_empty(), "{other:#?}");
     assert!(ok >= 1_580, "{ok}");
 }
 

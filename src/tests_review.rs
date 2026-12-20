@@ -9910,8 +9910,9 @@ fn review19b_inline_residue_kinds_round_trip() {
         "[*:1]N(CC=C)CC([*:2])=O",
         "[*:1]N[C@H](C(C)(C)C)C([*:2])=O",
         "[*:1]N[C@@H](CSSC(C)(C)C)C([*:2])=O",
-        // (Not "…C[C@@H]1CC[C@H](O)CC1…": ring cis/trans without CIP
-        // centres is lost by the inline SMILES since round 17, see notes.)
+        // Ring cis/trans without CIP centres (R20-S: the inline SMILES lost
+        // it before).
+        "[*:1]N[C@@H](C[C@@H]1CC[C@H](O)CC1)C([*:2])=O",
         "[*:1]NCCOCCOCC([*:2])=O",
         "[*:1]N[C@@H](CO[Si](C)(C)C(C)(C)C)C([*:2])=O",
     ];
@@ -9923,9 +9924,8 @@ fn review19b_inline_residue_kinds_round_trip() {
                 problems.push(format!("{k}: paste {h}"));
                 continue;
             };
-            // (A PEG-like residue at a chain end copies as no HELM since
-            // round 17: nothing to compare.)
-            let Ok(want) = crate::biopolymer::helm_text(&d) else { continue };
+            // A PEG-like residue at a chain end copies as HELM since R20-S.
+            let want = crate::biopolymer::helm_text(&d).unwrap_or_else(|e| panic!("{h}: {e}"));
             let x0 = crate::labels::expanded(&d);
             let f = crate::tests_r7_3::hill(&crate::tests_r7_3::elements(&x0));
             let want_inchi = crate::inchi::inchi(&x0).unwrap_or_default();
@@ -10208,10 +10208,545 @@ fn review19b_wedged_smiles_are_the_drawing() {
                     problems.push(format!("{s}: {out} -> {got:?} vs {want}"));
                 }
             }
-            // Centres with no R/S (ring cis/trans) are refused, never dropped.
-            Err(e) if no_cip.contains(&s) && e.contains("cannot keep") => {}
-            Err(e) => problems.push(format!("{s}: {e}")),
+            // Centres with no R/S (ring cis/trans) are written since R20-S.
+            Err(e) => problems.push(format!("{s}: {e}{}", if no_cip.contains(&s) { " (no CIP centre)" } else { "" })),
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Review of R20-1 (X8): random head-to-tail rings of 2 to 14 residues
+/// (D residues, Pro, inline N-methyl and protected residues, sometimes a
+/// disulfide across the ring) expand, by Expand Residues and by the export
+/// expansion, with no bond longer than 1.6 × the median and the HELM's own
+/// InChI; a random partial Clean Up of the expanded ring keeps the InChI.
+/// `FUZZ_R20_REVIEW` sets the rounds.
+#[test]
+fn review20_random_rings_expand_cleanly() {
+    use crate::tests_verify18::{ASP_OTBU, LYS_BOC, NME_ALA};
+    let rounds: usize = std::env::var("FUZZ_R20_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    let pool: Vec<String> = ["A", "G", "L", "[dF]", "P", "V", "K", "E", "S", "[dA]", "F", "Y"].iter().map(|s| s.to_string()).chain([NME_ALA, ASP_OTBU, LYS_BOC].iter().map(|s| s.to_string())).collect();
+    let mut r = Rng(0x20_a1);
+    let mut problems = vec![];
+    crate::monomer_libs::reset_test_state();
+    for round in 0..rounds {
+        let k = 2 + r.below(13);
+        let mut units: Vec<String> = (0..k).map(|_| pool[r.below(pool.len())].clone()).collect();
+        let bridge = k >= 5 && r.below(3) == 0;
+        if bridge {
+            units[0] = "C".into();
+            units[k - 2] = "C".into();
+        }
+        let mut links = format!("PEPTIDE1,PEPTIDE1,1:R1-{k}:R2");
+        if bridge {
+            links = format!("PEPTIDE1,PEPTIDE1,1:R3-{}:R3|{links}", k - 1);
+        }
+        let helm = format!("PEPTIDE1{{{}}}${links}$$$V2.0", units.join("."));
+        let Ok(want) = crate::helm_build::structure(&helm, crate::monomers::global()).and_then(|b| crate::inchi::inchi(&b)) else { continue };
+        let mut e = Editor::default();
+        if e.paste_text(crate::commands::Cmd::PasteHelm, &helm).is_err() {
+            continue;
+        }
+        // A paste of inline residues only is atoms, laid out.
+        if !(0..e.doc.atoms.len()).any(|i| crate::biopoly::is_residue(&e.doc, i)) && crate::tests_r20_1::longest(&e.doc) > 1.6 {
+            problems.push(format!("round {round} paste {helm}: bond {:.2} × median", crate::tests_r20_1::longest(&e.doc)));
+        }
+        let Ok(x) = crate::tests_r19_p::expanded_by_command(&e.doc) else {
+            problems.push(format!("round {round} {helm}: Expand Residues failed"));
+            continue;
+        };
+        let ex = crate::labels::expanded(&e.doc);
+        for (how, d) in [("expand", &x), ("export", &ex)] {
+            let l = crate::tests_r20_1::longest(d);
+            if l > 1.6 {
+                problems.push(format!("round {round} {how} {helm}: bond {l:.2} × median"));
+            }
+            let got = crate::inchi::inchi(d).unwrap_or_default();
+            if got != want {
+                problems.push(format!("round {round} {how} {helm}: {got} vs {want}"));
+            }
+        }
+        let mut y = x.clone();
+        let sel: Vec<usize> = (0..y.atoms.len()).filter(|_| r.below(3) == 0).collect();
+        for &i in &sel {
+            y.atoms[i].p += vec2(r.f(-15., 15.), r.f(-15., 15.));
+        }
+        if crate::inchi::inchi(&y).unwrap_or_default() == want {
+            let _ = y.cleanup(&sel);
+            let got = crate::inchi::inchi(&y).unwrap_or_default();
+            if got != want {
+                problems.push(format!("round {round} partial Clean Up {helm}: {got} vs {want}"));
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Adversarial review of R20-S: random stereo molecules (rings with cis/trans
+/// pairs, polyols with pseudo-asymmetric centres, sulfoxides, phosphorus
+/// and sulfonium centres, CHD and 13C centres) keep one InChI, stereo and
+/// isotopic layers included, through Copy As SMILES, the molfile, CDXML
+/// and CDX, and the SMILES carries no mark for an atom the InChI does not
+/// list as a defined centre (600 rounds, `FUZZ_R20S`).
+#[test]
+fn review20s_stereo_exports_agree() {
+    let mut r = crate::tests_r20_s::Rng(0x05ee_d205);
+    let (mut tried, mut problems) = (0, vec![]);
+    let rounds = crate::tests_r20_s::fuzz_rounds(600);
+    while tried < rounds {
+        let s = if r.below(2) == 0 { crate::tests_r20_s::random_chain(&mut r) } else { crate::tests_r20_s::random_ring(&mut r) };
+        let Ok(d) = Doc::from_smiles(&s) else { continue };
+        let Ok(want) = crate::inchi::inchi(&d) else { continue };
+        tried += 1;
+        let marks = crate::inchi::defined_centres(&d).len();
+        match d.smiles() {
+            Ok(out) => {
+                let n = out.matches('@').count() - out.matches("@@").count();
+                if n > marks {
+                    problems.push(format!("{s}: {out}: {n} marks, {marks} centres"))
+                }
+                let got = Doc::from_smiles(&out).map_err(|e| e.to_string()).and_then(|b| crate::inchi::inchi(&b));
+                if got.as_deref() != Ok(want.as_str()) {
+                    problems.push(format!("{s}: SMILES {out}: {got:?} vs {want}"))
+                }
+            }
+            Err(e) => problems.push(format!("{s}: SMILES refused: {e}")),
+        }
+        let files = [
+            ("mol", d.to_mol().and_then(|m| Doc::parse(&m, "mol"))),
+            ("cdxml", Doc::parse(&d.cdxml(), "cdxml")),
+            ("cdx", d.to_cdx().and_then(|c| Doc::from_cdx(&c))),
+        ];
+        for (how, back) in files {
+            let got = back.and_then(|b| crate::inchi::inchi(&b));
+            if got.as_deref() != Ok(want.as_str()) {
+                problems.push(format!("{s}: {how}: {got:?} vs {want}"))
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Merge of R20-1 and R20-S: a head-to-tail ring and a linear chain with
+/// an inline residue whose ring side chain is cis/trans only (no R/S), and
+/// a chain with a PEG-like end residue, expand (Expand Residues and the
+/// export expansion) with no stretched bond and the HELM's own InChI, no
+/// `?` centre; Copy As HELM of the drawing builds that InChI, Copy As
+/// SMILES of the expanded drawing reads back as it, and a partial Clean Up
+/// of the expanded drawing keeps it.
+#[test]
+fn review20_merge_laid_out_expansions_keep_stereo_without_cip() {
+    let trans = "[*:1]N[C@@H](C[C@H]1CC[C@@H](O)CC1)C([*:2])=O";
+    let cis = "[*:1]N[C@@H](C[C@@H]1CC[C@@H](O)CC1)C([*:2])=O";
+    let peg = "[*:1]NCCOCCOCC([*:2])=O";
+    let cases = [
+        format!("PEPTIDE1{{A.[{trans}].G.L.[dF].P}}$PEPTIDE1,PEPTIDE1,1:R1-6:R2$$$V2.0"),
+        format!("PEPTIDE1{{[{cis}].K.E.F.G.S.V}}$PEPTIDE1,PEPTIDE1,1:R1-7:R2$$$V2.0"),
+        format!("PEPTIDE1{{A.[{trans}].G.F}}$$$$V2.0"),
+        format!("PEPTIDE1{{[{peg}].F.[dA].P}}$$$$V2.0"),
+    ];
+    let mut r = Rng(0x20_5e_a1);
+    for helm in &cases {
+        crate::monomer_libs::reset_test_state();
+        let want = crate::inchi::inchi(&crate::helm_build::structure(helm, crate::monomers::global()).unwrap()).unwrap();
+        assert!(!want.contains('?'), "{helm}: {want}");
+        let mut e = Editor::default();
+        e.paste_text(crate::commands::Cmd::PasteHelm, helm).unwrap();
+        let copied = crate::biopolymer::helm_text(&e.doc).unwrap_or_else(|err| panic!("{helm}: {err}"));
+        let built = crate::helm_build::structure(&copied, crate::monomers::global()).unwrap();
+        assert_eq!(crate::inchi::inchi(&built).unwrap(), want, "{helm}: Copy As HELM {copied}");
+        let x = crate::tests_r19_p::expanded_by_command(&e.doc).unwrap_or_else(|err| panic!("{helm}: {err}"));
+        let ex = crate::labels::expanded(&e.doc);
+        for (how, d) in [("expand", &x), ("export", &ex)] {
+            let l = crate::tests_r20_1::longest(d);
+            assert!(l <= 1.6, "{helm} {how}: bond {l:.2} × median");
+            assert_eq!(crate::inchi::inchi(d).unwrap(), want, "{helm} {how}");
+            let smi = Editor { doc: d.clone(), ..Default::default() }.copy_as_text(crate::commands::Cmd::CopySmiles).unwrap_or_else(|err| panic!("{helm} {how}: {err}"));
+            assert_eq!(crate::inchi::inchi(&Doc::from_smiles(&smi).unwrap()).unwrap(), want, "{helm} {how}: {smi}");
+        }
+        for _ in 0..5 {
+            let mut y = x.clone();
+            let sel: Vec<usize> = (0..y.atoms.len()).filter(|_| r.below(3) == 0).collect();
+            for &i in &sel {
+                y.atoms[i].p += vec2(r.f(-15., 15.), r.f(-15., 15.));
+            }
+            if crate::inchi::inchi(&y).unwrap() == want {
+                let _ = y.cleanup(&sel);
+                assert_eq!(crate::inchi::inchi(&y).unwrap(), want, "{helm}: partial Clean Up");
+            }
+        }
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review-20: the drawing `d` with its atoms renumbered by `perm`
+/// (`perm[old] = new`) and its bonds in another order; every bond keeps its
+/// direction (a wedge's narrow end stays its centre).
+fn review20r_permuted(d: &Doc, perm: &[usize], bond_order: &[usize]) -> Doc {
+    let mut out = d.clone();
+    for (old, a) in d.atoms.iter().enumerate() {
+        out.atoms[perm[old]] = a.clone();
+    }
+    out.bonds = bond_order.iter().map(|&k| { let b = &d.bonds[k]; Bond(perm[b.0], perm[b.1], b.2) }).collect();
+    out
+}
+
+/// Review-20: random stereo molecules (the R20-S generators plus symmetric
+/// macrocycles with repeated marks, where the canonical numbering ties)
+/// drawn again with their atoms renumbered, their bonds reordered, rotated
+/// or mirrored: Copy As SMILES reads back as the drawing's InChI, carries
+/// one mark per defined centre (never on an atom that is not one), and a
+/// mirrored drawing gives the mirror InChI unless the molecule is meso
+/// (`FUZZ_R20_REVIEW` rounds, 300 by default). With `R20R_DUMP` set, writes
+/// each case as `input<TAB>mutation<TAB>Bondpaper InChI<TAB>SMILES` for a
+/// ChemScript check.
+#[test]
+fn review20r_stereo_smiles_survive_renumbering_and_mirroring() {
+    let rounds: usize = std::env::var("FUZZ_R20_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut r = crate::tests_r20_s::Rng(0x0ad7_e520);
+    let mut dump = String::new();
+    let (mut tried, mut problems) = (0, vec![]);
+    let symmetric = |r: &mut crate::tests_r20_s::Rng| -> String {
+        // A ring of n repeated units, each with one or two centres.
+        let n = 3 + r.below(6);
+        let unit = r.pick(&["[C@@H](C)C", "[C@H](O)C", "[C@@H](O)[C@H](O)C", "[C@H](C)[C@@H](C)C", "[C@@H](N)CC"]);
+        let first = unit.replacen("]", "]9", 1);
+        let mut s = first;
+        for _ in 1..n {
+            s += unit;
+        }
+        // Close on the last atom of the last unit.
+        s + "9"
+    };
+    while tried < rounds {
+        let s = match r.below(5) {
+            0 | 1 => crate::tests_r20_s::random_ring(&mut r),
+            2 => crate::tests_r20_s::random_chain(&mut r),
+            _ => symmetric(&mut r),
+        };
+        let Ok(d) = Doc::from_smiles(&s) else { continue };
+        if !d.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16)) {
+            continue;
+        }
+        let Ok(base) = crate::inchi::inchi(&d) else { continue };
+        tried += 1;
+        let n = d.atoms.len();
+        let mut perm: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            perm.swap(i, r.below(i + 1));
+        }
+        let mut order: Vec<usize> = (0..d.bonds.len()).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, r.below(i + 1));
+        }
+        let ident: Vec<usize> = (0..n).collect();
+        let keep: Vec<usize> = (0..d.bonds.len()).collect();
+        let mut rotated = d.clone();
+        let (sn, cs) = (r.below(360) as f32).to_radians().sin_cos();
+        for a in &mut rotated.atoms {
+            a.p = vec2(a.p.x * cs - a.p.y * sn, a.p.x * sn + a.p.y * cs);
+        }
+        let mut mirrored = d.clone();
+        for a in &mut mirrored.atoms {
+            a.p.x = -a.p.x;
+        }
+        let cases = [
+            ("as drawn", d.clone()),
+            ("renumbered", review20r_permuted(&d, &perm, &keep)),
+            ("bonds reordered", review20r_permuted(&d, &ident, &order)),
+            ("both", review20r_permuted(&d, &perm, &order)),
+            ("rotated", rotated),
+            ("mirrored", review20r_permuted(&mirrored, &perm, &order)),
+        ];
+        for (how, m) in cases {
+            let Ok(want) = crate::inchi::inchi(&m) else {
+                problems.push(format!("{s} {how}: no InChI"));
+                continue;
+            };
+            if how != "mirrored" && want != base {
+                problems.push(format!("{s} {how}: drawing InChI {want} vs {base}"));
+            }
+            let centres = crate::inchi::defined_centres(&m).len();
+            match m.smiles() {
+                Ok(out) => {
+                    let marks = out.matches('@').count() - out.matches("@@").count();
+                    if marks != centres {
+                        problems.push(format!("{s} {how}: {out}: {marks} marks, {centres} centres"));
+                    }
+                    let got = Doc::from_smiles(&out).map_err(|e| e.to_string()).and_then(|b| crate::inchi::inchi(&b));
+                    if got.as_deref() != Ok(want.as_str()) {
+                        problems.push(format!("{s} {how}: {out}: {got:?} vs {want}"));
+                    }
+                    dump += &format!("{s}\t{how}\t{want}\t{out}\n");
+                }
+                Err(e) => problems.push(format!("{s} {how}: refused: {e}")),
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("R20R_DUMP") {
+        std::fs::write(path, dump).unwrap();
+    }
+    assert!(problems.is_empty(), "{} of {tried}:\n{}", problems.len(), problems.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Review-20: Copy As SMILES of large wedged molecules (a 40-membered ring
+/// with 20 centres, repeated so its numbering ties everywhere; a 30-unit
+/// polyol chain; a long peptide-like chain) answers quickly and reads back
+/// as the drawing.
+#[test]
+fn review20r_stereo_smiles_of_large_molecules_stay_quick() {
+    let ring = format!("[C@@H]9(C)C{}9", "[C@H](C)C".repeat(19));
+    let polyol = format!("OC{}CO", "[C@H](O)[C@@H](O)".repeat(15));
+    let peptide = format!("N{}C(=O)O", "[C@@H](C)C(=O)N[C@H](CC(C)C)C(=O)N".repeat(10).trim_end_matches('N'));
+    // No wedge: a 360-atom chain with 120 C=O bonds and a polyene with 30
+    // E/Z bonds (verify-20 sends any drawing with a double bond through the
+    // stereo perception first).
+    let plain = format!("N{}CC(=O)O", "C(C)C(=O)N".repeat(60));
+    let polyene = format!("C{}C", "/C=C/C".repeat(30));
+    for s in [ring, polyol, peptide, plain, polyene] {
+        let d = Doc::from_smiles(&s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let want = crate::inchi::inchi(&d).unwrap();
+        let t = std::time::Instant::now();
+        let out = d.smiles().unwrap_or_else(|e| panic!("{s}: {e}"));
+        let secs = t.elapsed().as_secs_f32();
+        eprintln!("{} atoms: {secs:.2} s", d.atoms.len());
+        assert!(secs < 10., "{s}: {secs:.1} s");
+        assert_eq!(crate::inchi::inchi(&Doc::from_smiles(&out).unwrap()).unwrap(), want, "{s}: {out}");
+    }
+}
+/// Review-20: a lone-pair centre (sulfoxide, sulfinate, sulfonium,
+/// phosphine) drawn as the first atom is not written first: ChemDraw's
+/// engine places the lone pair of `[S@](C)(=O)CC` after the first listed
+/// atom, OpenSMILES and Bondpaper before it, so Copy As SMILES of a
+/// renumbered sulfoxide read in ChemDraw as the other enantiomer.
+#[test]
+fn review20r_lone_pair_centres_are_never_written_first() {
+    for smi in ["C[S@@](=O)CC", "CC[S@@](=O)OC", "CCC[S@+](N(C)C)C", "C[P@@](CC)c1ccccc1", "C[S@](=O)c1ccccc1", "CC[S@@](=O)c1ccccc1"] {
+        let d = Doc::from_smiles(smi).unwrap();
+        let want = crate::inchi::inchi(&d).unwrap();
+        let centre = d.atoms.iter().position(|a| a.e == "S" || a.e == "P").unwrap();
+        // The centre first, the rest in reverse.
+        let n = d.atoms.len();
+        let mut perm = vec![0; n];
+        let mut next = 1;
+        for old in (0..n).rev() {
+            if old == centre {
+                continue;
+            }
+            perm[old] = next;
+            next += 1;
+        }
+        let keep: Vec<usize> = (0..d.bonds.len()).collect();
+        let m = review20r_permuted(&d, &perm, &keep);
+        assert_eq!(m.atoms[0].e, d.atoms[centre].e);
+        assert_eq!(crate::inchi::inchi(&m).unwrap(), want, "{smi}");
+        let out = m.smiles().unwrap_or_else(|e| panic!("{smi}: {e}"));
+        assert!(!out.starts_with("[S") && !out.starts_with("[P"), "{smi}: {out}");
+        assert_eq!(out.matches('@').count() - out.matches("@@").count(), 1, "{smi}: {out}");
+        assert_eq!(crate::inchi::inchi(&Doc::from_smiles(&out).unwrap()).unwrap(), want, "{smi}: {out}");
+    }
+}
+
+/// Review-20: the cis,trans isomers of 1,3,5-trisubstituted rings keep
+/// their three centres in the InChI, as standard InChI writes them (the
+/// /t layer was dropped, so Copy As SMILES and Copy As InChI lost the
+/// relative configuration), while a centre that is not stereogenic beside
+/// defined ones is still dropped (C2 of trans-1,2,3-trimethylcyclohexane,
+/// C3 of (2R,4R)-pentane-2,3,4-triol, a lone methylcyclohexane centre).
+#[test]
+fn review20r_ring_relative_centres_keep_their_layer() {
+    let t = |smi: &str| -> (String, usize) {
+        let d = Doc::from_smiles(smi).unwrap();
+        let inchi = crate::inchi::inchi(&d).unwrap();
+        let out = d.smiles().unwrap_or_else(|e| panic!("{smi}: {e}"));
+        assert_eq!(crate::inchi::inchi(&Doc::from_smiles(&out).unwrap()).unwrap(), inchi, "{smi}: {out}");
+        let layer = inchi.split('/').find(|l| l.starts_with('t')).map_or(0, |l| l.split(',').count());
+        assert_eq!(crate::inchi::defined_centres(&d).len(), layer, "{smi}: {inchi}");
+        (inchi, layer)
+    };
+    for (cis, trans) in [
+        ("C[C@H]1C[C@@H](C)C[C@@H](C)C1", "C[C@H]1C[C@H](C)C[C@@H](C)C1"),
+        ("O[C@H]1C[C@@H](O)C[C@@H](O)C1", "O[C@H]1C[C@H](O)C[C@@H](O)C1"),
+        ("N[C@H]1CC[C@@H](N)CC[C@@H](N)CC1", "N[C@H]1CC[C@H](N)CC[C@@H](N)CC1"),
+    ] {
+        let (a, na) = t(cis);
+        let (b, nb) = t(trans);
+        assert_eq!((na, nb), (3, 3), "{a}\n{b}");
+        assert_ne!(a, b);
+        // Both isomers are achiral: the mirror image is the same InChI.
+        let mirror = |x: &str| x.replace("@@", "%").replace('@', "@@").replace('%', "@");
+        assert_eq!(t(&mirror(trans)).0, b, "{trans}");
+        assert_eq!(t(&mirror(cis)).0, a, "{cis}");
+    }
+    assert_eq!(t("C[C@H]1CCC[C@H](C)[C@H]1C").1, 2);
+    assert_eq!(t("C[C@H](O)[C@@H](O)[C@H](C)O").1, 2);
+    assert_eq!(t("C[C@@H]1CCCCC1").1, 0);
+    assert_eq!(t("C[C@@H]1CCCC[C@@H]1C").1, 2);
+}
+
+/// Review-20: Expand Residues of head-to-tail rings of 50 to 80 residues
+/// (one with a disulfide bridge) beside a separately drawn wedged molecule:
+/// quick, no stretched bond, the HELM's InChI, and the drawn molecule keeps
+/// every atom where it was and its configuration.
+#[test]
+fn review20r_large_macrocycles_expand_quickly_and_leave_drawn_atoms() {
+    let pool = ["A", "G", "L", "[dF]", "P", "V", "K", "E", "S", "Y", "[dA]", "F", "W", "T"];
+    let mut r = Rng(0x20_7e57);
+    for (k, bridge) in [(50, false), (64, true), (80, false)] {
+        let mut units: Vec<&str> = (0..k).map(|_| pool[r.below(pool.len())]).collect();
+        let mut links = format!("PEPTIDE1,PEPTIDE1,1:R1-{k}:R2");
+        if bridge {
+            units[4] = "C";
+            units[k - 9] = "C";
+            links = format!("PEPTIDE1,PEPTIDE1,5:R3-{}:R3|{links}", k - 8);
+        }
+        let helm = format!("PEPTIDE1{{{}}}${links}$$$V2.0", units.join("."));
+        crate::monomer_libs::reset_test_state();
+        let want = crate::inchi::inchi(&crate::helm_build::structure(&helm, crate::monomers::global()).unwrap()).unwrap();
+        let mut e = Editor::default();
+        e.paste_text(Cmd::PasteHelm, &helm).unwrap();
+        // A drawn molecule well to the left of the chain.
+        let left = e.doc.atoms.iter().map(|a| a.p.x).fold(f32::MAX, f32::min);
+        let mut drawn = Doc::from_smiles("C[C@H](O)[C@@H](N)C(=O)O").unwrap();
+        for a in &mut drawn.atoms {
+            a.p += vec2(left - 30000., 0.);
+        }
+        let drawn_inchi = crate::inchi::inchi(&drawn).unwrap();
+        let base = e.doc.atoms.len();
+        e.doc.atoms.extend(drawn.atoms.iter().cloned());
+        e.doc.bonds.extend(drawn.bonds.iter().map(|b| Bond(b.0 + base, b.1 + base, b.2)));
+        let t = std::time::Instant::now();
+        let x = crate::tests_r19_p::expanded_by_command(&e.doc).unwrap_or_else(|err| panic!("{k}: {err}"));
+        let expand_secs = t.elapsed().as_secs_f32();
+        assert!(expand_secs < 30., "{k}-mer: Expand Residues {expand_secs:.1} s");
+        // The drawn molecule: same atoms at the same places.
+        let near: Vec<usize> = (0..x.atoms.len()).filter(|&i| x.atoms[i].p.x < left - 15000.).collect();
+        assert_eq!(near.len(), drawn.atoms.len(), "{k}-mer");
+        for a in &drawn.atoms {
+            assert!(near.iter().any(|&i| x.atoms[i].e == a.e && (x.atoms[i].p - a.p).length() < 1e-3), "{k}-mer: drawn {} moved", a.e);
+        }
+        assert_eq!(crate::inchi::inchi(&x.subset(&near)).unwrap(), drawn_inchi, "{k}-mer");
+        let rest: Vec<usize> = (0..x.atoms.len()).filter(|i| !near.contains(i)).collect();
+        let ring = x.subset(&rest);
+        let l = crate::tests_r20_1::longest(&ring);
+        assert!(l <= 1.6, "{k}-mer: bond {l:.2} × median");
+        assert_eq!(crate::inchi::inchi(&ring).unwrap(), want, "{k}-mer");
+        let t = std::time::Instant::now();
+        let ex = crate::labels::expanded(&e.doc);
+        let secs = t.elapsed().as_secs_f32();
+        assert!(secs < 30., "{k}-mer: export expansion {secs:.1} s");
+        let rest: Vec<usize> = (0..ex.atoms.len()).filter(|&i| ex.atoms[i].p.x >= left - 15000.).collect();
+        assert_eq!(crate::inchi::inchi(&ex.subset(&rest)).unwrap(), want, "{k}-mer export");
+        eprintln!("{k}-mer: Expand Residues {expand_secs:.2} s, export expansion {secs:.2} s, longest {l:.2}");
+    }
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review-20: partial Clean Up of random stereo molecules (ring cis/trans,
+/// pseudo-asymmetric chains, sulfoxides, E/Z dienes) with random atoms
+/// selected and shaken: the InChI, stereo layers included, never changes
+/// and atoms not selected never move (`FUZZ_R20_REVIEW` rounds, 300 by
+/// default).
+#[test]
+fn review20r_partial_cleanup_of_random_stereo_drawings() {
+    let rounds: usize = std::env::var("FUZZ_R20_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut g = crate::tests_r20_s::Rng(0x20_c1ea);
+    let mut r = Rng(0x20_c1eb);
+    let dienes = ["C/C=C/C=C\\C[C@H](O)C", "C/C=C(/C)C[C@@H]1CC[C@H](C)CC1", "OC(=O)/C=C/c1ccccc1", "C\\C=C/[C@H](C)/C=C/C"];
+    let (mut tried, mut problems) = (0, vec![]);
+    while tried < rounds {
+        let s = match g.below(4) {
+            0 => g.pick(&dienes).to_string(),
+            1 => crate::tests_r20_s::random_chain(&mut g),
+            _ => crate::tests_r20_s::random_ring(&mut g),
+        };
+        let Ok(d) = Doc::from_smiles(&s) else { continue };
+        let Ok(want) = crate::inchi::inchi(&d) else { continue };
+        let mut y = d.clone();
+        let sel: Vec<usize> = (0..y.atoms.len()).filter(|_| r.below(3) == 0).collect();
+        if sel.is_empty() || sel.len() == y.atoms.len() {
+            continue;
+        }
+        for &i in &sel {
+            y.atoms[i].p += vec2(r.f(-12., 12.), r.f(-12., 12.));
+        }
+        if crate::inchi::inchi(&y).ok().as_deref() != Some(want.as_str()) {
+            continue;
+        }
+        tried += 1;
+        let before = y.clone();
+        if y.cleanup(&sel).is_err() {
+            continue;
+        }
+        let got = crate::inchi::inchi(&y).unwrap_or_default();
+        if got != want {
+            problems.push(format!("{s} sel {sel:?}: {got} vs {want}"));
+        }
+        for i in 0..y.atoms.len() {
+            if !sel.contains(&i) && (y.atoms[i].p - before.atoms[i].p).length() > 1e-3 {
+                problems.push(format!("{s} sel {sel:?}: unselected atom {i} moved"));
+                break;
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} of {tried}:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Review-20: the inline SMILES of a residue (`helm_read::canonical_smiles`)
+/// is the same text whatever order its atoms and bonds are drawn in, for
+/// random residues with stereo ring side chains (cis/trans pairs, phenyl
+/// and other symmetric substituents), and reads back as the residue
+/// (`FUZZ_R20_REVIEW` rounds, 300 by default).
+#[test]
+fn review20r_inline_smiles_text_ignores_drawing_order() {
+    let rounds: usize = std::env::var("FUZZ_R20_REVIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut g = crate::tests_r20_s::Rng(0x20_ca70);
+    let (mut tried, mut problems) = (0, vec![]);
+    while tried < rounds {
+        let side = crate::tests_r20_s::ring_with(&mut g, true);
+        let m = g.pick(&["@", "@@"]);
+        let s = format!("[*:1]N[C{m}H](C{side})C([*:2])=O");
+        let Ok(d) = Doc::from_smiles(&s) else { continue };
+        // The InChI with the attachment points as distinct atoms.
+        let capped = |x: &str| x.replace("[*:1]", "[Cl]").replace("[*:2]", "[Br]");
+        let Ok(want) = Doc::from_smiles(&capped(&s)).map_err(|e| e.to_string()).and_then(|c| crate::inchi::inchi(&c)) else { continue };
+        tried += 1;
+        let t = std::time::Instant::now();
+        let first = match crate::helm_read::canonical_smiles(&d) {
+            Ok(x) => x,
+            Err(e) => {
+                problems.push(format!("{s}: refused: {e}"));
+                continue;
+            }
+        };
+        let secs = t.elapsed().as_secs_f32();
+        if secs > 0.5 {
+            problems.push(format!("{s}: {secs:.1} s"));
+        }
+        match Doc::from_smiles(&capped(&first)).map_err(|e| e.to_string()).and_then(|b| crate::inchi::inchi(&b)) {
+            Ok(got) if got == want => {}
+            got => problems.push(format!("{s}: {first} reads back as {got:?}, want {want}")),
+        }
+        for _ in 0..3 {
+            let n = d.atoms.len();
+            let mut perm: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                perm.swap(i, g.below(i + 1));
+            }
+            let mut order: Vec<usize> = (0..d.bonds.len()).collect();
+            for i in (1..order.len()).rev() {
+                order.swap(i, g.below(i + 1));
+            }
+            let p = review20r_permuted(&d, &perm, &order);
+            match crate::helm_read::canonical_smiles(&p) {
+                Ok(t) if t == first => {}
+                t => {
+                    problems.push(format!("{s}: {first} vs {t:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} of {tried}:\n{}", problems.len(), problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
 }

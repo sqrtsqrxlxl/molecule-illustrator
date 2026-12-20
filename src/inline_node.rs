@@ -188,7 +188,7 @@ fn canonical_of(mut d: Doc) -> Option<String> {
     for a in &mut d.atoms {
         a.fixed_h = None
     }
-    crate::monomer_manager::stereo_smiles(&crate::helm_read::in_canonical_order(&d)).ok().filter(|s| !s.is_empty())
+    crate::helm_read::canonical_smiles(&d).ok().filter(|s| !s.is_empty())
 }
 
 /// SMILES `s` in the spelling [`fragment_smiles`] gives.

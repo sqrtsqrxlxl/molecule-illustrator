@@ -57,10 +57,13 @@ impl Atom {
                 "B" => -self.q,
                 _ => self.q,
             };
-        if self.e == "S" && v > 2 {
+        // Expanded valences of neutral S and P only: a sulfonium S+ or a
+        // phosphonium P+ is full at three or four bonds (R20-S: Me3S+ took
+        // an H, or a radical when read with none).
+        if self.e == "S" && self.q == 0 && v > 2 {
             target = if v <= 4 { 4 } else { 6 }
         }
-        if self.e == "P" && v > 3 {
+        if self.e == "P" && self.q == 0 && v > 3 {
             target = 5
         }
         if target < v && crate::smiles_stereo::hypervalent(&self.e, self.q, v) {

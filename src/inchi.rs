@@ -1368,6 +1368,13 @@ fn lifted_handedness(d: &Doc, i: usize, order: &[Option<usize>], lift: Option<us
 struct StereoSet {
     centres: Vec<(usize, u8)>,
     bonds: Vec<(usize, usize, bool)>,
+    /// The isotopic layer's elements (R20-S): hydrogen isotopes are
+    /// ligands of their own (see [`centre_handedness`]).
+    iso: bool,
+    /// Defined centres whose ligands are constitutionally equivalent
+    /// (ring cis/trans centres, pseudo-asymmetric candidates), see
+    /// [`prune_stereo`].
+    tied: Vec<usize>,
 }
 
 /// Parity 3 means undefined ('?').
@@ -1382,10 +1389,10 @@ fn parities(d: &Doc, m: &Mol, num: &[u32], st: &StereoSet, invert: bool) -> Pari
     let mut centres = vec![];
     for &(k, state) in &st.centres {
         let parity = match state {
-            DEFINED => centre_handedness(d, m, k, num, None),
+            DEFINED => centre_handedness(d, m, k, num, None, st.iso),
             TRIAL => {
                 let lift = m.nb[k].iter().map(|e| m.src[e.0]).max();
-                centre_handedness(d, m, k, num, lift)
+                centre_handedness(d, m, k, num, lift, st.iso)
             }
             _ => None,
         };
@@ -1401,7 +1408,7 @@ fn parities(d: &Doc, m: &Mol, num: &[u32], st: &StereoSet, invert: bool) -> Pari
     let mut bonds = vec![];
     for &(x, y, defined) in &st.bonds {
         let (hi, lo) = if num[x] > num[y] { (num[x], num[y]) } else { (num[y], num[x]) };
-        let p = if defined { bond_trans(d, m, x, y, num) } else { None };
+        let p = if defined { bond_trans(d, m, x, y, num, st.iso) } else { None };
         bonds.push((hi, lo, p.map_or(UNDEFINED, |t| if t { 2 } else { 1 })))
     }
     bonds.sort_unstable();
@@ -1410,8 +1417,10 @@ fn parities(d: &Doc, m: &Mol, num: &[u32], st: &StereoSet, invert: bool) -> Pari
 }
 
 /// Handedness of centre k with its neighbours in decreasing canonical
-/// number, a hydrogen (drawn or implicit) last.
-fn centre_handedness(d: &Doc, m: &Mol, k: usize, num: &[u32], lift: Option<usize>) -> Option<bool> {
+/// number, a hydrogen (drawn or implicit) or lone pair last. In the
+/// isotopic layer (`iso`) the hydrogens of a centre are told apart by mass
+/// and come last, heaviest first (T, D, H; R20-S).
+fn centre_handedness(d: &Doc, m: &Mol, k: usize, num: &[u32], lift: Option<usize>, iso: bool) -> Option<bool> {
     let a = m.src[k];
     let mut nbs: Vec<usize> = m.nb[k].iter().map(|e| e.0).collect();
     nbs.sort_by_key(|&j| std::cmp::Reverse(num[j]));
@@ -1423,26 +1432,46 @@ fn centre_handedness(d: &Doc, m: &Mol, k: usize, num: &[u32], lift: Option<usize
         .filter(|b| (b.0 == a || b.1 == a) && d.atoms[b.0 + b.1 - a].e == "H")
         .map(|b| b.0 + b.1 - a)
         .collect();
-    if order.len() == 3 {
+    if iso && m.hiso[k] != [0, 0] {
+        let [dn, tn] = m.hiso[k];
+        let plain = m.h[k] - dn - tn;
+        for (mass, count) in [(3u16, tn), (2, dn), (0, plain)] {
+            if count == 1 {
+                let drawn = drawn_h.iter().copied().find(|&h| d.atoms[h].isotope == mass || mass == 0 && d.atoms[h].isotope == 1);
+                order.push(drawn)
+            }
+        }
+        if order.iter().filter(|o| o.is_none()).count() > 1 {
+            return None;
+        }
+    } else if order.len() == 3 {
         order.push(drawn_h.first().copied())
     }
     lifted_handedness(d, a, &order, lift)
 }
 
 /// Whether the highest-numbered neighbours of double bond x=y are trans.
-fn bond_trans(d: &Doc, m: &Mol, x: usize, y: usize, num: &[u32]) -> Option<bool> {
-    let top = |e: usize, other: usize| {
-        m.nb[e]
+/// In the isotopic layer an end with no other heavy neighbour uses its
+/// heavier drawn hydrogen isotope.
+fn bond_trans(d: &Doc, m: &Mol, x: usize, y: usize, num: &[u32], iso: bool) -> Option<bool> {
+    let top = |e: usize, other: usize| -> Option<usize> {
+        let heavy = m.nb[e].iter().map(|n| n.0).filter(|&j| j != other).max_by_key(|&j| num[j]).map(|j| m.src[j]);
+        if heavy.is_some() || !iso {
+            return heavy;
+        }
+        let s = m.src[e];
+        d.bonds
             .iter()
-            .map(|n| n.0)
-            .filter(|&j| j != other)
-            .max_by_key(|&j| num[j])
+            .filter(|b| b.0 == s || b.1 == s)
+            .map(|b| b.0 + b.1 - s)
+            .filter(|&h| d.atoms[h].e == "H" && d.atoms[h].isotope >= 2)
+            .max_by_key(|&h| d.atoms[h].isotope)
     };
     let (tx, ty) = (top(x, y)?, top(y, x)?);
     let p = |i: usize| d.atoms[m.src[i]].p;
     let axis = (p(y) - p(x)).normalized();
     let side = |e: usize, t: usize| {
-        let v = (p(t) - p(e)).normalized();
+        let v = (d.atoms[t].p - p(e)).normalized();
         axis.x * v.y - axis.y * v.x
     };
     let (sx, sy) = (side(x, tx), side(y, ty));
@@ -1459,9 +1488,20 @@ fn parity_key(p: &Parities) -> Vec<u8> {
 /// constitutionally different neighbours (or with a wedge, to be checked
 /// for pseudo-asymmetry), and double bonds outside rings of fewer than
 /// eight atoms whose ends carry different substituents.
-fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twin: &[usize], notes: &mut Vec<String>) -> StereoSet {
+fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twin: &[usize], notes: &mut Vec<String>, iso: bool) -> StereoSet {
     let n = m.n();
-    let mut st = StereoSet::default();
+    let mut st = StereoSet { iso, ..Default::default() };
+    // Hydrogens of atom k as ligands: (plain H, D, T). Outside the
+    // isotopic layer every hydrogen is plain.
+    let hs = |k: usize| -> (i32, i32, i32) {
+        if iso {
+            let [dn, tn] = m.hiso[k];
+            (m.h[k] - dn - tn, dn, tn)
+        } else {
+            (m.h[k], 0, 0)
+        }
+    };
+    let group_of = |a: usize| groups.iter().position(|g| g.contains(&a));
     let kind_at = |a: usize, b: usize| {
         let (x, y) = (m.src[a], m.src[b]);
         d.bonds.iter().find(|k| k.0 == x && k.1 == y || k.0 == y && k.1 == x).map(|k| k.2)
@@ -1473,22 +1513,41 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twi
     let in_group = |a: usize| groups.iter().any(|g| g.contains(&a));
     for k in 0..n {
         let subs = m.nb[k].len() as i32 + m.h[k];
-        let tetra = subs == 4
-            && m.h[k] <= 1
-            && m.nb[k].iter().all(|e| e.1 == 1)
+        let (plain, dn, tn) = hs(k);
+        let singles = m.nb[k].iter().all(|e| e.1 == 1);
+        let doubles = m.nb[k].iter().filter(|e| e.1 == 2).count();
+        let triples = m.nb[k].iter().any(|e| e.1 > 2);
+        let heavy = m.nb[k].len();
+        // Standard InChI's centres (R20-S adds the lone-pair centres:
+        // phosphines and arsines, sulfoxides, sulfinates, selenoxides,
+        // sulfonium, aziridine nitrogens, and the P=X, S=X, N-oxide forms
+        // with four neighbours, as ChemScript's InChI writes them).
+        let tetra = plain <= 1
+            && dn <= 1
+            && tn <= 1
+            && !triples
             && match (m.el[k].as_str(), m.q[k]) {
-                ("C" | "Si" | "Ge" | "Sn", 0) => true,
-                ("N" | "P" | "As", 1) | ("B", -1) => m.h[k] == 0,
+                ("C" | "Si" | "Ge" | "Sn", 0) => subs == 4 && singles,
+                ("N" | "P" | "As", 1) | ("B", -1) => subs == 4 && singles && m.h[k] == 0,
+                ("P" | "As", 0) => m.h[k] == 0 && (heavy == 3 && singles || heavy == 4 && doubles == 1),
+                ("S" | "Se", 0) => m.h[k] == 0 && (heavy == 3 && doubles == 1 || heavy == 4 && doubles == 2),
+                ("S" | "Se", 1) => m.h[k] == 0 && heavy == 3 && singles,
+                ("N", 0) => m.h[k] == 0 && (heavy == 4 && doubles == 1 || heavy == 3 && singles && m.nb[k].iter().any(|e| ring_size(m, k, e.0, 3).is_some())),
                 _ => false,
             };
         let s = m.src[k];
         if !tetra {
             let wedged = d.bonds.iter().any(|b| b.0 == s && matches!(b.2, 4 | 5 | 15 | 16));
-            if wedged && m.h[k] == 2 && m.hiso[k] != [0, 0] {
-                notes.push("isotopic stereo".into())
-            } else if wedged && m.nb[k].iter().any(|e| e.1 == 2) {
+            if wedged && !iso && m.nb[k].iter().any(|e| e.1 == 2) {
                 notes.push("allene or other axial stereo".into())
             }
+            continue;
+        }
+        // Two ligands in one mobile-H group (the oxygens of a phosphinic
+        // acid) are the same ligand.
+        let mut gs: Vec<usize> = m.nb[k].iter().filter_map(|e| group_of(e.0)).collect();
+        gs.sort_unstable();
+        if gs.windows(2).any(|w| w[0] == w[1]) {
             continue;
         }
         let wedged = d.bonds.iter().any(|b| b.0 == s && matches!(b.2, 4 | 5 | 15 | 16));
@@ -1505,10 +1564,13 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twi
         seen.dedup();
         let distinct = seen.len() == m.nb[k].len();
         if wedged && !wavy(k) {
-            if m.el[k] != "C" {
+            if !matches!(m.el[k].as_str(), "C" | "N" | "P" | "S" | "Se" | "As" | "Si") {
                 notes.push(format!("{} stereocentres", m.el[k]))
             }
-            st.centres.push((k, DEFINED))
+            st.centres.push((k, DEFINED));
+            if !distinct {
+                st.tied.push(k)
+            }
         } else if distinct {
             st.centres.push((k, 0))
         } else if !wavy(k) {
@@ -1530,12 +1592,15 @@ fn stereo_elements(d: &Doc, m: &Mol, groups: &[Vec<usize>], orbit: &[usize], twi
                     ("N", 1) => count == 2,
                     _ => false,
                 };
+                let (plain, dn, tn) = hs(e);
                 let distinct = match others[..] {
                     [_] => true,
                     [a, b] => orbit[a] != orbit[b],
+                    // Isotopic layer: two different hydrogens (H and D).
+                    [] => plain <= 1 && dn <= 1 && tn <= 1 && m.h[e] == 2,
                     _ => false,
                 };
-                shape && !cumulated && !others.is_empty() && distinct
+                shape && !cumulated && distinct
             };
             if !end_ok(x, y) || !end_ok(y, x) || ring_size(m, x, y, 7).is_some() {
                 continue;
@@ -1560,20 +1625,47 @@ fn prune_stereo(d: &Doc, m: &Mol, nums: &[Vec<u32>], st: &mut StereoSet) {
             x => x,
         };
         let num0 = &nums[0];
-        let mut drop_c = vec![];
-        for (i, &(k, state)) in st.centres.iter().enumerate() {
-            if state == 0 {
-                continue;
-            }
-            let mut inv = base.clone();
+        // Inverting centre k in every numbering's parities gives one of them.
+        let same = |all: &[Parities], k: usize| {
+            let mut inv = all[0].clone();
             for c in inv.1.iter_mut() {
                 if c.0 == num0[k] {
                     c.1 = flip(c.1)
                 }
             }
-            if inv == *base || all.contains(&inv) {
-                drop_c.push(i)
+            inv == all[0] || all.contains(&inv)
+        };
+        // `all` with centre j inverted.
+        let with_inverted = |j: usize| -> Vec<Parities> {
+            all.iter()
+                .zip(nums)
+                .map(|(p, num)| {
+                    let mut p = p.clone();
+                    for c in p.1.iter_mut() {
+                        if c.0 == num[j] {
+                            c.1 = flip(c.1)
+                        }
+                    }
+                    p
+                })
+                .collect()
+        };
+        let mut drop_c = vec![];
+        for (i, &(k, state)) in st.centres.iter().enumerate() {
+            if state == 0 || !same(&all, k) {
+                continue;
             }
+            // Review-20: a centre with equivalent ligands whose inversion
+            // is a symmetry only for this arrangement of the other such
+            // centres stays (standard InChI keeps all three centres of
+            // cis,trans-1,3,5-trimethylcyclohexane or -cyclohexanetriol,
+            // where inverting C1 gives the same isomer but the three
+            // together are its relative configuration; the whole /t layer
+            // was dropped). Each other tied centre is inverted in turn.
+            if st.tied.contains(&k) && st.tied.iter().any(|&j| j != k && st.centres.iter().any(|c| c.0 == j && c.1 == DEFINED) && !same(&with_inverted(j), k)) {
+                continue;
+            }
+            drop_c.push(i)
         }
         let mut drop_b = vec![];
         for (i, &(x, y, defined)) in st.bonds.iter().enumerate() {
@@ -1619,6 +1711,13 @@ struct Part {
     /// `/m` flag: Some(0|1) for a chiral component.
     m: Option<u8>,
     i: String,
+    /// Isotopic layer stereo (`/b`, `/t`, `/m`), written where it differs
+    /// from the main layer's.
+    ib: String,
+    it: String,
+    im: Option<u8>,
+    /// Drawing atoms of the defined centres of both layers.
+    defined: Vec<usize>,
 }
 
 fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part {
@@ -1638,20 +1737,8 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     let nums: Vec<Vec<u32>> = all.iter().map(|o| numbering(o)).collect();
     let num = nums[0].clone();
     let orbit = orbits(n, &all, &canon.twin);
-    let mut st = stereo_elements(d, &m, &groups, &orbit, &canon.twin, notes);
-    prune_stereo(d, &m, &nums, &mut st);
-    for c in st.centres.iter_mut() {
-        if c.1 == TRIAL {
-            c.1 = 0
-        }
-    }
-    // Undefined elements are shown only next to a defined one of the same layer.
-    if !st.centres.iter().any(|c| c.1 == DEFINED) {
-        st.centres.clear()
-    }
-    if !st.bonds.iter().any(|b| b.2) {
-        st.bonds.clear()
-    }
+    let mut st = stereo_elements(d, &m, &groups, &orbit, &canon.twin, notes, false);
+    settle(d, &m, &nums, &mut st);
     let plain = st.centres.is_empty() && st.bonds.is_empty() && m.iso.iter().all(|&x| x == 0);
     if !canon.complete && !plain {
         notes.push("highly symmetric stereo or isotope structures".into())
@@ -1689,6 +1776,39 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
         2 => '+',
         _ => '?',
     };
+    let b_text = |p: &Parities| p.0.iter().map(|&(a, b, x)| format!("{a}-{b}{}", sign(x))).collect::<Vec<_>>().join(",");
+    let t_text = |p: &Parities| p.1.iter().map(|&(a, x)| format!("{a}{}", sign(x))).collect::<Vec<_>>().join(",");
+    let mut defined: Vec<usize> = st.centres.iter().filter(|c| c.1 == DEFINED).map(|c| m.src[c.0]).collect();
+    // Isotopic stereo layer (R20-S): the elements and parities again with
+    // isotopes telling ligands apart (a CHD centre, a CH3 against a CD3
+    // or 13CH3), over the numberings that keep the isotopic layer.
+    let mut iso_layer = (String::new(), String::new(), None);
+    if m.iso.iter().any(|&x| x != 0) || m.hiso.iter().any(|h| *h != [0, 0]) {
+        let keep: Vec<usize> = (0..nums.len()).filter(|&k| isotope_items(&m, &nums[k]) == iso).collect();
+        let iso_all: Vec<Vec<usize>> = keep.iter().map(|&k| all[k].clone()).collect();
+        let iso_nums: Vec<Vec<u32>> = keep.iter().map(|&k| nums[k].clone()).collect();
+        if !iso_all.is_empty() {
+            let iso_orbit = orbits(n, &iso_all, &canon.twin);
+            let mut ist = stereo_elements(d, &m, &groups, &iso_orbit, &canon.twin, notes, true);
+            settle(d, &m, &iso_nums, &mut ist);
+            let ipick = |invert: bool| iso_nums.iter().map(|num| parities(d, &m, num, &ist, invert)).min_by_key(parity_key).unwrap();
+            let (actual, mirror) = (ipick(false), ipick(true));
+            let chiral = actual.1.iter().any(|c| c.1 != UNDEFINED);
+            let (ishown, iflag) = if !chiral || parity_key(&actual) == parity_key(&mirror) {
+                (actual, None)
+            } else if parity_key(&actual) < parity_key(&mirror) {
+                (actual, Some(0))
+            } else {
+                (mirror, Some(1))
+            };
+            for c in &ist.centres {
+                if c.1 == DEFINED && !defined.contains(&m.src[c.0]) {
+                    defined.push(m.src[c.0])
+                }
+            }
+            iso_layer = (b_text(&ishown), t_text(&ishown), iflag);
+        }
+    }
     let mut hv = vec![0; n];
     for a in 0..n {
         hv[num[a] as usize - 1] = m.h[a]
@@ -1702,21 +1822,66 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
         c: connections(&m, &num),
         h: hydrogens(&m, &num, &groups),
         q: m.q.iter().sum(),
-        b: shown
-            .0
-            .iter()
-            .map(|&(a, b, p)| format!("{a}-{b}{}", sign(p)))
-            .collect::<Vec<_>>()
-            .join(","),
-        t: shown
-            .1
-            .iter()
-            .map(|&(a, p)| format!("{a}{}", sign(p)))
-            .collect::<Vec<_>>()
-            .join(","),
+        b: b_text(&shown),
+        t: t_text(&shown),
         m: flag,
         i: isotope_text(&m, &iso),
+        ib: iso_layer.0,
+        it: iso_layer.1,
+        im: iso_layer.2,
+        defined,
     }
+}
+
+/// Drops the elements that are not stereogenic ([`prune_stereo`]) and the
+/// undefined ones with no defined element in their layer.
+fn settle(d: &Doc, m: &Mol, nums: &[Vec<u32>], st: &mut StereoSet) {
+    prune_stereo(d, m, nums, st);
+    for c in st.centres.iter_mut() {
+        if c.1 == TRIAL {
+            c.1 = 0
+        }
+    }
+    // Undefined elements are shown only next to a defined one of the same layer.
+    if !st.centres.iter().any(|c| c.1 == DEFINED) {
+        st.centres.clear()
+    }
+    if !st.bonds.iter().any(|b| b.2) {
+        st.bonds.clear()
+    }
+}
+
+/// Atoms of `d` (indices of the drawing) whose configuration the InChI
+/// records: the defined stereocentres of the main and isotopic layers,
+/// with or without a CIP descriptor (ring cis/trans, pseudo-asymmetric
+/// and lone-pair centres included). Empty when the InChI cannot be made
+/// or the drawing's labels expand to other atoms (R20-S, used by
+/// `monomer_manager::stereo_smiles`).
+pub(crate) fn defined_centres(d: &Doc) -> Vec<usize> {
+    // Attachment points (`[*:1]` of a monomer) stand in as iodine atoms of
+    // masses of their own, so each is a ligand unlike any other.
+    let starred;
+    let d = if d.atoms.iter().any(|a| a.e == "*") {
+        let mut c = d.clone();
+        for a in c.atoms.iter_mut().filter(|a| a.e == "*") {
+            a.e = "I".into();
+            a.isotope = 300 + a.map.min(99);
+            a.q = 0;
+        }
+        starred = c;
+        &starred
+    } else {
+        d
+    };
+    let Ok(p) = prepared(d) else { return vec![] };
+    if p.atoms.len() != d.atoms.len() {
+        return vec![];
+    }
+    let mut notes = vec![];
+    let Ok((comps, mut protons)) = components(&p, &mut notes) else { return vec![] };
+    let mut out: Vec<usize> = comps.into_iter().flat_map(|m| part(&p, m, &mut protons, &mut notes).defined).collect();
+    out.sort_unstable();
+    out
 }
 
 /// Per-component layer text: consecutive equal non-empty entries are
@@ -1784,6 +1949,11 @@ pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
             .then_with(|| a.h.cmp(&b.h))
             .then_with(|| a.q.cmp(&b.q))
             .then_with(|| a.t.cmp(&b.t))
+            // A component drawn inverted (/m1) before its mirror image, as
+            // ChemScript's InChI writes a racemate drawn as two molecules.
+            .then_with(|| b.m.cmp(&a.m))
+            .then_with(|| a.it.cmp(&b.it))
+            .then_with(|| b.im.cmp(&a.im))
     });
     let layer = |f: &dyn Fn(&Part) -> String| join_layer(&parts.iter().map(f).collect::<Vec<_>>());
     let mut formulas: Vec<String> = vec![];
@@ -1836,7 +2006,25 @@ pub fn inchi_checked(d: &Doc) -> Res<(String, Vec<String>)> {
     }
     let i = layer(&|p| p.i.clone());
     if present(&i) {
-        out += &format!("/i{i}")
+        out += &format!("/i{i}");
+        // Isotopic stereo: each of /b, /t and /m only where it differs
+        // from the main layer's; /s1 when a component is chiral only
+        // with its isotopes (R20-S, as ChemScript's InChI).
+        let ib = layer(&|p| if p.ib != p.b { p.ib.clone() } else { String::new() });
+        if present(&ib) {
+            out += &format!("/b{ib}")
+        }
+        let it = layer(&|p| if p.it != p.t { p.it.clone() } else { String::new() });
+        if present(&it) {
+            out += &format!("/t{it}")
+        }
+        if parts.iter().any(|p| p.im.is_some() && p.im != p.m) {
+            let flags: String = parts.iter().map(|p| if p.im != p.m { p.im.map_or('.', |x| char::from(b'0' + x)) } else { '.' }).collect();
+            out += &format!("/m{flags}");
+            if parts.iter().any(|p| p.im.is_some() && p.m.is_none()) {
+                out += "/s1"
+            }
+        }
     }
     notes.sort();
     notes.dedup();

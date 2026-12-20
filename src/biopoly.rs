@@ -1243,7 +1243,7 @@ pub fn expand(d: &mut Doc, chain: &Chain) -> Result<()> {
     if r.is_ok() {
         // Atoms the expansion placed (a drawn atom keeps its place).
         let new: Vec<bool> = d.atoms.iter().map(|a| !old.contains(&(a.p.x.to_bits(), a.p.y.to_bits()))).collect();
-        crate::residue_export::tidy_small_rings(d, &new);
+        crate::expansion_layout::tidy(d, &new);
     }
     r
 }

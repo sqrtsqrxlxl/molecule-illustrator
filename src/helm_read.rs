@@ -1311,11 +1311,40 @@ fn inline_residue(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: 
                         }
                 })
         });
-        if !alpha {
+        if !alpha && !omega_end(g, bonds, cut, piece, r) {
             return None;
         }
     }
     Some(ends)
+}
+
+/// R20-S: a ring-free piece at a chain end that is an amino acid with its
+/// amine and acid apart (a PEG-like spacer, `NCCOCCOCC(=O)`, 6-aminohexanoic
+/// acid) is an inline residue there as in the middle of a chain (review-19:
+/// "Not a biopolymer"). Joined by its carbonyl (`r` = 2), it must carry a
+/// free amine (an N with a hydrogen, single bonds only, on no carbonyl);
+/// joined by its nitrogen (`r` = 1), a free carboxylic acid, carboxylate
+/// or aldehyde.
+/// An acyl cap or an N-alkyl amide has neither and stays what it is.
+fn omega_end(g: &Graph, bonds: &[(usize, usize, u8)], cut: &[bool], piece: &[usize], r: u8) -> bool {
+    let inside = |a: usize| piece.binary_search(&a).is_ok();
+    let order = |a: usize, b: usize| {
+        bonds.iter().enumerate().find(|(k, &(x, y, _))| !cut[*k] && (x == a && y == b || x == b && y == a)).map_or(0., |(_, &(_, _, k))| crate::model::bond_order(k))
+    };
+    let internal = bonds.iter().enumerate().filter(|(k, &(x, y, _))| !cut[*k] && inside(x) && inside(y)).count();
+    if internal + 1 != piece.len() {
+        return false;
+    }
+    let carbonyl = |c: usize| g.elem[c] == "C" && g.adj[c].iter().any(|&o| inside(o) && g.elem[o] == "O" && order(c, o) == 2.);
+    piece.iter().any(|&a| match r {
+        2 => g.elem[a] == "N" && g.q[a] == 0 && g.h[a] > 0 && g.adj[a].iter().all(|&z| inside(z) && order(a, z) == 1. && !carbonyl(z)),
+        // An aldehyde is that acid with its R2 capped by H, as an inline
+        // monomer's free point is (Paste Special ▸ HELM draws it so).
+        _ => {
+            carbonyl(a)
+                && (g.h[a] == 1 || g.adj[a].iter().any(|&o| inside(o) && g.elem[o] == "O" && order(a, o) == 1. && g.adj[o].len() == 1 && (g.h[o] == 1 || g.q[o] == -1)))
+        }
+    })
 }
 
 /// The inline peptide monomer of an `inline_residue` piece: its SMILES with
@@ -1338,7 +1367,7 @@ fn inline_monomer(d: &Doc, heavy: &[usize], bonds: &[(usize, usize, u8)], cut: &
     for a in &mut doc.atoms {
         a.fixed_h = None
     }
-    let smiles = crate::monomer_manager::stereo_smiles(&in_canonical_order(&doc)).unwrap_or_default();
+    let smiles = canonical_smiles(&doc).unwrap_or_default();
     let caps: Vec<(u8, &str)> = sorted.iter().map(|e| (e.1, "H")).collect();
     (Monomer::new(&smiles, "inline", PolymerType::Peptide, Role::Backbone, "X", &smiles, &caps), open)
 }
@@ -1359,14 +1388,42 @@ pub(crate) fn inline_smiles(d: &Doc, atoms: &[usize], ends: &[(usize, u8)]) -> O
     for a in &mut doc.atoms {
         a.fixed_h = None
     }
-    crate::monomer_manager::stereo_smiles(&in_canonical_order(&doc)).ok().filter(|s| !s.is_empty())
+    canonical_smiles(&doc).ok().filter(|s| !s.is_empty())
+}
+
+/// The SMILES of `d` written from [`canonical_variants`] with its stereo
+/// marks, the same text whatever the drawing order. Verify-20: where
+/// symmetric atoms are tied (the two ring CH2 beside a cyclohexyl CH), the
+/// atom picked to break the tie decides which way round a ring is written
+/// and so flips both marks of a trans-4-hydroxycyclohexyl; the same residue
+/// copied before and after a resave gave `[C@@H]…[C@@H]` and `[C@H]…[C@H]`.
+/// Every pick is tried (up to 16 orders) and the smallest text is kept.
+pub(crate) fn canonical_smiles(d: &Doc) -> Result<String> {
+    let mut best: Option<String> = None;
+    let mut err = None;
+    // Only marks can differ between the orders: a drawing with no wedge and
+    // no double bond that could be E/Z needs one.
+    let degree = |i: usize| d.bonds.iter().filter(|b| b.0 == i || b.1 == i).count();
+    let marks = d.bonds.iter().any(|b| matches!(b.2, 4 | 5 | 15 | 16) || (b.2 == 2 && degree(b.0) > 1 && degree(b.1) > 1));
+    for c in canonical_variants(d, if marks { 16 } else { 1 }) {
+        match crate::monomer_manager::stereo_smiles(&c) {
+            Ok(s) => {
+                if best.as_ref().is_none_or(|b| s < *b) {
+                    best = Some(s)
+                }
+            }
+            Err(e) => err = Some(e),
+        }
+    }
+    best.ok_or_else(|| err.unwrap_or_default())
 }
 
 /// `d` with its atoms ordered by refined atom invariants (element, charge,
 /// isotope, map number, neighbours) and its bonds by their atoms, so the
-/// SMILES written of it does not depend on drawing order: the same residue
-/// read from a reopened file copies as the same inline SMILES.
-pub(crate) fn in_canonical_order(d: &Doc) -> Doc {
+/// SMILES written of it does not depend on drawing order (was
+/// `in_canonical_order`), for each way of breaking ties between symmetric
+/// atoms, at most `budget`.
+fn canonical_variants(d: &Doc, budget: usize) -> Vec<Doc> {
     let n = d.atoms.len();
     let mut adj: Vec<Vec<(usize, u8)>> = vec![vec![]; n];
     for &crate::model::Bond(a, b, k) in &d.bonds {
@@ -1392,23 +1449,54 @@ pub(crate) fn in_canonical_order(d: &Doc) -> Doc {
             }
         }
     };
-    let mut rank = refine(d.atoms.iter().enumerate().map(|(i, a)| hash((&a.e, a.q, a.isotope, a.map, adj[i].len()))).collect());
+    let start = refine(d.atoms.iter().enumerate().map(|(i, a)| hash((&a.e, a.q, a.isotope, a.map, adj[i].len()))).collect());
     // Ties (symmetric atoms) are broken one at a time, smallest class
-    // first, and refined again: atoms of one orbit give the same SMILES
-    // whichever is picked.
-    while classes(&rank) < n {
+    // first, and refined again. Atoms of one orbit give the same SMILES
+    // without stereo whichever is picked; with stereo marks the pick can
+    // turn the text over, so each pick is explored (terminal atoms on one
+    // neighbour are interchangeable and explored once).
+    let mut finals: Vec<Vec<u64>> = vec![];
+    let mut stack = vec![start];
+    while let Some(rank) = stack.pop() {
+        // Refined when taken, so picks never explored cost nothing.
+        let rank = refine(rank);
+        if classes(&rank) == n {
+            finals.push(rank);
+            if finals.len() >= budget {
+                break;
+            }
+            continue;
+        }
         let mut count: HashMap<u64, usize> = HashMap::new();
         for r in &rank {
             *count.entry(*r).or_default() += 1
         }
         let tied = *rank.iter().filter(|r| count[*r] > 1).min().unwrap();
-        let pick = rank.iter().position(|r| *r == tied).unwrap();
-        rank[pick] = hash((tied, 1u8));
-        rank = refine(rank);
+        let members: Vec<usize> = (0..n).filter(|&i| rank[i] == tied).collect();
+        let same_parent = members.iter().all(|&i| adj[i].len() == 1 && adj[i][0].0 == adj[members[0]][0].0);
+        let picks = if same_parent { 1 } else { members.len().min(budget) };
+        // Depth first, the first pick explored first.
+        for &pick in members[..picks].iter().rev() {
+            let mut r = rank.clone();
+            r[pick] = hash((tied, 1u8));
+            stack.push(r);
+        }
     }
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| (rank[i], i));
-    let c = d.subset(&order);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for rank in finals {
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| (rank[i], i));
+        if seen.insert(order.clone()) {
+            out.push(ordered(d, &order));
+        }
+    }
+    out
+}
+
+/// `d` with atoms in `order`, bonds sorted by their atoms.
+fn ordered(d: &Doc, order: &[usize]) -> Doc {
+    let c = d.subset(order);
     let mut idx: Vec<usize> = (0..c.bonds.len()).collect();
     idx.sort_by_key(|&k| {
         let crate::model::Bond(a, b, _) = c.bonds[k];

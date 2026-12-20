@@ -358,7 +358,8 @@ fn longest_over_median(d: &Doc) -> f32 {
     l.last().unwrap() / l[l.len() / 2]
 }
 
-/// Verify-19 fix (`residue_export::tidy_small_rings`): Expand Residues and
+/// Verify-19 fix (`residue_export::tidy_small_rings`, now
+/// `expansion_layout::tidy`): Expand Residues and
 /// the export expansion drew a two-residue ring (cyclo(Gly-D-Ala)) as a
 /// zig-zag closed by one long bond; ChemDraw's engine reads that
 /// six-membered ring as a perspective drawing and its wedge as L-Ala.

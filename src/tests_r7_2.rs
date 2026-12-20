@@ -168,10 +168,9 @@ const REFERENCE: &[(&str, &str, &str, &str)] = &[
 /// failure is still caught.
 const NO_ROUND_TRIP: &[(&str, &str)] = &[
     // R8-5 fixed hydrogen, the mobile-H purines, the salts and the Burgess
-    // reagent (`inchi_check.rs`). Heme stays: the writer lists the
-    // porphyrin's meso double bonds in /b from the drawn geometry, and the
-    // drawing rebuilt from the InChI lists one more.
-    ("heme", "the /b layer of the rebuilt porphyrin has one more meso bond"),
+    // reagent (`inchi_check.rs`). Heme round-trips since R20-1: Clean Up
+    // keeps the side of a double bond drawn nearly straight, so the
+    // porphyrin rebuilt from the InChI no longer gains a meso /b bond.
 ];
 
 fn inchi_of(d: &Doc) -> String {

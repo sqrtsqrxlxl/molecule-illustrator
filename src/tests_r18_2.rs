@@ -81,7 +81,11 @@ fn cyclic_peptide_with_inline_residue_pastes_and_writes_the_monomer_form() {
     let chains = crate::biopoly::chains(&d);
     assert_eq!(chains.len(), 1);
     let back = helm(&d);
-    assert!(crate::inline_chain::same_helm(&back, &h) || back == "PEPTIDE1{G.[N([*:1])(C)[C@@H](CC(C)C)C(=O)[*:2]].A.F.L}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0", "{back}");
+    // The inline residue is written in Bondpaper's canonical spelling (since
+    // R20-S `C([C@H](N(C)[*:1])C([*:2])=O)C(C)C`), so the copy is compared
+    // as the molecule it builds, stereo included.
+    let inchi = |x: &str| crate::inchi::inchi(&crate::helm_build::structure(x, crate::monomers::global()).unwrap()).unwrap();
+    assert!(crate::inline_chain::same_helm(&back, &h) || (back.starts_with("PEPTIDE1{G.[") && back.ends_with("].A.F.L}$PEPTIDE1,PEPTIDE1,1:R1-5:R2$$$V2.0") && inchi(&back) == inchi(&h)), "{back}");
     assert_eq!(full_formula(&back), full_formula(&h));
     let xml = d.cdxml();
     assert!(xml.contains(r#"NodeType="Monomer""#) && !xml.contains(r#"NodeType="Nickname""#), "monomer form: {xml}");
