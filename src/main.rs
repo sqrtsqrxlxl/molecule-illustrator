@@ -909,3 +909,6 @@ mod tests_r23_0;
 // R23-1 (X9d): chains of inline residues only saved as monomer nodes.
 #[cfg(test)]
 mod tests_r23_1;
+// R24-0: Contract Residues of long protected chains is quick.
+#[cfg(test)]
+mod tests_r24_0;

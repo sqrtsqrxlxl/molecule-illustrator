@@ -943,7 +943,7 @@ fn recognize_with(d: &Doc, lib: &Library, ix: &Index, relaxed: bool, centres: &O
                 let residues: Vec<usize> = (0..d.atoms.len()).filter(|&i| crate::biopoly::is_residue(&d, i)).collect();
                 crate::residue_expand::configure(&mut x, &d, &origin, &residues);
                 let hints = Hints::of(&d, &origin, lib);
-                (x, Some(hints))
+                (std::borrow::Cow::Owned(x), Some(hints))
             }
             None => (d, None),
         }
@@ -1701,6 +1701,75 @@ pub(crate) fn inline_smiles(d: &Doc, atoms: &[usize], ends: &[(usize, u8)]) -> O
 /// copied before and after a resave gave `[C@@H]…[C@@H]` and `[C@H]…[C@H]`.
 /// Every pick is tried (up to 16 orders) and the smallest text is kept.
 pub(crate) fn canonical_smiles(d: &Doc) -> Result<String> {
+    // R24-0: the same residue is written again by every reading of a
+    // drawing (Contract Residues reads a protected chain several times, and
+    // its residues repeat), so the text of a drawing of plain atoms is kept
+    // by its exact contents: a hash of its whole `Debug` text (positions to
+    // the bit, -0.0 apart from 0.0, every field), streamed into the hasher
+    // (a large text allocated per reading was slow when the heap is busy),
+    // and the drawing itself, which must be equal (`==`) too.
+    if crate::stereo::reference() || !d.atoms.iter().all(|a| a.e == "*" || crate::model::element(&a.e).is_some()) {
+        return canonical_smiles_of(d);
+    }
+    let key = {
+        use std::fmt::Write as _;
+        struct Text(std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for Text {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut t = Text(Default::default());
+        let _ = write!(t, "{d:?}");
+        t.0.finish()
+    };
+    let seen = SEEN.with(|s| s.borrow().get(&key).and_then(|v| v.iter().find(|x| x.0 == *d).map(|x| x.1.clone())));
+    if let Some(r) = seen {
+        return r;
+    }
+    let r = canonical_smiles_of(d);
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() >= 1024 {
+            s.clear()
+        }
+        // Review-24: a drawing that is not `==` to itself (a NaN
+        // coordinate) is never found, so each reading added another copy
+        // under its key, past the 1024 keys: the list of a key is bounded.
+        let v = s.entry(key).or_default();
+        if v.len() >= 4 {
+            v.clear()
+        }
+        v.push((d.clone(), r.clone()))
+    });
+    r
+}
+
+/// The number of drawings [`canonical_smiles`] remembers on this thread
+/// (tests).
+#[cfg(test)]
+pub(crate) fn smiles_remembered() -> usize {
+    SEEN.with(|s| s.borrow().values().map(Vec::len).sum())
+}
+
+/// Drawings and their [`canonical_smiles`] by the hash of their `Debug`
+/// text.
+type Written = HashMap<u64, Vec<(Doc, Result<String>)>>;
+
+thread_local! {
+    /// [`canonical_smiles`] by the exact contents of the drawing (R24-0).
+    static SEEN: std::cell::RefCell<Written> = Default::default();
+}
+
+/// Forgets the texts [`canonical_smiles`] remembered (tests).
+#[cfg(test)]
+pub(crate) fn forget_smiles() {
+    SEEN.with(|s| s.borrow_mut().clear())
+}
+
+/// [`canonical_smiles`] without the memo.
+fn canonical_smiles_of(d: &Doc) -> Result<String> {
     let mut best: Option<String> = None;
     let mut err = None;
     // Only marks can differ between the orders: a drawing with no wedge and

@@ -514,10 +514,12 @@ fn built_part(d: &Doc, atoms: &[usize]) -> Option<Doc> {
 /// The drawing Copy As HELM and Contract Residues read: every part made
 /// only of contracted library residues is replaced by its full-atom
 /// structure built from the monomers (so stereocentres are the monomers'
-/// own); the rest is left as it is. Parts stay in drawing order.
-pub fn for_helm(d: &Doc) -> Doc {
+/// own); the rest is left as it is. Parts stay in drawing order. A drawing
+/// with no library residue is lent as it is (R24-0: copying it for every
+/// reading was slow when the heap is busy).
+pub fn for_helm(d: &Doc) -> std::borrow::Cow<'_, Doc> {
     if !d.atoms.iter().any(|a| monomer_of(&a.e).is_some()) {
-        return d.clone();
+        return std::borrow::Cow::Borrowed(d);
     }
     let groups = d.groups();
     let built: Vec<Option<Doc>> = groups
@@ -525,7 +527,7 @@ pub fn for_helm(d: &Doc) -> Doc {
         .map(|g| if g.iter().any(|&i| biopoly::is_residue(d, i)) { built_part(d, g) } else { None })
         .collect();
     if built.iter().all(Option::is_none) {
-        return d.clone();
+        return std::borrow::Cow::Borrowed(d);
     }
     let mut out = Doc::default();
     for (g, b) in groups.iter().zip(built) {
@@ -540,7 +542,7 @@ pub fn for_helm(d: &Doc) -> Doc {
             }
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Expand Residues through the monomer library: the chain's whole part is

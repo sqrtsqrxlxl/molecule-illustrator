@@ -287,8 +287,9 @@ struct Branch {
     order: u8,
 }
 
-/// The branches of `d` with the shape `s`.
-fn branches(d: &Doc, s: &Shape) -> Vec<Branch> {
+/// The neighbours of each atom of `d` for [`branches`] (R24-0: once per
+/// drawing read, not once per shape tried; the same lists).
+fn neighbours(d: &Doc) -> Vec<Vec<usize>> {
     let mut nb: Vec<Vec<usize>> = vec![vec![]; d.atoms.len()];
     for b in &d.bonds {
         if b.0 < d.atoms.len() && b.1 < d.atoms.len() && b.0 != b.1 {
@@ -296,6 +297,11 @@ fn branches(d: &Doc, s: &Shape) -> Vec<Branch> {
             nb[b.1].push(b.0);
         }
     }
+    nb
+}
+
+/// The branches of `d` with the shape `s`.
+fn branches(d: &Doc, nb: &[Vec<usize>], s: &Shape) -> Vec<Branch> {
     let mut out = vec![];
     for b in &d.bonds {
         for (u, v) in [(b.0, b.1), (b.1, b.0)] {
@@ -562,11 +568,12 @@ fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, m
     if places.is_empty() && found.is_empty() {
         return None;
     }
+    // `sub.subset(&keep)` and its neighbour lists, for that `keep`.
+    let mut drawn: Option<(Vec<usize>, Doc, Vec<Vec<usize>>)> = None;
     for &(k, n) in &places {
         if now.get(k)?.get(n).is_none_or(|e| !inline(e)) {
             continue;
         }
-        let cur = sub.subset(&keep);
         let mut done = None;
         let sets = if peel_only { vec![] } else { shapes(&now[k][n].id) };
         // The largest monomer that fits in the residue has its group where
@@ -577,7 +584,15 @@ fn attempt(sub: &Doc, at: V, display: &BioDisplay, step: f32, peel_only: bool, m
             continue;
         }
         'shapes: for set in sets.into_iter().filter(|set| set.iter().all(|s| s.fits)) {
-            let lists: Vec<Vec<Branch>> = set.iter().map(|s| branches(&cur, s)).collect();
+            // R24-0: the drawing left (and its neighbour lists) is made
+            // once for every place and shape until an answer changes it.
+            if drawn.as_ref().is_none_or(|c| c.0 != keep) {
+                let cur = sub.subset(&keep);
+                let nb = neighbours(&cur);
+                drawn = Some((keep.clone(), cur, nb));
+            }
+            let (_, cur, nb) = drawn.as_ref()?;
+            let lists: Vec<Vec<Branch>> = set.iter().map(|s| branches(cur, nb, s)).collect();
             if lists.iter().any(Vec::is_empty) {
                 continue;
             }

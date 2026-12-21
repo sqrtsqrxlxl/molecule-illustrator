@@ -9264,7 +9264,10 @@ fn review18_protected_side_chains_never_change_the_molecule() {
 /// 4.3 s to copy and 12.9 s to right-click (1.7 s and 5.0 s after round 18;
 /// 3.15 s and 8.4 s by round 21, when the reading rebuilt every piece per
 /// trial cut and Contract Residues read the chain twice; 0.72 s and 1.65 s
-/// since R22-0).
+/// since R22-0, and more than 10 s under the R23 fuzz run; 0.15 s and
+/// 0.42 s since R24-0, which shares the CIP digraphs of a drawing's
+/// centres, remembers each residue's canonical SMILES and makes few large
+/// allocations).
 #[test]
 fn review18_long_protected_chains_stay_quick() {
     crate::monomer_libs::reset_test_state();
@@ -9290,9 +9293,14 @@ fn review18_long_protected_chains_stay_quick() {
             e.bio_contract();
             assert!(e.error.is_none(), "n={n}: {:?}", e.error);
             assert_eq!(r18_inchi(&e.doc), want, "n={n}");
-            // (Alone, protected, R22-0: 0.05 / 0.30 / 0.72 s to copy and
-            // 1.2 / 1.6 / 1.65 s for the menu at n = 40 / 120 / 200; the
-            // limits leave room for a loaded machine running the whole suite.)
+            // (Alone, protected, R24-0: 0.03 / 0.10 / 0.15 s to copy and
+            // 0.17 / 0.30 / 0.42 s for the menu at n = 40 / 120 / 200, from
+            // 0.05 / 0.30 / 0.72 s and 1.2 / 1.6 / 1.65 s at R22-0; the
+            // limits leave room for a loaded machine running the whole suite,
+            // where every allocation of 16 KB or more is slow: in the fuzz
+            // run's first minutes the menu took 0.74 / 1.56 / 2.21 s at
+            // n = 10 / 40 / 120, from 1.8 / 3.3 / 22 s before R24-0 cut
+            // those allocations.)
             assert!(th < 6., "n={n}: Copy As HELM {th:.2} s");
             assert!(tc < 4. + n as f32 * 0.05, "n={n}: contractable {tc:.2} s");
         }
@@ -11780,5 +11788,133 @@ fn review23_far_drawings_are_still_laid_out() {
     }
     for (p, median) in [(vec2(1e30, 0.), 14.4f32), (vec2(0., -1e12), 14.4), (vec2(2e8, 0.), 14.4), (vec2(1e9, 0.), 50.)] {
         assert!(!r(p, median), "{p:?} {median}");
+    }
+}
+
+/// Review of round 24 (R24-0): the CIP digraphs shared between a drawing's
+/// centres, the remembered canonical SMILES of residues and the defined
+/// centres read without writing the InChI layers change no output. Random
+/// drawings (`tests_r24_0::drawing`: protected, inline, capped, cyclic and
+/// long chains, groups drawn on residues and expanded, chains pasted with
+/// labels, chains beside small molecules and cages, random ring-rich graphs
+/// with wedges, some moved or cut) give the same stereo perception, Copy As
+/// HELM, canonical SMILES and Contract Residues (the document to the bit,
+/// or its message; of everything and of a right-click's atoms) as the
+/// reference mode, twice in a row (the second time from what the first
+/// remembered). `FUZZ_R24_0` sets the rounds (120 by default).
+#[test]
+fn review24_contract_shortcuts_change_nothing() {
+    let rounds: usize = std::env::var("FUZZ_R24_0").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    crate::monomer_libs::reset_test_state();
+    let mut r = crate::tests_r24_0::Rng24(0x2424_f022);
+    let (mut contracted, mut chains, mut atoms) = (0, 0, 0);
+    for round in 0..rounds {
+        let (d, part) = crate::tests_r24_0::drawing(&mut r);
+        let slow = crate::stereo::with_reference(true, || crate::tests_r24_0::outputs(&d, &part));
+        let fast = crate::stereo::with_reference(false, || {
+            let once = crate::tests_r24_0::outputs(&d, &part);
+            let again = crate::tests_r24_0::outputs(&d, &part);
+            assert!(once == again, "round {round}: a second reading differs");
+            once
+        });
+        if fast != slow {
+            let at = fast.iter().zip(&slow).position(|(a, b)| a != b);
+            panic!("round {round} ({} atoms): output {at:?} differs from the reference:\n{:?}\n{:?}", d.atoms.len(), at.map(|k| &fast[k]), at.map(|k| &slow[k]));
+        }
+        contracted += usize::from(!fast[3].starts_with("Err"));
+        chains += usize::from(fast[4] == "true");
+        atoms += d.atoms.len();
+    }
+    eprintln!("review-24: {rounds} drawings ({atoms} atoms), {contracted} contracted, {chains} to chains, all as the reference");
+    crate::monomer_libs::reset_test_state();
+    assert!(rounds < 50 || contracted * 4 > rounds, "{contracted} of {rounds}");
+}
+
+/// Review of round 24: `helm_extra::contractable` (whether the context
+/// menu offers Contract Residues, remembered because the menu is laid out
+/// every frame) remembered its answer by the elements, charges, isotopes
+/// and bonds of the atoms only. A drawing asked about after another that
+/// differs only in an explicit H count, a radical, an atom moved, or a bond
+/// from the atoms to one left out of them got the other drawing's answer
+/// (312 of 600 such pairs on five chains: the menu offered Contract
+/// Residues on a chain bonded to an atom outside the selection, where it
+/// then fails with "needs the whole chain"). Each answer is now the one
+/// Contract Residues gives that drawing.
+#[test]
+fn review24_contract_menu_answers_for_the_drawing_asked_about() {
+    crate::monomer_libs::reset_test_state();
+    let actual = |d: &Doc, atoms: &[usize]| {
+        let mut t = d.clone();
+        crate::biopoly::contract(&mut t, atoms).is_ok() && !crate::biopoly::chains(&t).is_empty()
+    };
+    let helms = ["PEPTIDE1{A.G.S.L}$$$$V2.0", "PEPTIDE1{A.C.G.C}$PEPTIDE1,PEPTIDE1,2:R3-4:R3$$$V2.0", "RNA1{R(A)P.R(C)P.R(G)}$$$$V2.0"];
+    let mut asked = 0;
+    for h in helms {
+        let d = crate::helm_build::structure(h, crate::monomers::global()).unwrap();
+        let all: Vec<usize> = (0..d.atoms.len()).collect();
+        assert!(crate::helm_extra::contractable(&d, &all), "{h}");
+        // The chain bonded to an atom left out of the atoms asked about.
+        let mut out = d.clone();
+        let x = out.add(out.atoms[0].p + vec2(0., 40.), "C");
+        out.link(0, x, 1);
+        assert!(crate::helm_extra::contractable(&d, &all));
+        assert!(!crate::helm_extra::contractable(&out, &all), "{h}: bonded to an atom left out");
+        assert!(!actual(&out, &all));
+        for i in 0..d.atoms.len() {
+            let mut variants = vec![];
+            for k in 0..4 {
+                let mut v = d.clone();
+                match k {
+                    0 => v.atoms[i].fixed_h = Some(0),
+                    1 => v.atoms[i].fixed_h = Some(3),
+                    2 => v.atoms[i].radical = crate::atoms::Radical::Doublet,
+                    _ => v.atoms[i].p.x += 300.,
+                }
+                variants.push(v);
+            }
+            for v in variants {
+                // The plain chain first, so a key that misses the change
+                // finds its answer.
+                assert!(crate::helm_extra::contractable(&d, &all));
+                assert_eq!(crate::helm_extra::contractable(&v, &all), actual(&v, &all), "{h}, atom {i}: {:?}", v.atoms[i]);
+                asked += 1;
+            }
+        }
+    }
+    assert!(asked > 100);
+    crate::monomer_libs::reset_test_state();
+}
+
+/// Review of round 24: the canonical SMILES R24-0 remembers per drawing
+/// (`helm_read::canonical_smiles`) is found by the drawing's `Debug` text
+/// and `==`. A drawing with a NaN coordinate is never `==` to itself, so
+/// each reading of it added another copy under the same key, without end
+/// (the memo is cleared by its number of keys): 20 000 readings took 6.2 s
+/// and kept 20 000 drawings. A key now keeps at most four drawings, and
+/// the text is the same every time.
+#[test]
+fn review24_remembered_smiles_stay_bounded() {
+    let mut d = Doc::from_smiles("C[C@H](N)C(=O)O").unwrap();
+    d.atoms[0].p.x = f32::NAN;
+    let first = crate::helm_read::canonical_smiles(&d);
+    for _ in 0..2000 {
+        assert_eq!(crate::helm_read::canonical_smiles(&d), first);
+    }
+    let kept = crate::helm_read::smiles_remembered();
+    assert!(kept < 50, "{kept} drawings remembered");
+    // Twins that differ by one ulp or the sign of a zero are not each
+    // other's answer: each is the text written without the memo.
+    let mut a = Doc::from_smiles("C[C@H](N)C(=O)O").unwrap();
+    a.bonds.iter_mut().find(|b| b.2 == 1).unwrap().2 = 4;
+    a.atoms[0].p.x = 0.0;
+    let mut b = a.clone();
+    b.atoms[0].p.x = -0.0;
+    let mut c = a.clone();
+    c.atoms[1].p.y = f32::from_bits(c.atoms[1].p.y.to_bits() + 1);
+    let fresh: Vec<_> = [&a, &b, &c].iter().map(|x| crate::stereo::with_reference(true, || crate::helm_read::canonical_smiles(x))).collect();
+    for _ in 0..2 {
+        for (x, want) in [&a, &b, &c].iter().zip(&fresh) {
+            assert_eq!(&crate::helm_read::canonical_smiles(x), want);
+        }
     }
 }

@@ -147,8 +147,32 @@ impl Doc {
         out
     }
     pub fn subset(&self, ids: &[usize]) -> Doc {
-        let mut doc = Doc::default();
-        let mut index = vec![None; self.atoms.len()];
+        // R24-0: the index of a large drawing is a large allocation, and
+        // Contract Residues takes hundreds of small parts of one; the
+        // thread's index is reused, all `None` between calls (a call made
+        // inside this one finds none and makes its own).
+        thread_local! {
+            static INDEX: std::cell::Cell<Vec<Option<usize>>> = const { std::cell::Cell::new(Vec::new()) };
+        }
+        // (The atoms' list made at its size: grown by doubling, the list
+        // of a large part was made again several times.)
+        let doc = Doc {
+            atoms: Vec::with_capacity(ids.len()),
+            ..Doc::default()
+        };
+        let mut index = INDEX.with(|c| c.take());
+        index.truncate(self.atoms.len());
+        index.resize(self.atoms.len(), None);
+        let doc = self.subset_with(ids, &mut index, doc);
+        for &i in ids {
+            index[i] = None
+        }
+        if index.capacity() <= 1 << 20 {
+            INDEX.with(|c| c.set(index));
+        }
+        doc
+    }
+    fn subset_with(&self, ids: &[usize], index: &mut [Option<usize>], mut doc: Doc) -> Doc {
         for &i in ids {
             index[i] = Some(doc.atoms.len());
             doc.atoms.push(self.atoms[i].clone())
@@ -161,9 +185,9 @@ impl Doc {
                 }
             }
         }
-        crate::aromatic::copy_circles(self, &index, &mut doc);
-        crate::attach::copy(self, &index, &mut doc);
-        crate::residue_labels::copy(self, &index, &mut doc);
+        crate::aromatic::copy_circles(self, index, &mut doc);
+        crate::attach::copy(self, index, &mut doc);
+        crate::residue_labels::copy(self, index, &mut doc);
         doc
     }
 }

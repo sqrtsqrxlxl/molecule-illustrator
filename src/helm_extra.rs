@@ -380,22 +380,37 @@ fn may_contract(d: &Doc, atoms: &[usize]) -> bool {
         })
 }
 
-/// Whether Contract Residues succeeds on `atoms`, remembered per structure
+/// Whether Contract Residues succeeds on `atoms`, remembered per drawing
 /// (the context menu is laid out every frame).
+///
+/// Review-24: the answer was remembered by the elements, charges, isotopes
+/// and bonds of `atoms` only, so a drawing that differs in anything else
+/// Contract Residues reads (an explicit H count, a radical, an atom moved
+/// onto another, a bond from the selection to an atom left out of it, the
+/// monomer library) got the answer of the drawing asked about before it:
+/// the menu offered Contract Residues where it then failed, or hid it
+/// where it works. The key is now the whole drawing (its `Debug` text,
+/// streamed into the hasher), the atoms and the library.
 pub fn contractable(d: &Doc, atoms: &[usize]) -> bool {
     use std::hash::{Hash, Hasher};
     if !may_contract(d, atoms) {
         return false;
     }
-    let sub = d.subset(atoms);
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for a in &sub.atoms {
-        (&a.e, a.q, a.isotope).hash(&mut h);
-    }
-    for b in &sub.bonds {
-        (b.0, b.1, b.2).hash(&mut h);
-    }
-    let key = h.finish();
+    let key = {
+        use std::fmt::Write as _;
+        struct Text(std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for Text {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut t = Text(Default::default());
+        let _ = write!(t, "{d:?}");
+        atoms.hash(&mut t.0);
+        crate::monomers::library_key(crate::monomers::global()).hash(&mut t.0);
+        t.0.finish()
+    };
     thread_local! {
         static SEEN: std::cell::RefCell<HashMap<u64, bool>> = Default::default();
     }

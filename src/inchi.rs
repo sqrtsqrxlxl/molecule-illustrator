@@ -1722,10 +1722,22 @@ struct Part {
     defined: Vec<usize>,
 }
 
-fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part {
-    *protons += normalize_charges(&mut m);
-    let groups = tautomer_groups(&m);
-    let canon = canonicalize(&m, &groups);
+/// What a component's layers and its defined centres are read from: the
+/// component with its charges normalised, its tautomer groups, canonical
+/// numbering and the numberings equivalent to it, and its stereo elements
+/// (main layer, settled).
+struct Core {
+    groups: Vec<Vec<usize>>,
+    canon: Canon,
+    all: Vec<Vec<usize>>,
+    nums: Vec<Vec<u32>>,
+    st: StereoSet,
+}
+
+fn core(d: &Doc, m: &mut Mol, protons: &mut i32, notes: &mut Vec<String>) -> Core {
+    *protons += normalize_charges(m);
+    let groups = tautomer_groups(m);
+    let canon = canonicalize(m, &groups);
     let n = m.n();
     let numbering = |order: &[usize]| {
         let mut num = vec![0u32; n];
@@ -1737,10 +1749,54 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     let mut all = vec![canon.order.clone()];
     all.extend(canon.equivalent.iter().cloned());
     let nums: Vec<Vec<u32>> = all.iter().map(|o| numbering(o)).collect();
-    let num = nums[0].clone();
     let orbit = orbits(n, &all, &canon.twin);
-    let mut st = stereo_elements(d, &m, &groups, &orbit, &canon.twin, notes, false);
-    settle(d, &m, &nums, &mut st);
+    let mut st = stereo_elements(d, m, &groups, &orbit, &canon.twin, notes, false);
+    settle(d, m, &nums, &mut st);
+    Core { groups, canon, all, nums, st }
+}
+
+/// The isotopic layer's stereo elements (settled) and the numberings they
+/// are read in, for a component with isotopes: the numberings that keep
+/// the smallest isotopic layer `iso`. None without isotopes or numberings.
+fn iso_core(d: &Doc, m: &Mol, c: &Core, iso: &[(u32, Option<i32>, i32, i32)], notes: &mut Vec<String>) -> Option<(Vec<Vec<u32>>, StereoSet)> {
+    if !(m.iso.iter().any(|&x| x != 0) || m.hiso.iter().any(|h| *h != [0, 0])) {
+        return None;
+    }
+    let keep: Vec<usize> = (0..c.nums.len()).filter(|&k| isotope_items(m, &c.nums[k]) == iso).collect();
+    let iso_all: Vec<Vec<usize>> = keep.iter().map(|&k| c.all[k].clone()).collect();
+    let iso_nums: Vec<Vec<u32>> = keep.iter().map(|&k| c.nums[k].clone()).collect();
+    if iso_all.is_empty() {
+        return None;
+    }
+    let iso_orbit = orbits(m.n(), &iso_all, &c.canon.twin);
+    let mut ist = stereo_elements(d, m, &c.groups, &iso_orbit, &c.canon.twin, notes, true);
+    settle(d, m, &iso_nums, &mut ist);
+    Some((iso_nums, ist))
+}
+
+/// The drawing atoms of a component's defined centres, both layers: what
+/// [`part`] lists as `defined`, without writing its layers (R24-0: the
+/// parities over every equivalent numbering were most of the time
+/// `defined_centres` took on a trityl group, 48 numberings).
+fn part_defined(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Vec<usize> {
+    let c = core(d, &mut m, protons, notes);
+    let iso = c.nums.iter().map(|num| isotope_items(&m, num)).min().unwrap_or_else(|| isotope_items(&m, &c.nums[0]));
+    let mut defined: Vec<usize> = c.st.centres.iter().filter(|x| x.1 == DEFINED).map(|x| m.src[x.0]).collect();
+    if let Some((_, ist)) = iso_core(d, &m, &c, &iso, notes) {
+        for x in &ist.centres {
+            if x.1 == DEFINED && !defined.contains(&m.src[x.0]) {
+                defined.push(m.src[x.0])
+            }
+        }
+    }
+    defined
+}
+
+fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part {
+    let c = core(d, &mut m, protons, notes);
+    let Core { groups, canon, nums, st, .. } = &c;
+    let n = m.n();
+    let num = nums[0].clone();
     let plain = st.centres.is_empty() && st.bonds.is_empty() && m.iso.iter().all(|&x| x == 0);
     if !canon.complete && !plain {
         notes.push("highly symmetric stereo or isotope structures".into())
@@ -1749,7 +1805,7 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     // the structure and its mirror image.
     let pick = |invert: bool| {
         nums.iter()
-            .map(|num| parities(d, &m, num, &st, invert))
+            .map(|num| parities(d, &m, num, st, invert))
             .min_by_key(parity_key)
             .unwrap()
     };
@@ -1781,31 +1837,23 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
     // isotopes telling ligands apart (a CHD centre, a CH3 against a CD3
     // or 13CH3), over the numberings that keep the isotopic layer.
     let mut iso_layer = (String::new(), String::new(), None);
-    if m.iso.iter().any(|&x| x != 0) || m.hiso.iter().any(|h| *h != [0, 0]) {
-        let keep: Vec<usize> = (0..nums.len()).filter(|&k| isotope_items(&m, &nums[k]) == iso).collect();
-        let iso_all: Vec<Vec<usize>> = keep.iter().map(|&k| all[k].clone()).collect();
-        let iso_nums: Vec<Vec<u32>> = keep.iter().map(|&k| nums[k].clone()).collect();
-        if !iso_all.is_empty() {
-            let iso_orbit = orbits(n, &iso_all, &canon.twin);
-            let mut ist = stereo_elements(d, &m, &groups, &iso_orbit, &canon.twin, notes, true);
-            settle(d, &m, &iso_nums, &mut ist);
-            let ipick = |invert: bool| iso_nums.iter().map(|num| parities(d, &m, num, &ist, invert)).min_by_key(parity_key).unwrap();
-            let (actual, mirror) = (ipick(false), ipick(true));
-            let chiral = actual.1.iter().any(|c| c.1 != UNDEFINED);
-            let (ishown, iflag) = if !chiral || parity_key(&actual) == parity_key(&mirror) {
-                (actual, None)
-            } else if parity_key(&actual) < parity_key(&mirror) {
-                (actual, Some(0))
-            } else {
-                (mirror, Some(1))
-            };
-            for c in &ist.centres {
-                if c.1 == DEFINED && !defined.contains(&m.src[c.0]) {
-                    defined.push(m.src[c.0])
-                }
+    if let Some((iso_nums, ist)) = iso_core(d, &m, &c, &iso, notes) {
+        let ipick = |invert: bool| iso_nums.iter().map(|num| parities(d, &m, num, &ist, invert)).min_by_key(parity_key).unwrap();
+        let (actual, mirror) = (ipick(false), ipick(true));
+        let chiral = actual.1.iter().any(|c| c.1 != UNDEFINED);
+        let (ishown, iflag) = if !chiral || parity_key(&actual) == parity_key(&mirror) {
+            (actual, None)
+        } else if parity_key(&actual) < parity_key(&mirror) {
+            (actual, Some(0))
+        } else {
+            (mirror, Some(1))
+        };
+        for c in &ist.centres {
+            if c.1 == DEFINED && !defined.contains(&m.src[c.0]) {
+                defined.push(m.src[c.0])
             }
-            iso_layer = (b_text(&ishown), t_text(&ishown), iflag);
         }
+        iso_layer = (b_text(&ishown), t_text(&ishown), iflag);
     }
     let mut hv = vec![0; n];
     for a in 0..n {
@@ -1818,7 +1866,7 @@ fn part(d: &Doc, mut m: Mol, protons: &mut i32, notes: &mut Vec<String>) -> Part
         ct: linear_ct(&m, &num),
         hv,
         c: connections(&m, &num),
-        h: hydrogens(&m, &num, &groups),
+        h: hydrogens(&m, &num, groups),
         q: m.q.iter().sum(),
         b: b_text(&shown),
         t: t_text(&shown),
@@ -1877,7 +1925,11 @@ pub(crate) fn defined_centres(d: &Doc) -> Vec<usize> {
     }
     let mut notes = vec![];
     let Ok((comps, mut protons)) = components(&p, &mut notes) else { return vec![] };
-    let mut out: Vec<usize> = comps.into_iter().flat_map(|m| part(&p, m, &mut protons, &mut notes).defined).collect();
+    let mut out: Vec<usize> = if crate::stereo::reference() {
+        comps.into_iter().flat_map(|m| part(&p, m, &mut protons, &mut notes).defined).collect()
+    } else {
+        comps.into_iter().flat_map(|m| part_defined(&p, m, &mut protons, &mut notes)).collect()
+    };
     out.sort_unstable();
     out
 }

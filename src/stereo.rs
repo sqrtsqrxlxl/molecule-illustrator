@@ -36,6 +36,7 @@ use crate::{
 };
 use eframe::egui::{Color32, Ui, Vec2 as V};
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 /// A substituent of a stereo unit: a drawn atom, an implicit hydrogen or
 /// the lone pair of a three-coordinate S, Se, P or As centre.
@@ -58,10 +59,11 @@ pub struct Stereo {
 }
 
 /// Node of the hierarchical digraph. Children are kept sorted, highest first.
+/// Subtrees are shared (R24-0, see [`Graph::build`]).
 struct Node {
     z: u16,
     m: u16,
-    kids: Vec<Node>,
+    kids: Vec<Rc<Node>>,
 }
 
 fn by_z(n: &Node) -> u16 {
@@ -85,7 +87,7 @@ fn compare_rule(a: &Node, b: &Node, key: fn(&Node) -> u16) -> Ordering {
             let kx = x.map_or(&[][..], |n| &n.kids[..]);
             let ky = y.map_or(&[][..], |n| &n.kids[..]);
             for i in 0..kx.len().max(ky.len()) {
-                let (p, q) = (kx.get(i), ky.get(i));
+                let (p, q) = (kx.get(i).map(|n| &**n), ky.get(i).map(|n| &**n));
                 // Missing positions are phantom atoms (atomic number 0).
                 let o = p.map_or(0, key).cmp(&q.map_or(0, key));
                 if o != Ordering::Equal {
@@ -110,9 +112,129 @@ struct Graph {
     m: Vec<u16>,
     /// Centres whose fourth ligand is a lone pair.
     lp: Vec<bool>,
+    /// Per atom, whether the bond to each neighbour (as `adj` lists them)
+    /// is a bridge: in no ring, and the only bond between the two atoms.
+    bridge: Vec<Vec<bool>>,
+    /// Digraphs of [`Graph::build`] from `at` reached across a bridge from
+    /// `from`, with the budget each took: (at, from) → (tree, budget).
+    memo: std::cell::RefCell<Shared>,
+    /// Whether trees are shared (not in reference mode).
+    share: bool,
+    /// Distances and queue of [`Graph::ring_size`], kept between calls
+    /// (all distances unset between calls).
+    scratch: std::cell::RefCell<(Vec<usize>, Vec<usize>)>,
+}
+
+/// Trees reached across a bridge: (at, from) → (tree, budget it took).
+type Shared = std::collections::HashMap<(usize, usize), (Rc<Node>, usize)>;
+
+/// Per atom of `adj`, whether its bond to each listed neighbour is a bridge
+/// (Tarjan's low links, without recursion; two bonds between one pair of
+/// atoms are a ring of two).
+fn bridges(adj: &[Vec<(usize, u8)>]) -> Vec<Vec<bool>> {
+    let n = adj.len();
+    let mut out: Vec<Vec<bool>> = adj.iter().map(|v| vec![false; v.len()]).collect();
+    let (mut tin, mut low) = (vec![usize::MAX; n], vec![0usize; n]);
+    let mut timer = 0;
+    for s in 0..n {
+        if tin[s] != usize::MAX {
+            continue;
+        }
+        tin[s] = timer;
+        low[s] = timer;
+        timer += 1;
+        // (atom, position in adj of the bond it was reached by, next position).
+        let mut stack: Vec<(usize, usize, usize)> = vec![(s, usize::MAX, 0)];
+        while let Some(top) = stack.last_mut() {
+            let (v, via) = (top.0, top.1);
+            if top.2 < adj[v].len() {
+                let k = top.2;
+                top.2 += 1;
+                // The bond back to the parent (that one bond, not a second
+                // bond between the same atoms).
+                let parent = stack.len() >= 2 && k == via;
+                if parent {
+                    continue;
+                }
+                let u = adj[v][k].0;
+                if tin[u] == usize::MAX {
+                    tin[u] = timer;
+                    low[u] = timer;
+                    timer += 1;
+                    // Position of this bond in u's list: the matching entry
+                    // (the bonds are pushed on both ends in the same order).
+                    let back = position_back(adj, v, k, u);
+                    stack.push((u, back, 0));
+                } else {
+                    low[v] = low[v].min(tin[u]);
+                }
+            } else {
+                stack.pop();
+                if let Some(&(p, _, pk)) = stack.last() {
+                    low[p] = low[p].min(low[v]);
+                    if low[v] > tin[p] {
+                        // The bond p–v (p's entry pk - 1, and v's `via`).
+                        out[p][pk - 1] = true;
+                        if via != usize::MAX {
+                            out[v][via] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The position in `adj[u]` of the bond listed at `adj[v][k]`: the entries
+/// for `v` in `adj[u]` and for `u` in `adj[v]` come in the same order.
+fn position_back(adj: &[Vec<(usize, u8)>], v: usize, k: usize, u: usize) -> usize {
+    let nth = adj[v][..k].iter().filter(|e| e.0 == u).count();
+    adj[u].iter().enumerate().filter(|(_, e)| e.0 == v).nth(nth).map_or(usize::MAX, |(i, _)| i)
 }
 
 const BUDGET: usize = 6000;
+
+#[cfg(test)]
+thread_local! {
+    /// Reference mode (`with_reference`): the R24-0 shortcuts are off.
+    static REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Shared trees used, shared trees the budget left could not cover, and
+    /// trees the budget cut short (tests: which paths a drawing took).
+    pub(crate) static COUNTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+#[cfg(test)]
+fn count(k: usize) {
+    COUNTS.with(|c| {
+        let mut v = c.get();
+        v[k] += 1;
+        c.set(v)
+    })
+}
+
+/// Whether the R24-0 shortcuts are off (tests only).
+pub(crate) fn reference() -> bool {
+    #[cfg(test)]
+    return REFERENCE.with(|r| r.get());
+    #[cfg(not(test))]
+    false
+}
+
+/// Runs `f` with, when `on`, every digraph built whole for each centre,
+/// every canonical SMILES written again (`crate::helm_read::canonical_smiles`)
+/// and `crate::inchi::defined_centres` read through the whole InChI layers,
+/// as before R24-0, to check that the shortcuts change nothing. The
+/// remembered texts are forgotten before and after.
+#[cfg(test)]
+pub fn with_reference<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    crate::helm_read::forget_smiles();
+    let was = REFERENCE.with(|r| r.replace(on));
+    let out = f();
+    REFERENCE.with(|r| r.set(was));
+    crate::helm_read::forget_smiles();
+    out
+}
 
 impl Graph {
     fn new(doc: &Doc) -> Self {
@@ -146,33 +268,63 @@ impl Graph {
             }
         }
         let lp = vec![false; n];
-        let mut g = Self { adj, h, z, m, lp };
+        let bridge = bridges(&adj);
+        let mut g = Self { adj, h, z, m, lp, bridge, memo: Default::default(), share: !reference(), scratch: Default::default() };
         for i in 0..n {
             g.lp[i] = lone_pair_centre(doc, &g, i)
         }
         g
     }
-    fn duplicate(&self, i: usize) -> Node {
-        Node {
+    fn duplicate(&self, i: usize) -> Rc<Node> {
+        Rc::new(Node {
             z: self.z[i],
             m: self.m[i],
             kids: vec![],
-        }
+        })
     }
-    fn build(&self, at: usize, from: usize, path: &mut Vec<usize>, budget: &mut usize) -> Node {
-        let mut node = self.duplicate(at);
-        if *budget == 0 {
-            return node;
+    /// The digraph from `at` (reached from `from`); `path[a]` is true for
+    /// the atoms on the path from the root (R24-0: a flag per atom instead
+    /// of a scan of the path, which made perceiving a long chain's centres
+    /// quadratic in its length; the same tree).
+    ///
+    /// Reached across a bridge (`via`: the position of `from` in `at`'s
+    /// list, `usize::MAX` for none), the tree holds only atoms on `at`'s
+    /// side, none of them on the path, so it is the same from every root:
+    /// it is built once per drawing and shared (R24-0: each centre of a long
+    /// chain built the whole chain again). A shared tree is used only when
+    /// the budget left covers what building it took, so a tree the budget
+    /// would cut short is still built and cut as before.
+    fn build(&self, at: usize, from: usize, via: usize, path: &mut [bool], budget: &mut usize) -> Rc<Node> {
+        let shared = self.share && via != usize::MAX && self.bridge[at][via];
+        if shared {
+            if let Some((t, took)) = self.memo.borrow().get(&(at, from)) {
+                if *budget >= *took {
+                    #[cfg(test)]
+                    count(0);
+                    *budget -= took;
+                    return t.clone();
+                }
+                #[cfg(test)]
+                count(1);
+            }
         }
+        if *budget == 0 {
+            #[cfg(test)]
+            count(2);
+            return self.duplicate(at);
+        }
+        let start = *budget;
+        let mut node = Node { z: self.z[at], m: self.m[at], kids: vec![] };
         *budget -= 1;
-        path.push(at);
+        path[at] = true;
         for &(j, order) in &self.adj[at] {
             if j != from {
-                node.kids.push(if path.contains(&j) {
+                node.kids.push(if path[j] {
                     // Ring closure: a duplicate of the atom already on the path.
                     self.duplicate(j)
                 } else {
-                    self.build(j, at, path, budget)
+                    let back = self.adj[j].iter().position(|e| e.0 == at).filter(|_| self.adj[j].iter().filter(|e| e.0 == at).count() == 1).unwrap_or(usize::MAX);
+                    self.build(j, at, back, path, budget)
                 });
             }
             // Multiple bonds add duplicate atoms on both ends, except the
@@ -186,31 +338,39 @@ impl Graph {
             }
         }
         for _ in 0..self.h[at] {
-            node.kids.push(Node {
+            node.kids.push(Rc::new(Node {
                 z: 1,
                 m: 1,
                 kids: vec![],
-            })
+            }))
         }
-        path.pop();
+        path[at] = false;
         node.kids.sort_by(|x, y| compare(y, x));
+        let node = Rc::new(node);
+        // Built whole (the budget never ran out inside it): shared.
+        if shared && *budget > 0 {
+            self.memo.borrow_mut().insert((at, from), (node.clone(), start - *budget));
+        }
         node
     }
-    fn branch(&self, root: usize, sub: Sub) -> Node {
+    fn branch(&self, root: usize, sub: Sub) -> Rc<Node> {
         match sub {
-            Sub::H => Node {
+            Sub::H => Rc::new(Node {
                 z: 1,
                 m: 1,
                 kids: vec![],
-            },
-            Sub::Lp => Node {
+            }),
+            Sub::Lp => Rc::new(Node {
                 z: 0,
                 m: 0,
                 kids: vec![],
-            },
+            }),
             Sub::Atom(j) => {
                 let mut budget = BUDGET;
-                self.build(j, root, &mut vec![root], &mut budget)
+                let mut path = vec![false; self.adj.len()];
+                path[root] = true;
+                let back = self.adj[j].iter().position(|e| e.0 == root).filter(|_| self.adj[j].iter().filter(|e| e.0 == root).count() == 1).unwrap_or(usize::MAX);
+                self.build(j, root, back, &mut path, &mut budget)
             }
         }
     }
@@ -223,7 +383,7 @@ impl Graph {
     /// Substituents by rules 1 and 2, highest first, with the positions `k`
     /// where `order[k]` and `order[k + 1]` are tied.
     fn rank_ties(&self, root: usize, subs: &[Sub]) -> (Vec<Sub>, Vec<usize>) {
-        let mut nodes: Vec<(Sub, Node)> = subs.iter().map(|&s| (s, self.branch(root, s))).collect();
+        let mut nodes: Vec<(Sub, Rc<Node>)> = subs.iter().map(|&s| (s, self.branch(root, s))).collect();
         nodes.sort_by(|x, y| compare(&y.1, &x.1));
         let ties = (0..nodes.len().saturating_sub(1))
             .filter(|&k| compare(&nodes[k].1, &nodes[k + 1].1) == Ordering::Equal)
@@ -271,7 +431,52 @@ impl Graph {
         out
     }
     /// Shortest path length between a and b that avoids their direct bond.
+    ///
+    /// R24-0: a bridge has no such path (the search walked the whole
+    /// molecule from every C=O of a chain), and the distances and queue are
+    /// kept between calls (one allocation of the molecule's size per double
+    /// bond was slow when the heap is busy); breadth first as before, so the
+    /// same length. Reference mode searches as before.
     fn ring_size(&self, a: usize, b: usize) -> Option<usize> {
+        if !self.share {
+            return self.ring_size_whole(a, b);
+        }
+        if self.adj[a].iter().zip(&self.bridge[a]).any(|(e, &x)| e.0 == b && x) {
+            return None;
+        }
+        let mut s = self.scratch.borrow_mut();
+        let (dist, queue) = &mut *s;
+        if dist.len() != self.adj.len() {
+            *dist = vec![usize::MAX; self.adj.len()];
+        }
+        queue.clear();
+        dist[a] = 0;
+        queue.push(a);
+        let mut found = None;
+        let mut head = 0;
+        'search: while head < queue.len() {
+            let i = queue[head];
+            head += 1;
+            for &(j, _) in &self.adj[i] {
+                if (i == a && j == b) || dist[j] != usize::MAX {
+                    continue;
+                }
+                dist[j] = dist[i] + 1;
+                if j == b {
+                    found = Some(dist[j] + 1);
+                    break 'search;
+                }
+                queue.push(j)
+            }
+        }
+        for &q in queue.iter() {
+            dist[q] = usize::MAX
+        }
+        dist[b] = usize::MAX;
+        found
+    }
+    /// [`Graph::ring_size`] as before R24-0 (reference mode).
+    fn ring_size_whole(&self, a: usize, b: usize) -> Option<usize> {
         let mut dist = vec![usize::MAX; self.adj.len()];
         dist[a] = 0;
         let mut queue = std::collections::VecDeque::from([a]);
